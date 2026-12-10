@@ -1,0 +1,578 @@
+"""Operational Production Runtime for Ghost Detection v2:
+  1) RAM Video Ring Buffer (`RamVideoRingBuffer`): holds last 10s in RAM with zero continuous disk I/O;
+     on alert stitches 5s pre-event + 5s post-event asynchronously to MP4 (H.265/HEVC or H.264/mp4v).
+  2) Event-Driven Messaging (`EventBusPublisher`): sub-millisecond ZeroMQ (`PUB`) + optional Redis Streams
+     / MQTT event dispatch for alerts, FSM transitions, camera watchdog & telemetry.
+  3) Self-Healing Stream Watchdog (`StreamWatchdog`): detects RTSP freeze/drop in <=2.0s and triggers
+     reconnect with Exponential Backoff (`0.5s -> 1s -> 2s -> 4s -> 8s -> 15s`).
+  4) Hardware Telemetry & Dynamic FPS Throttler (`HardwareLoadBalancer`): monitors CPU, RAM, GPU Temp & VRAM,
+     automatically throttling low-priority cameras (30 -> 15 -> 8 FPS) under thermal/memory pressure.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+
+class RamVideoRingBuffer:
+    """In-RAM 10-second circular frame buffer with async 5s-pre + 5s-post MP4/H.265 alert export."""
+
+    def __init__(self, pre_seconds: float = 5.0, post_seconds: float = 5.0, fps: float = 12.0, max_width: int = 960) -> None:
+        self.pre_seconds = max(1.0, float(pre_seconds))
+        self.post_seconds = max(1.0, float(post_seconds))
+        self.fps = max(4.0, float(fps))
+        self.max_width = int(max_width)
+        self._ring: Deque[Tuple[float, np.ndarray]] = deque(
+            maxlen=max(20, int((self.pre_seconds + self.post_seconds) * self.fps))
+        )
+        self._lock = threading.Lock()
+        self._last_push_ts = 0.0
+        self._min_dt = 1.0 / self.fps
+
+    def push(self, frame: np.ndarray, ts: Optional[float] = None) -> None:
+        now = float(ts if ts is not None else time.time())
+        if (now - self._last_push_ts) < self._min_dt:
+            return
+        self._last_push_ts = now
+        h, w = frame.shape[:2]
+        if w > self.max_width:
+            nh = max(2, int(h * (self.max_width / float(w))))
+            frame = cv2.resize(frame, (self.max_width, nh), interpolation=cv2.INTER_AREA)
+        else:
+            frame = frame.copy()
+        with self._lock:
+            self._ring.append((now, frame))
+
+    def snapshot_pre(self, alert_ts: Optional[float] = None) -> List[np.ndarray]:
+        t_ref = float(alert_ts if alert_ts is not None else time.time())
+        cutoff = t_ref - self.pre_seconds
+        with self._lock:
+            frames = [f.copy() for ts, f in self._ring if ts >= cutoff]
+            if not frames and self._ring:
+                frames = [self._ring[-1][1].copy()]
+            return frames
+
+    @staticmethod
+    def _open_writer(out_path: Path, width: int, height: int, fps: float) -> Tuple[Optional[cv2.VideoWriter], str]:
+        """Use H.265/HEVC when requested/available, falling back cleanly to mp4v/avc1."""
+        pref = os.environ.get("GHOST_VIDEO_CODEC", "mp4v").strip().lower()
+        codecs = ("hevc", "avc1", "mp4v") if pref in ("hevc", "h265") else ("mp4v", "avc1", "hevc")
+        for codec in codecs:
+            fourcc = cv2.VideoWriter_fourcc(*codec)
+            writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+            if writer.isOpened():
+                return writer, codec
+            writer.release()
+        return None, "none"
+
+    def save_alert_clip_async(
+        self,
+        out_path: Path,
+        alert_ts: float,
+        get_latest_frame: Optional[Callable[[], Optional[np.ndarray]]] = None,
+        on_done: Optional[Callable[[str, str], None]] = None,
+    ) -> threading.Thread:
+        """Asynchronously stitch 5s pre-event + 5s post-event into an MP4/H.265 file."""
+        pre_frames = self.snapshot_pre(alert_ts)
+
+        def _worker() -> None:
+            post_frames: List[np.ndarray] = []
+            if get_latest_frame is not None:
+                deadline = time.time() + self.post_seconds
+                while time.time() < deadline:
+                    fr = get_latest_frame()
+                    if fr is not None and fr.size > 0:
+                        h, w = fr.shape[:2]
+                        if w > self.max_width:
+                            nh = max(2, int(h * (self.max_width / float(w))))
+                            fr = cv2.resize(fr, (self.max_width, nh), interpolation=cv2.INTER_AREA)
+                        post_frames.append(fr.copy())
+                    time.sleep(self._min_dt)
+
+            all_frames = pre_frames + post_frames
+            if not all_frames:
+                return
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            h0, w0 = all_frames[0].shape[:2]
+            writer, codec = self._open_writer(out_path, w0, h0, self.fps)
+            if writer is None:
+                return
+            try:
+                for fr in all_frames:
+                    if fr.shape[0] != h0 or fr.shape[1] != w0:
+                        fr = cv2.resize(fr, (w0, h0), interpolation=cv2.INTER_AREA)
+                    writer.write(fr)
+            finally:
+                writer.release()
+            if on_done is not None:
+                try:
+                    on_done(str(out_path), codec)
+                except Exception:
+                    pass
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        return th
+
+
+class EventBusPublisher:
+    """Sub-millisecond event-driven publisher (ZeroMQ PUB + optional Redis Streams / MQTT).
+
+    Decouples the AI inference loop from dashboards, alert services, and databases.
+    Non-blocking: failed or disconnected subscribers never stall inference.
+    """
+
+    def __init__(
+        self,
+        zmq_endpoint: str = "tcp://127.0.0.1:5556",
+        redis_url: str = "",
+        redis_stream: str = "ghost:events",
+    ) -> None:
+        self.zmq_endpoint = os.environ.get("GHOST_ZMQ_ENDPOINT", zmq_endpoint)
+        self.redis_url = os.environ.get("GHOST_REDIS_URL", redis_url).strip()
+        self.redis_stream = redis_stream
+        self._zmq_ctx = None
+        self._zmq_pub = None
+        self._redis = None
+        self.published_count = 0
+        self.backend = "in-memory"
+        self._lock = threading.Lock()
+        self._recent: Deque[Dict[str, Any]] = deque(maxlen=64)
+        self._init_transports()
+
+    def _init_transports(self) -> None:
+        transports: List[str] = []
+        try:
+            import zmq
+
+            ctx = zmq.Context.instance()
+            pub = ctx.socket(zmq.PUB)
+            pub.setsockopt(zmq.SNDHWM, 512)
+            pub.setsockopt(zmq.LINGER, 0)
+            pub.bind(self.zmq_endpoint)
+            self._zmq_ctx = ctx
+            self._zmq_pub = pub
+            transports.append(f"zmq({self.zmq_endpoint})")
+        except Exception:
+            self._zmq_pub = None
+
+        if self.redis_url:
+            try:
+                import redis  # type: ignore
+
+                client = redis.Redis.from_url(self.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+                client.ping()
+                self._redis = client
+                transports.append(f"redis({self.redis_stream})")
+            except Exception:
+                self._redis = None
+
+        self.backend = "+".join(transports) if transports else "in-memory"
+
+    def publish(self, topic: str, payload: Dict[str, Any]) -> None:
+        msg = {
+            "topic": str(topic),
+            "ts": round(time.time(), 4),
+            "data": payload,
+        }
+        raw = json.dumps(msg, ensure_ascii=False, separators=(",", ":"))
+        with self._lock:
+            self.published_count += 1
+            self._recent.append(msg)
+            if self._zmq_pub is not None:
+                try:
+                    import zmq
+
+                    self._zmq_pub.send_multipart([topic.encode("utf-8"), raw.encode("utf-8")], flags=zmq.NOBLOCK)
+                except Exception:
+                    pass
+            if self._redis is not None:
+                try:
+                    self._redis.xadd(self.redis_stream, {"topic": topic, "payload": raw}, maxlen=2000, approximate=True)
+                except Exception:
+                    pass
+
+    def recent_events(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            return list(self._recent)[-limit:]
+
+    def info(self) -> Dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "published_count": self.published_count,
+            "zmq_active": self._zmq_pub is not None,
+            "redis_active": self._redis is not None,
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            if self._zmq_pub is not None:
+                try:
+                    self._zmq_pub.close(linger=0)
+                except Exception:
+                    pass
+                self._zmq_pub = None
+
+
+class StreamWatchdog:
+    """Self-healing RTSP/camera stream watchdog with <=2.0s stall detection & Exponential Backoff."""
+
+    def __init__(
+        self,
+        stall_timeout_sec: float = 2.0,
+        initial_backoff_sec: float = 0.5,
+        max_backoff_sec: float = 15.0,
+    ) -> None:
+        self.stall_timeout_sec = max(0.8, float(stall_timeout_sec))
+        self.initial_backoff_sec = max(0.2, float(initial_backoff_sec))
+        self.max_backoff_sec = max(2.0, float(max_backoff_sec))
+        self._streams: Dict[str, Dict[str, Any]] = {}
+
+    def register(self, cam_name: str, now: Optional[float] = None) -> None:
+        t = float(now if now is not None else time.time())
+        self._streams[cam_name] = {
+            "last_frame_ts": t,
+            "next_retry_ts": 0.0,
+            "backoff": self.initial_backoff_sec,
+            "reconnects": 0,
+            "stalled": False,
+        }
+
+    def heartbeat(self, cam_name: str, now: Optional[float] = None) -> None:
+        t = float(now if now is not None else time.time())
+        st = self._streams.get(cam_name)
+        if st is None:
+            self.register(cam_name, t)
+            return
+        st["last_frame_ts"] = t
+        st["backoff"] = self.initial_backoff_sec
+        st["stalled"] = False
+
+    def check_needs_reconnect(self, cam_name: str, now: Optional[float] = None) -> bool:
+        """Returns True if stream stalled >= `stall_timeout_sec` and backoff timer elapsed."""
+        t = float(now if now is not None else time.time())
+        st = self._streams.get(cam_name)
+        if st is None:
+            self.register(cam_name, t)
+            return False
+        if (t - float(st["last_frame_ts"])) < self.stall_timeout_sec:
+            return False
+        st["stalled"] = True
+        if t < float(st["next_retry_ts"]):
+            return False
+        st["reconnects"] += 1
+        st["next_retry_ts"] = t + float(st["backoff"])
+        st["backoff"] = min(self.max_backoff_sec, float(st["backoff"]) * 2.0)
+        return True
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "stall_timeout_sec": self.stall_timeout_sec,
+            "total_reconnects": sum(int(v["reconnects"]) for v in self._streams.values()),
+            "streams": {
+                k: {
+                    "stalled": bool(v["stalled"]),
+                    "reconnects": int(v["reconnects"]),
+                    "backoff_sec": round(float(v["backoff"]), 2),
+                }
+                for k, v in self._streams.items()
+            },
+        }
+
+
+class HardwareLoadBalancer:
+    """Real-time hardware telemetry (CPU, RAM, GPU Temp, VRAM) & dynamic FPS load balancer.
+
+    Prevents thermal throttling or OOM crashes by stepping down lower-priority camera FPS
+    (e.g. 30 -> 15 -> 8 FPS) when CPU/RAM/GPU temp/VRAM cross critical thresholds.
+    """
+
+    def __init__(
+        self,
+        base_fps: float = 30.0,
+        high_temp_c: float = 80.0,
+        high_vram_pct: float = 88.0,
+        high_cpu_pct: float = 88.0,
+        high_ram_pct: float = 88.0,
+        poll_interval_sec: float = 3.0,
+    ) -> None:
+        self.base_fps = float(base_fps)
+        self.high_temp_c = float(high_temp_c)
+        self.high_vram_pct = float(high_vram_pct)
+        self.high_cpu_pct = float(high_cpu_pct)
+        self.high_ram_pct = float(high_ram_pct)
+        self.poll_interval_sec = max(0.5, float(poll_interval_sec))
+        self._last_poll = 0.0
+        self._last_snapshot: Dict[str, Any] = {
+            "cpu_pct": 0.0,
+            "ram_pct": 0.0,
+            "gpu_temp_c": None,
+            "gpu_vram_pct": None,
+            "load_level": "normal",
+            "throttled": False,
+        }
+
+    def _query_nvidia_smi(self) -> Tuple[Optional[float], Optional[float]]:
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+                text=True,
+            ).strip()
+            if not out:
+                return None, None
+            parts = [p.strip() for p in out.splitlines()[0].split(",")]
+            temp = float(parts[0])
+            used = float(parts[1])
+            tot = max(1.0, float(parts[2]))
+            return temp, round((used / tot) * 100.0, 1)
+        except Exception:
+            return None, None
+
+    def sample(self, force: bool = False) -> Dict[str, Any]:
+        now = time.time()
+        if not force and (now - self._last_poll) < self.poll_interval_sec:
+            return dict(self._last_snapshot)
+        self._last_poll = now
+
+        cpu_pct = 0.0
+        ram_pct = 0.0
+        try:
+            import psutil
+
+            cpu_pct = float(psutil.cpu_percent(interval=None))
+            ram_pct = float(psutil.virtual_memory().percent)
+        except Exception:
+            pass
+
+        gpu_temp, gpu_vram = self._query_nvidia_smi()
+        critical = (
+            (gpu_temp is not None and gpu_temp >= self.high_temp_c + 5.0)
+            or (gpu_vram is not None and gpu_vram >= self.high_vram_pct + 6.0)
+            or cpu_pct >= 95.0
+            or ram_pct >= 94.0
+        )
+        elevated = (
+            (gpu_temp is not None and gpu_temp >= self.high_temp_c)
+            or (gpu_vram is not None and gpu_vram >= self.high_vram_pct)
+            or cpu_pct >= self.high_cpu_pct
+            or ram_pct >= self.high_ram_pct
+        )
+        level = "critical" if critical else ("elevated" if elevated else "normal")
+        self._last_snapshot = {
+            "cpu_pct": round(cpu_pct, 1),
+            "ram_pct": round(ram_pct, 1),
+            "gpu_temp_c": gpu_temp,
+            "gpu_vram_pct": gpu_vram,
+            "load_level": level,
+            "throttled": level != "normal",
+        }
+        return dict(self._last_snapshot)
+
+    def target_fps_for_camera(self, priority: int = 0, observed_ms: Optional[float] = None) -> float:
+        """Priority 0 = primary camera; uses measured real cycle duration instead of assuming 30 FPS."""
+        base = self.base_fps
+        if observed_ms is not None and observed_ms > 5.0:
+            base = min(self.base_fps, 1000.0 / float(observed_ms))
+        snap = self.sample()
+        lvl = snap["load_level"]
+        if lvl == "normal":
+            return base
+        if lvl == "elevated":
+            return base * 0.85 if priority == 0 else max(6.0, base * 0.60)
+        return max(8.0, base * 0.65) if priority == 0 else max(4.0, base * 0.40)
+
+
+class ClipRecorderQueue:
+    """Bounded async MP4 evidence recorder queue (max 2 concurrent writers, max 8 pending).
+
+    - NEVER touches VideoCapture.read() — collects post-event 15s frames solely from the
+      camera thread's ring buffer timestamps (`snapshot_ring_buffer_after`).
+    - If more than 8 jobs are pending, drops the oldest pending job (`video_status = "queued_drop"`)
+      so analysis never stalls even under simultaneous multi-person events.
+    """
+
+    def __init__(self, max_workers: int = 2, max_pending: int = 8) -> None:
+        self.max_workers = max(1, int(max_workers))
+        self.max_pending = max(1, int(max_pending))
+        self._cond = threading.Condition()
+        self._pending: Deque[Dict[str, Any]] = deque()
+        self._active = 0
+        self._running = True
+        self._workers: List[threading.Thread] = []
+        for i in range(self.max_workers):
+            th = threading.Thread(target=self._worker_loop, name=f"ghost-clip-w{i}", daemon=True)
+            th.start()
+            self._workers.append(th)
+
+    @property
+    def active_count(self) -> int:
+        with self._cond:
+            return self._active
+
+    @property
+    def pending_count(self) -> int:
+        with self._cond:
+            return len(self._pending)
+
+    def submit(
+        self,
+        event: Dict[str, Any],
+        pre_frames: List[Tuple[float, np.ndarray]],
+        out_path: Path,
+        alert_ts: float,
+        post_seconds: float,
+        clip_fps: float,
+        get_post_frames: Optional[Callable[[float], List[Tuple[float, np.ndarray]]]] = None,
+        on_finish: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_drop: Optional[Callable[[Dict[str, Any]], None]] = None,
+        logger: Any = None,
+    ) -> None:
+        dropped_job = None
+        with self._cond:
+            if len(self._pending) >= self.max_pending:
+                dropped_job = self._pending.popleft()
+            self._pending.append(
+                {
+                    "event": event,
+                    "pre_frames": pre_frames,
+                    "out_path": Path(out_path),
+                    "alert_ts": float(alert_ts),
+                    "post_seconds": float(post_seconds),
+                    "clip_fps": max(4.0, float(clip_fps)),
+                    "get_post_frames": get_post_frames,
+                    "on_finish": on_finish,
+                    "logger": logger,
+                }
+            )
+            self._cond.notify()
+
+        if dropped_job is not None:
+            ev_d = dropped_job["event"]
+            ev_d["video_status"] = "queued_drop"
+            ev_d["video_duration_sec"] = 0.0
+            if logger is not None:
+                logger.warning("kayit kuyrugu dolu (>%d): eski is dusuruldu (id=%s)", self.max_pending, ev_d.get("id", ""))
+            if on_drop is not None:
+                try:
+                    on_drop(ev_d)
+                except Exception:
+                    pass
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cond:
+                while self._running and not self._pending:
+                    self._cond.wait(timeout=0.5)
+                if not self._running and not self._pending:
+                    return
+                if not self._pending:
+                    continue
+                job = self._pending.popleft()
+                self._active += 1
+            try:
+                self._run_job(job)
+            finally:
+                with self._cond:
+                    self._active = max(0, self._active - 1)
+
+    def _run_job(self, job: Dict[str, Any]) -> None:
+        event = job["event"]
+        out_path: Path = job["out_path"]
+        alert_ts: float = job["alert_ts"]
+        post_sec: float = job["post_seconds"]
+        fps: float = job["clip_fps"]
+        pre_pairs: List[Tuple[float, np.ndarray]] = job["pre_frames"]
+        get_post = job["get_post_frames"]
+        on_finish = job["on_finish"]
+        logger = job["logger"]
+
+        try:
+            # Wait for post_seconds while camera thread fills the ring buffer (NEVER calls cap.read!)
+            deadline = alert_ts + post_sec
+            while self._running and time.time() < deadline:
+                time.sleep(min(0.25, max(0.02, deadline - time.time())))
+
+            post_pairs: List[Tuple[float, np.ndarray]] = []
+            if get_post is not None:
+                try:
+                    post_pairs = get_post(alert_ts)
+                except Exception as exc:
+                    if logger is not None:
+                        logger.warning("kayit kuyrugu halka okuma hatasi: %s", exc)
+
+            # Build target 30s (15+15s) frame sequence at `fps` (8 fps -> 240 frames = 30.0s)
+            pre_frames = [f for _, f in pre_pairs]
+            post_frames = [f for _, f in post_pairs]
+            target_pre = int(round(post_sec * fps))
+            target_post = int(round(post_sec * fps))
+
+            def _fit_count(frames: List[np.ndarray], target_n: int, fallback: Optional[np.ndarray]) -> List[np.ndarray]:
+                if not frames:
+                    return [fallback] * target_n if fallback is not None else []
+                if len(frames) >= target_n:
+                    idxs = np.linspace(0, len(frames) - 1, target_n, dtype=int)
+                    return [frames[int(k)] for k in idxs]
+                # Gentle temporal stretch (repeat nearest frames) when camera delivered fewer than target_n
+                idxs = np.linspace(0, len(frames) - 1, target_n, dtype=int)
+                return [frames[int(k)] for k in idxs]
+
+            ref = pre_frames[-1] if pre_frames else (post_frames[0] if post_frames else None)
+            if ref is None:
+                event["video_status"] = "failed"
+                return
+
+            all_frames = _fit_count(pre_frames, target_pre, ref) + _fit_count(post_frames, target_post, ref)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            fh, fw = all_frames[0].shape[:2]
+            writer, codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
+            if writer is None:
+                event["video_status"] = "failed"
+                return
+            try:
+                stamp = f"GHOST DETECTION | {event.get('timestamp', '')} | {event.get('camera_name', '')}"
+                for fr in all_frames:
+                    if fr.shape[1] != fw or fr.shape[0] != fh:
+                        fr = cv2.resize(fr, (fw, fh))
+                    else:
+                        fr = fr.copy()
+                    cv2.putText(fr, stamp, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
+                    writer.write(fr)
+            finally:
+                writer.release()
+
+            dur = round(len(all_frames) / float(fps), 1)
+            event["video_status"] = "ready"
+            event["video_codec"] = codec
+            event["video_duration_sec"] = dur
+            if logger is not None:
+                logger.info(
+                    "kayit kuyrugu tamamlandi: id=%s sure=%.1fsn (pre=%d post=%d) aktif=%d bekleyen=%d",
+                    event.get("id", ""), dur, len(pre_frames), len(post_frames), self.active_count, self.pending_count,
+                )
+        except Exception as exc:
+            event["video_status"] = "failed"
+            if logger is not None:
+                logger.error("kayit kuyrugu hatasi (id=%s): %s", event.get("id", ""), exc)
+        finally:
+            if on_finish is not None:
+                try:
+                    on_finish(event)
+                except Exception:
+                    pass
+
+    def stop(self) -> None:
+        with self._cond:
+            self._running = False
+            self._cond.notify_all()

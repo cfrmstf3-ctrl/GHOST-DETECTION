@@ -1,0 +1,35 @@
+Ghost Detection Pro — Urun Lisansi ve Yasal Uyari (Surum 2.1.0)
+==================================================================
+
+1. Ticari Kullanim
+Bu yazilim ("Ghost Detection Pro"), tek magaza bilgisayari uzerinde yerel calisacak
+sekilde paketlenmistir. Yazilimin ticari kurulumu, yeniden dagitimi veya abonelikle
+sunulmasi ancak hak sahibinin yazili izni ve ucuncu parti bilesen lisanslarina
+(bkz. THIRD_PARTY_NOTICES.txt) tam uyum kosuluyla yapilabilir.
+
+2. Ucuncu Parti Bilesenler ve Model Agirliklari
+Dagitim paketinde yalniz acik kaynak izinli cikarim motorlari (OpenVINO, ONNX Runtime,
+OpenCV, FastAPI, scikit-learn, pyzmq, nlohmann/json, CPython) bulunur. Gelistirme
+ortaminda kullanilan Ultralytics paketinin AGPL-3.0 lisansi ve olasi ticari lisans
+gereksinimleri THIRD_PARTY_NOTICES.txt dosyasinda acikca belgelenmistir.
+
+3. KVKK, Kisisel Veri ve Yuz Goruntusu Uyarisi (6698 Sayili Kanun)
+- Yazilim tum video analizini magaza icindeki yerel bilgisayarda gerceklestirir;
+  buluta goruntu, video veya biyometrik veri gondermez.
+- Yuz yakin cekim kaydi (save_face_crops) varsayilan olarak KAPALIDIR. Bu secenek
+  yalnizca magaza isletmecisinin acik tercihi ve hukuki sorumlulugu altinda acilabilir.
+- Magazada guvenlik kamerasi ve analitik kayit yapildigina dair KVKK aydinlatma
+  metni ve gorunur bilgilendirme levhalarinin bulundurulmasi isletmenin sorumlulugundadir.
+- Kanit kayitlari %ProgramData%\Ghost Detection\alerts\ altinda yerel saklanir ve
+  14 gun veya 2 GB sinirini asan ham medya otomatik silinir (operator tarafindan
+  arsivlenen feedback\ klasoru haric).
+
+4. Hukuki sorumluluk reddi
+Ghost Detection Pro bir uyarı aracıdır. Hırsızlık hükmü vermez, kimseyi suçlu ilan etmez, gözaltı, arama, şikayet, dava veya icra gibi hiçbir hukuki süreci başlatmaz ve üstlenmez.
+Yazılımı geliştiren, dağıtan ve lisanslayan taraf, yazılımın kullanımından doğan hiçbir hukuki, cezai, idari veya mali sorumluluğu kabul etmez. Bu ret şunları da kapsar: kaçırılan olay, yanlış uyarı, bir kişinin haksız yere şüpheli sanılması, güvenlik personelinin uyarı üzerine yaptığı müdahale, arama, suç duyurusu, itibar kaybı, ciro kaybı, iş kaybı, veri kaybı, kamera veya bilgisayar arızası ve dolaylı zararlar.
+Alarm, “çıkışta kontrol edin” anlamındadır. Durdurma, üst arama, ödeme kontrolü ve suç duyurusu kararını yalnızca mağaza işletmecisi ve onun görevli personeli verir. Bu kararların hukuki sonucu işletmeciye aittir.
+İşletmeci, 6698 sayılı KVKK kapsamındaki aydınlatma, kamera bilgilendirmesi ve kayıt süresinden kendisi sorumludur. Yüz yakın çekimini açmak da işletmecinin kendi kararı ve sorumluluğudur.
+Yazılım “olduğu gibi” verilir. Belirli bir yakalama oranı, kesintisiz çalışma veya sıfır yanlış uyarı taahhüt edilmez.
+
+5. Onay
+Kurulumu tamamlamak ve uygulamayı açmak, bu metnin okunup kabul edildiği anlamına gelir. Kabul edilmezse kurulum bitmez ve uygulama ana ekranı açılmaz.

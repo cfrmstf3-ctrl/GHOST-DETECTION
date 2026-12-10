@@ -1,0 +1,49 @@
+Ghost Detection Pro v2.1.0 — Magaza Kurulum ve Kullanim Kilavuzu
+==================================================================
+
+1. Windows SmartScreen Uyarisi (Imzasiz Kurulum)
+Kurulum dosyasi (GhostDetection_Setup.exe) ticari kod imzalama sertifikasi ile
+imzalanmadiysa Windows "Kisisel bilgisayarinizi korudu" uyarisi gosterebilir.
+Bu durumda: "Ek bilgi" -> "Yine de calistir" adimini izleyin.
+
+2. Tek Tikla Kurulum (Sistem Python Gerekmez)
+- GhostDetection_Setup.exe dosyasini calistirin.
+- Kurulum, kendi gomulu Python 3.12 calisma zamanini (runtime\) ve OpenVINO/ONNX
+  cikarim modellerini Program Files altina kurar; bilgisayarda ayrica Python kurulu
+  olmasina gerek yoktur.
+- Istege bagli olarak kurulum sihirbazinda "Windows oturumu acilinca otomatik baslat"
+  secenegini isaretleyebilirsiniz (varsayilan: kapali).
+
+3. Otomatik Kamera Baglama ve Adres Yapistir
+- Uygulama ilk kez acildiginda takili USB kameralari (DirectShow 0..7) otomatik
+  ve paralel olarak tarar, goruntu veren her kamerayi "Kamera 1", "Kamera 2"
+  adiyla baglar ve ayarlara kaydeder.
+- IP kamera (RTSP) veya ek kamera eklemek icin ekran altindaki "+ Adres yapistir"
+  butonuna tiklayip tek kutuya 0, rtsp://... veya video dosyasi yapistirin.
+  Kaydedince 3 sn onizleme denenir; goruntu gelmezse "Goruntu gelmedi" yazar ve
+  calisan mevcut kameralari bozmaz.
+- Baglantisi kopan kameralar kirmizi "Gelmiyor" olarak gorunur; "Tekrar dene"
+  ile yeniden baglanabilir. RTSP sifreleri ve Telegram tokeni Windows DPAPI
+  (CryptProtectData) ile yalniz bu kullaniciya ozel sifrelenir.
+
+4. Raf ve Kasa Bolgesi Cizimi (Istege Bagli)
+- Uygulama duvarlari veya hareketsiz duran kisileri otomatik raf/kasa sanmaz.
+- Ust cubuktan "Raf Ciz" ile urun rafini cizerseniz yalnizca rafa uzanan el
+  sayilir; cizilmezse beden-mesafesi kurali tek basina calisir.
+- "Kasa Ciz" ile kasa bolgesi cizerseniz kasaya birakilan esyalar icin uyari
+  verilmez.
+- Uyari metni her zaman yari otomatiktir: "Urun bedene alindi. Cikista kontrol
+  edin." Odeme ve ust kontrol guvenlik ekibine aittir.
+
+5. Kanit Klasoru, Saklama Politikasi ve KVKK
+- Tum ayarlar, gunlukler ve kanitlar kurulum klasorunun DISINDA tutulur:
+    %ProgramData%\Ghost Detection\config\   (ayarlar, raf/bolge, sifreli token)
+    %ProgramData%\Ghost Detection\logs\     (engine.log — 5 MB x 3 donen gunluk)
+    %ProgramData%\Ghost Detection\alerts\   (govde JPEG, 30sn [15+15sn] MP4, alerts.db)
+- Programi kaldirmak kanit klasorunu silmez.
+- Yuz yakin cekim kaydi KVKK geregi varsayilan olarak KAPALIDIR. Yalnizca Ayarlar
+  penceresinden acikca etkinlestirilirse kaydedilir.
+- Otomatik temizlik: 14 gunden eski veya toplamda 2 GB'i asan ham kanit medyasi
+  otomatik temizlenir. Operatorun onayladigi feedback\ arsivine dokunulmaz.
+- Tum verileri kalici olarak silmek icin uygulamayi kaldirdiktan sonra
+  C:\ProgramData\Ghost Detection\ klasorunu elle silebilirsiniz.

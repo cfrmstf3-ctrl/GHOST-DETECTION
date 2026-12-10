@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "bias": -1.04438,
+  "threshold": 0.33,
+  "candidate_threshold": 0.18,
+  "temporal_veto_normal": 0.78,
+  "temporal_veto_placing": 0.55,
+  "weights": {
+    "yolo_shop_peak": -0.27335,
+    "yolo_shop_ema": 0.40793,
+    "yolo_shop_ratio": -0.11879,
+    "yolo_susp_ema": 0.5384,
+    "yolo_margin": 0.27508,
+    "pose_conceal_ratio": 1.15326,
+    "pose_reach_to_tuck": 0.1673,
+    "pose_retract_speed": -0.37389,
+    "pose_torso_lean": -0.26813,
+    "pose_pocket_dwell": 0.06532,
+    "temp_shop_prob": 3.36408,
+    "temp_normal_prob": -1.95015,
+    "temp_placing_prob": -1.97474,
+    "temp_available": 0.13936
+  },
+  "cv_folds": 5,
+  "clips_used": 200,
+  "oof_metrics": {
+    "tp": 83,
+    "fn": 17,
+    "fp": 20,
+    "tn": 80,
+    "accuracy": 0.815,
+    "balanced_accuracy": 0.815,
+    "recall": 0.83,
+    "precision": 0.8058,
+    "f1": 0.8177,
+    "fpr": 0.2,
+    "threshold": 0.33
+  },
+  "train_metrics": {
+    "tp": 83,
+    "fn": 17,
+    "fp": 21,
+    "tn": 79,
+    "accuracy": 0.81,
+    "balanced_accuracy": 0.81,
+    "recall": 0.83,
+    "precision": 0.7981,
+    "f1": 0.8137,
+    "fpr": 0.21,
+    "threshold": 0.33
+  }
+}

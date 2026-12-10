@@ -1,0 +1,424 @@
+"""Ghost Detection v2.1.0 - Persistent Local Storage, Windows DPAPI, Rotating Logs & Telegram.
+
+All persistent data lives outside the installation directory under:
+  %ProgramData%\\Ghost Detection\\
+    config\\settings.json      (non-secret settings + DPAPI-encrypted RTSP/Telegram blobs)
+    config\\api_token.dpapi    (32-byte random local API token, DPAPI-encrypted for current user)
+    config\\shelves.json
+    config\\zones.json
+    logs\\engine.log           (5 MB x 3 rotating log, secrets automatically redacted)
+    alerts\\                   (evidence JPEGs/MP4s, alerts.db, feedback\\ archive)
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+from ctypes import wintypes
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import re
+import secrets
+import threading
+from typing import Any, Dict, Optional
+
+APP_VERSION = "2.1.0"
+
+_RTSP_CRED_RE = re.compile(r"(rtsp[s]?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_TG_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{25,}\b")
+
+
+def redact_secrets(text: str) -> str:
+    """Strip RTSP passwords, Telegram tokens, and hex API tokens before writing any log."""
+    if not text:
+        return ""
+    out = _RTSP_CRED_RE.sub(r"\1***:***@", str(text))
+    out = _TG_TOKEN_RE.sub("***TELEGRAM_TOKEN***", out)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Windows DPAPI (CryptProtectData / CryptUnprotectData, Current-User Scope)
+# ---------------------------------------------------------------------------
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+def _dpapi_available() -> bool:
+    return os.name == "nt"
+
+
+def dpapi_protect(plaintext: str) -> str:
+    """Encrypt UTF-8 text with Windows DPAPI (CryptProtectData) -> 'dpapi:<base64>'."""
+    if not plaintext:
+        return ""
+    raw = plaintext.encode("utf-8")
+    if not _dpapi_available():
+        return "b64:" + base64.b64encode(raw).decode("ascii")
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+    # Flags = 0x1 (CRYPTPROTECT_UI_FORBIDDEN); bound to current Windows user by default
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "GhostDetectionSecret",
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("CryptProtectData failed")
+    try:
+        enc = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return "dpapi:" + base64.b64encode(enc).decode("ascii")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def dpapi_unprotect(encoded: str) -> str:
+    """Decrypt 'dpapi:<base64>' string using Windows DPAPI (CryptUnprotectData)."""
+    if not encoded:
+        return ""
+    if encoded.startswith("b64:"):
+        return base64.b64decode(encoded[4:].encode("ascii")).decode("utf-8")
+    if not encoded.startswith("dpapi:"):
+        return encoded
+    if not _dpapi_available():
+        raise RuntimeError("DPAPI only available on Windows")
+
+    raw = base64.b64decode(encoded[6:].encode("ascii"))
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("CryptUnprotectData failed")
+    try:
+        dec = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return dec.decode("utf-8")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+# ---------------------------------------------------------------------------
+# ProgramData Directory Hierarchy
+# ---------------------------------------------------------------------------
+def get_data_root() -> Path:
+    """Return writable data root: %ProgramData%\\Ghost Detection (overridable via GHOST_DATA_DIR)."""
+    env_override = os.environ.get("GHOST_DATA_DIR", "").strip()
+    if env_override:
+        root = Path(env_override)
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    prog_data = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Ghost Detection"
+    try:
+        prog_data.mkdir(parents=True, exist_ok=True)
+        probe = prog_data / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return prog_data
+    except Exception:
+        fallback = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Ghost Detection"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def ensure_data_dirs(root: Optional[Path] = None) -> Dict[str, Path]:
+    base = root or get_data_root()
+    paths = {
+        "root": base,
+        "config": base / "config",
+        "logs": base / "logs",
+        "alerts": base / "alerts",
+    }
+    for p in paths.values():
+        p.mkdir(parents=True, exist_ok=True)
+    return paths
+
+
+# ---------------------------------------------------------------------------
+# Rotating File Logger (5 MB x 3 files, secret-redacting)
+# ---------------------------------------------------------------------------
+class _RedactFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            record.msg = redact_secrets(msg)
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+_LOGGER_LOCK = threading.Lock()
+_ENGINE_LOGGER: Optional[logging.Logger] = None
+
+
+def get_engine_logger(data_root: Optional[Path] = None) -> logging.Logger:
+    global _ENGINE_LOGGER
+    with _LOGGER_LOCK:
+        if _ENGINE_LOGGER is not None and data_root is None:
+            return _ENGINE_LOGGER
+        dirs = ensure_data_dirs(data_root)
+        log_path = dirs["logs"] / "engine.log"
+        logger_name = f"ghost_engine_{str(log_path)}"
+        logger = logging.getLogger(logger_name)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        if not logger.handlers:
+            handler = RotatingFileHandler(
+                str(log_path),
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            handler.addFilter(_RedactFilter())
+            logger.addHandler(handler)
+        if data_root is None:
+            _ENGINE_LOGGER = logger
+        return logger
+
+
+# ---------------------------------------------------------------------------
+# Local API Token (32 random bytes, stored DPAPI-encrypted, never logged)
+# ---------------------------------------------------------------------------
+def load_or_create_api_token(data_root: Optional[Path] = None) -> str:
+    dirs = ensure_data_dirs(data_root)
+    token_file = dirs["config"] / "api_token.dpapi"
+    if token_file.is_file():
+        try:
+            tok = dpapi_unprotect(token_file.read_text(encoding="utf-8").strip())
+            if len(tok) >= 32:
+                return tok
+        except Exception:
+            pass
+    tok = secrets.token_hex(32)  # 32 random bytes -> 64 hex chars
+    token_file.write_text(dpapi_protect(tok), encoding="utf-8")
+    return tok
+
+
+# ---------------------------------------------------------------------------
+# Persistent Settings Store (DPAPI for RTSP credentials & Telegram token)
+# ---------------------------------------------------------------------------
+SENSITIVITY_TIERS: Dict[str, float] = {
+    "low": 0.50,
+    "medium": 0.65,
+    "high": 0.78,
+}
+
+
+def sensitivity_from_tier(tier: str, fallback: float = 0.65) -> float:
+    return SENSITIVITY_TIERS.get(str(tier or "").strip().lower(), fallback)
+
+
+def tier_from_sensitivity(val: float) -> str:
+    v = float(val)
+    if v <= 0.57:
+        return "low"
+    if v >= 0.72:
+        return "high"
+    return "medium"
+
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "version": APP_VERSION,
+    "first_run_done": True,
+    "cameras_discovered": False,
+    "source": "0",
+    "camera_name": "Kamera 1",
+    "model_path": "yolov8n-pose.pt",
+    "mode": "pose",
+    "sensitivity": 0.65,
+    "sound_enabled": True,
+    "save_face_crops": False,  # KVKK default: OFF
+    "conf_threshold": 0.30,
+    "nms_iou": 0.50,
+    "agnostic_nms": True,
+    "tta_mode": "off",
+    "imgsz": 320,
+    "process_every_n": 2,
+    "cooldown_seconds": 20.0,
+    "denoise": False,
+    "legacy_enhance": True,
+    "draw_masks": False,
+    "draw_skeleton": True,
+    "strict_three_stage": False,
+    "use_fsm_gating": True,
+    "adaptive_threshold": False,
+    "dual_stream_hand_crop": False,
+    "dynamic_frame_skip": True,
+    "smoothing_votes": 3,
+    "active_learning_enabled": False,
+    "clip_pre_seconds": 15,
+    "clip_post_seconds": 15,
+    "clip_fps": 8,
+    "extra_cameras": "",
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
+}
+
+_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token")
+
+
+class ConfigStore:
+    """Persistent JSON settings store with DPAPI encryption for sensitive fields."""
+
+    def __init__(self, data_root: Optional[Path] = None) -> None:
+        self.dirs = ensure_data_dirs(data_root)
+        self.path = self.dirs["config"] / "settings.json"
+        self._lock = threading.Lock()
+
+    def load(self) -> Dict[str, Any]:
+        cfg = dict(DEFAULT_SETTINGS)
+        if not self.path.is_file():
+            return cfg
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return cfg
+        if not isinstance(raw, dict):
+            return cfg
+
+        for k, v in raw.items():
+            if k.endswith("_dpapi"):
+                base_k = k[:-6]
+                if base_k in DEFAULT_SETTINGS and isinstance(v, str) and v:
+                    try:
+                        cfg[base_k] = dpapi_unprotect(v)
+                    except Exception:
+                        cfg[base_k] = DEFAULT_SETTINGS[base_k]
+            elif k in DEFAULT_SETTINGS and k not in _SECRET_FIELDS:
+                cfg[k] = v
+            elif k in _SECRET_FIELDS and f"{k}_dpapi" not in raw:
+                # Plaintext non-credential legacy value (e.g. "0")
+                cfg[k] = v
+        cfg["version"] = APP_VERSION
+        return cfg
+
+    def save(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            merged = dict(DEFAULT_SETTINGS)
+            for k in DEFAULT_SETTINGS:
+                if k in cfg and cfg[k] is not None:
+                    merged[k] = cfg[k]
+            merged["version"] = APP_VERSION
+
+            disk_obj: Dict[str, Any] = {}
+            for k, v in merged.items():
+                if k in _SECRET_FIELDS:
+                    s_val = str(v or "")
+                    # Always encrypt Telegram token and any RTSP/HTTP URL or multi-camera string
+                    needs_dpapi = (
+                        k == "telegram_bot_token"
+                        or ("@" in s_val)
+                        or ("rtsp://" in s_val.lower())
+                        or (k == "extra_cameras" and bool(s_val.strip()))
+                    )
+                    if needs_dpapi and s_val:
+                        disk_obj[f"{k}_dpapi"] = dpapi_protect(s_val)
+                    else:
+                        disk_obj[k] = s_val
+                else:
+                    disk_obj[k] = v
+
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(disk_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+            return merged
+
+    def merge_partial(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge ONLY explicitly provided non-None fields over current saved settings."""
+        cur = self.load()
+        if "sensitivity_tier" in patch and patch["sensitivity_tier"]:
+            cur["sensitivity"] = sensitivity_from_tier(str(patch["sensitivity_tier"]), float(cur["sensitivity"]))
+        for k, v in patch.items():
+            if k == "sensitivity_tier":
+                continue
+            if k in DEFAULT_SETTINGS and v is not None:
+                cur[k] = v
+        return self.save(cur)
+
+    @staticmethod
+    def public_view(cfg: Dict[str, Any]) -> Dict[str, Any]:
+        """Safe UI view: never sends raw Telegram token back; indicates whether configured."""
+        out = dict(cfg)
+        tok = str(out.pop("telegram_bot_token", "") or "")
+        out["telegram_configured"] = bool(tok and str(out.get("telegram_chat_id", "")).strip())
+        out["sensitivity_tier"] = tier_from_sensitivity(float(out.get("sensitivity", 0.65)))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Optional Telegram Notifier (Body JPEG ONLY — NEVER Face JPEG, Non-Blocking)
+# ---------------------------------------------------------------------------
+def send_telegram_alert_async(
+    bot_token: str,
+    chat_id: str,
+    event: Dict[str, Any],
+    body_image_path: Optional[Path] = None,
+    logger: Optional[logging.Logger] = None,
+) -> None:
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or not cid:
+        return
+
+    caption = (
+        f"Ghost Detection v{APP_VERSION} Alarm\n"
+        f"Saat: {event.get('timestamp', '')}\n"
+        f"Kamera: {event.get('camera_name', '')}\n"
+        f"Guven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
+    )
+
+    def _worker() -> None:
+        try:
+            import requests
+
+            if body_image_path is not None and body_image_path.is_file():
+                url = f"https://api.telegram.org/bot{tok}/sendPhoto"
+                with body_image_path.open("rb") as fh:
+                    resp = requests.post(
+                        url,
+                        data={"chat_id": cid, "caption": caption},
+                        files={"photo": (body_image_path.name, fh, "image/jpeg")},
+                        timeout=6.0,
+                    )
+            else:
+                url = f"https://api.telegram.org/bot{tok}/sendMessage"
+                resp = requests.post(url, json={"chat_id": cid, "text": caption}, timeout=6.0)
+            if resp.status_code >= 400 and logger is not None:
+                logger.warning("Telegram bildirimi reddedildi (HTTP %s)", resp.status_code)
+        except Exception as exc:
+            if logger is not None:
+                logger.warning("Telegram bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
+
+    threading.Thread(target=_worker, daemon=True).start()

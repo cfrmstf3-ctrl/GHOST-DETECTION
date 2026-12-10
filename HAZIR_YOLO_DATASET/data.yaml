@@ -1,0 +1,8 @@
+path: .
+train: train/images
+val: val/images
+nc: 3
+names:
+  0: normal
+  1: suspicious
+  2: shoplifting

@@ -1,0 +1,67 @@
+{
+  "fp16_status": {
+    "mode": "openvino-fp16-cpu",
+    "openvino_models": [
+      "shoplifting_model_openvino_model",
+      "yolov8n-pose_openvino_model",
+      "yolov8n-seg_openvino_model",
+      "yolov8n_openvino_model"
+    ]
+  },
+  "distillation_pruning_qat": {
+    "student_onnx": "student_distilled_action.onnx",
+    "student_size_kb": 14.4,
+    "teacher_size_kb": 9242.7,
+    "compression_ratio_x": 643.0,
+    "student_latency_ms": 0.038,
+    "structured_pruning": {
+      "pruned_layers": 2,
+      "structured_sparsity_pct": 19.39,
+      "total_linear_params": 9632
+    },
+    "temperature_calibration": {
+      "temperature": 1.195,
+      "nll_before": 0.355,
+      "nll_after": 0.3497,
+      "ece_before": 0.0342,
+      "ece_after": 0.0289
+    },
+    "student_all5_oof": {
+      "acc": 0.8583,
+      "bal_acc": 0.8584,
+      "recall": 0.8297,
+      "spec": 0.8871,
+      "precision": 0.8805,
+      "f1": 0.8543,
+      "fpr": 0.1129,
+      "thr": 0.545,
+      "tp": 302,
+      "fn": 62,
+      "fp": 41,
+      "tn": 322
+    },
+    "student_core3_oof": {
+      "acc": 0.945,
+      "bal_acc": 0.9448,
+      "recall": 0.9366,
+      "spec": 0.9531,
+      "precision": 0.9505,
+      "f1": 0.9435,
+      "fpr": 0.0469,
+      "thr": 0.66,
+      "tp": 192,
+      "fn": 13,
+      "fp": 10,
+      "tn": 203
+    }
+  },
+  "int8_static_calibration": {
+    "status": "ok",
+    "model": "yolov8n-pose_int8_calib.onnx",
+    "calibration_frames": 500,
+    "fp32_mb": 12.98,
+    "int8_mb": 3.72,
+    "size_reduction_pct": 71.4,
+    "elapsed_sec": 9.9
+  }
+}

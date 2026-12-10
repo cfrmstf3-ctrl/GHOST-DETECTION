@@ -1,0 +1,36 @@
+Ghost Detection Pro v2.1.0 — Third-Party Licenses & Notices
+============================================================
+
+1. AGPL-3.0 Notice — Ultralytics (Development-Only, Excluded From Shipping Runtime)
+- Package: ultralytics (https://github.com/ultralytics/ultralytics)
+- License: GNU Affero General Public License v3.0 (AGPL-3.0) or Ultralytics Enterprise License.
+- Status in Ghost Detection 2.1.0:
+  * The shipping runtime (`runtime\`, `ai_engine\fast_backend.py`) does NOT bundle and does
+    NOT import `ultralytics`. Inference runs natively via OpenVINO and ONNX Runtime.
+  * `ultralytics` is gated strictly behind the developer flag `GHOST_DEV_ULTRALYTICS=1`
+    for offline model training/export only.
+  * IMPORTANT LEGAL RISK: No commercial Ultralytics Enterprise License has been purchased.
+    Pre-exported OpenVINO/ONNX weights derived from Ultralytics YOLO architectures or
+    trained via Ultralytics tooling may still carry AGPL-3.0 derivative-work obligations
+    under Ultralytics' license interpretation. Before commercial resale/distribution,
+    obtain independent legal review, train/export with a clean Apache-2.0/MIT detector
+    backbone, or acquire an official Ultralytics commercial license.
+
+2. Runtime & Development Third-Party Components
+- CPython 3.12 (Embeddable Windows Runtime): PSF License 2.0
+- OpenVINO Runtime (Intel): Apache License 2.0
+- ONNX Runtime (Microsoft): MIT License
+- OpenCV (`opencv-python`): Apache License 2.0 (OpenCV) / MIT (wrapper)
+- FastAPI & Starlette: MIT License
+- Uvicorn: BSD-3-Clause License
+- Pydantic: MIT License
+- NumPy & SciPy: BSD-3-Clause License
+- scikit-learn: BSD-3-Clause License
+- joblib: BSD-3-Clause License
+- PyZMQ / libzmq: BSD-3-Clause / MPL-2.0
+- psutil: BSD-3-Clause License
+- Requests: Apache License 2.0
+- nlohmann/json (C++ single-header parser, v3.11.3): MIT License
+- PyTorch & TorchVision (development/training only; not bundled in shipping runtime):
+  BSD-3-Clause License
+- Inno Setup 6 (installer compiler): Inno Setup License (free for commercial & non-commercial use)

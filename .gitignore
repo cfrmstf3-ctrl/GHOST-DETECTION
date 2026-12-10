@@ -1,0 +1,51 @@
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv*/
+*.egg-info/
+
+# Giant datasets, videos, runs & logs
+HAZIR_YOLO_DATASET/train/
+HAZIR_YOLO_DATASET/val/
+HAZIR_YOLO_DATASET/ek_extracted/
+HAZIR_YOLO_DATASET/ek_internet/
+HAZIR_YOLO_DATASET/cvat_karisim/
+HAZIR_YOLO_DATASET/cctv_video_karisim/
+HAZIR_YOLO_DATASET/temporal_tubes*/
+HAZIR_YOLO_DATASET/runs/
+ek_veri/
+logs/
+
+# Test videos (keep JSON benchmark reports only!)
+test_videolar/*
+!test_videolar/rapor*.json
+
+# Large model weights & exports (keep main 22MB shoplifting_model.pt + YuNet ONNX)
+*.pt
+*.pth
+*.onnx
+*.engine
+!GHOST DETECTION/ai_engine/shoplifting_model.pt
+!GHOST DETECTION/ai_engine/temporal_action_model_int8.onnx
+!GHOST DETECTION/ai_engine/models/face_detection_yunet_2023mar.onnx
+
+# Media, alerts, local test clips & drafts
+*.mp4
+*.avi
+*.mkv
+*.zip
+GHOST DETECTION/ai_engine/alerts/
+GHOST DETECTION/ai_engine/gercek_kamera/
+GHOST DETECTION/ai_engine/supheli_aday/
+
+# Compiled Windows binaries, embedded runtime & installer output
+GHOST DETECTION/dist/
+GHOST DETECTION/runtime/
+GHOST DETECTION/ghost_detection_cpp/build/
+*.exe
+*.obj
+*.o
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
