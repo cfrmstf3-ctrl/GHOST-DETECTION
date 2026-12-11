@@ -297,6 +297,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "focus_zoom_enabled": True,         # Oxania green focus circle + magnified PiP auto-crop
     "fall_detection_enabled": True,     # Fall / fainting geometric detector (O(1) CPU)
     "heatmap_enabled": False,           # Foot-point density heatmap overlay
+    "fire_detection_enabled": True,
+    "after_hours_alerts_enabled": True,
+    "opening_time": "09:00",
+    "closing_time": "22:00",
     "store_name": "Mağaza 1",
     "sector": "market",
     "license_edition": "",

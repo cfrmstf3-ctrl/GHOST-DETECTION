@@ -283,6 +283,25 @@
                   <input class="input" type="number" id="cfgRetention" min="24" max="168" value="48">
                 </div>
               </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="cfgOpeningTime">Mağaza Açılış Saati</label>
+                  <input class="input" type="time" id="cfgOpeningTime" value="09:00">
+                </div>
+                <div class="field">
+                  <label for="cfgClosingTime">Mağaza Kapanış Saati</label>
+                  <input class="input" type="time" id="cfgClosingTime" value="22:00">
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
+                <input type="checkbox" id="cfgAfterHoursAlerts"> Kapalı saatlerde hareket uyarıları
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
+                <input type="checkbox" id="cfgFireDetection"> Görüntüden olası yangın belirtisi uyarıları (deneysel)
+              </label>
+              <div style="font-size:0.8rem;color:var(--muted);margin-bottom:12px">
+                Yangın tespiti kamera görüntüsündeki renk ve titreşim değişimlerini tarar; profesyonel yangın alarmının yerine geçmez. Kapalı saat uyarıları açılış saatine kadar sürer.
+              </div>
               <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
                 <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini kaydet (KVKK varsayılan: KAPALI)
               </label>

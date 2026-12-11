@@ -99,6 +99,10 @@ class DetectorConfig:
     focus_zoom_enabled: bool = True
     fall_detection_enabled: bool = True
     heatmap_enabled: bool = False
+    fire_detection_enabled: bool = True
+    after_hours_alerts_enabled: bool = True
+    opening_time: str = "09:00"
+    closing_time: str = "22:00"
 
     def camera_entries(self) -> List[Tuple[str, str]]:
         entries: List[Tuple[str, str]] = [(self.source.strip(), self.camera_name.strip() or "Kamera 1")]
@@ -132,6 +136,11 @@ class CameraInferenceScheduler:
     def mark_inferred(self, camera_index: int, camera_count: int) -> None:
         if camera_count > 0:
             self.cursor = (int(camera_index) + 1) % camera_count
+
+
+def alert_scope_is_valid(near_shelf_roi: bool, rule_alert: bool, bag_direct_alert: bool) -> bool:
+    """Allow verified hand-to-body/bag episodes to finish after leaving the shelf ROI."""
+    return bool(near_shelf_roi or rule_alert or bag_direct_alert)
 
 
 @dataclass

@@ -545,6 +545,10 @@ async function loadBasicConfig() {
   $('cfgProfile').value = c.performance_profile || 'balanced';
   $('cfgRetention').value = c.retention_hours || 48;
   $('cfgFaceCrops').checked = !!c.save_face_crops;
+  $('cfgOpeningTime').value = c.opening_time || '09:00';
+  $('cfgClosingTime').value = c.closing_time || '22:00';
+  $('cfgAfterHoursAlerts').checked = c.after_hours_alerts_enabled !== false;
+  $('cfgFireDetection').checked = c.fire_detection_enabled !== false;
   $('liveSensitivity').value = c.sensitivity_tier || 'medium';
   $('storeNamePill').textContent = c.store_name || 'Mağaza 1';
 }
@@ -566,9 +570,14 @@ $('btnSaveBasicCfg').onclick = async () => {
       performance_profile: $('cfgProfile').value,
       retention_hours: Number($('cfgRetention').value) || 48,
       save_face_crops: $('cfgFaceCrops').checked,
+      opening_time: $('cfgOpeningTime').value,
+      closing_time: $('cfgClosingTime').value,
+      after_hours_alerts_enabled: $('cfgAfterHoursAlerts').checked,
+      fire_detection_enabled: $('cfgFireDetection').checked,
     }),
   });
   if (r.ok) toast('Ayarlar kaydedildi.');
+  else toast(r.data?.error || 'Ayarlar kaydedilemedi.');
 };
 
 /* ==================== ADMIN PANEL AUTH & SUB-TABS ==================== */

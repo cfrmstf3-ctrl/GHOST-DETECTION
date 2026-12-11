@@ -35,6 +35,7 @@ from body_intake_rule import ALERT_MESSAGE, BodyIntakeState
 import camera_discovery
 from camera_discovery import discover_local_cameras, probe_source
 from detector import CameraInferenceScheduler, DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
+from detector_models import alert_scope_is_valid
 from ops_runtime import ClipRecorderQueue
 
 
@@ -399,6 +400,13 @@ def test_round_robin_camera_inference_does_not_starve_camera() -> None:
             scheduler.mark_inferred(active, len(frame_indices))
 
     assert analyzed == [0, 1, 0, 1, 0]
+
+
+def test_verified_concealment_can_finish_away_from_shelf() -> None:
+    assert not alert_scope_is_valid(near_shelf_roi=False, rule_alert=False, bag_direct_alert=False)
+    assert alert_scope_is_valid(near_shelf_roi=False, rule_alert=True, bag_direct_alert=False)
+    assert alert_scope_is_valid(near_shelf_roi=False, rule_alert=False, bag_direct_alert=True)
+    assert alert_scope_is_valid(near_shelf_roi=True, rule_alert=False, bag_direct_alert=False)
 
 
 def test_local_camera_discovery_falls_back_across_backends() -> None:

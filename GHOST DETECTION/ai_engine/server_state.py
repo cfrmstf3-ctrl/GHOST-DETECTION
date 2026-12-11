@@ -143,6 +143,10 @@ class ServerRuntimeState:
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),
             fall_detection_enabled=bool(saved.get("fall_detection_enabled", True)),
             heatmap_enabled=bool(saved.get("heatmap_enabled", False)),
+            fire_detection_enabled=bool(saved.get("fire_detection_enabled", True)),
+            after_hours_alerts_enabled=bool(saved.get("after_hours_alerts_enabled", True)),
+            opening_time=str(saved.get("opening_time", "09:00")),
+            closing_time=str(saved.get("closing_time", "22:00")),
         )
 
     def current_pair_info(self) -> Dict[str, Any]:

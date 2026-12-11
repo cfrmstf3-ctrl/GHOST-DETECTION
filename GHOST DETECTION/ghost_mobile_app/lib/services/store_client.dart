@@ -30,6 +30,7 @@ class StoreClient extends ChangeNotifier {
   final List<GhostAlert> alerts = [];
   WebSocketChannel? _ws;
   Timer? _reconnectTimer;
+  Timer? _connectTimeout;
   StreamSubscription? _fsSub;
   StreamSubscription? _storeDocSub;
 
@@ -46,9 +47,9 @@ class StoreClient extends ChangeNotifier {
     deviceToken = sp.getString('device_token') ?? '';
     if (isPaired) {
       await resolveBestBaseUrl();
-      await fetchAlerts();
       connectLive();
-      _syncFcmTokenSilently();
+      unawaited(fetchAlerts());
+      unawaited(_syncFcmTokenSilently());
       _listenFirestoreIfReady();
     }
     notifyListeners();
@@ -71,22 +72,61 @@ class StoreClient extends ChangeNotifier {
       return null;
     }
 
-    // Probe LAN (fast 900ms) and Remote Tunnel (2600ms) concurrently
+    final reachable = await _raceHealthyBases(cands, probe);
+    if (reachable != null) {
+      activeBaseUrl = reachable;
+      return reachable;
+    }
+
     final lanClean = lanUrl.trim().replaceAll(RegExp(r'/$'), '');
     final tunClean = tunnelUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final results = await Future.wait<String?>([
-      if (lanClean.isNotEmpty) probe(lanClean, 900),
-      if (tunClean.isNotEmpty && tunClean != lanClean) probe(tunClean, 2600),
-    ]);
-
-    for (final ok in results) {
-      if (ok != null && ok.isNotEmpty) {
-        activeBaseUrl = ok;
-        return ok;
-      }
-    }
     activeBaseUrl = tunClean.isNotEmpty ? tunClean : lanClean;
     return activeBaseUrl;
+  }
+
+  Future<String?> _raceHealthyBases(
+    List<String> bases,
+    Future<String?> Function(String, int) probe,
+  ) async {
+    if (bases.isEmpty) return null;
+    final completer = Completer<String?>();
+    var pending = bases.length;
+
+    for (final base in bases) {
+      final timeoutMs = base.startsWith('http://') ? 900 : 2600;
+      probe(base, timeoutMs).then((reachable) {
+        if (reachable != null && !completer.isCompleted) {
+          completer.complete(reachable);
+          return;
+        }
+        pending--;
+        if (pending == 0 && !completer.isCompleted) completer.complete(null);
+      });
+    }
+    return completer.future.timeout(
+      const Duration(milliseconds: 2900),
+      onTimeout: () => null,
+    );
+  }
+
+  bool _isAllowedEndpoint(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return false;
+    if (uri.scheme == 'https') return true;
+    if (uri.scheme != 'http') return false;
+
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost' || host.endsWith('.local')) return true;
+    final address = InternetAddress.tryParse(host);
+    if (address == null) return false;
+    if (address.isLoopback || address.isLinkLocal) return true;
+    final bytes = address.rawAddress;
+    if (bytes.length == 4) {
+      return bytes[0] == 10 ||
+          (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+          (bytes[0] == 192 && bytes[1] == 168);
+    }
+    return bytes.isNotEmpty && (bytes[0] & 0xfe) == 0xfc;
   }
 
   String clipUrl(String alertId) => '$activeBaseUrl/clips/$alertId.mp4?device_token=${Uri.encodeComponent(deviceToken)}';
@@ -95,7 +135,7 @@ class StoreClient extends ChangeNotifier {
   /// One-second QR or Remote Link pairing: works on BOTH 4G/5G (tunnel) and Store Wi-Fi (LAN) — no same-Wi-Fi required!
   Future<String?> pairFromQr(String rawQr, {String customStaffName = ''}) async {
     final uri = Uri.tryParse(rawQr.trim());
-    if (uri == null || !uri.queryParameters.containsKey('pair')) {
+    if (uri == null || (uri.queryParameters['pair'] ?? '').isEmpty) {
       return 'Geçersiz mağaza QR kodu veya bağlantısı. Mağaza bilgisayarındaki QR kodu okutun ya da bağlantıyı yapıştırın.';
     }
     final pairCode = uri.queryParameters['pair'] ?? '';
@@ -108,19 +148,16 @@ class StoreClient extends ChangeNotifier {
         : (originBase.contains('trycloudflare.com') || uri.scheme == 'https' ? originBase : '');
     final parsedStore = uri.queryParameters['store'] ?? '';
 
-    String fcm = '';
-    if (firebaseReady) {
-      try {
-        await FirebaseMessaging.instance.requestPermission();
-        fcm = (await FirebaseMessaging.instance.getToken()) ?? '';
-      } catch (_) {}
-    }
-
-    // Race all candidate endpoints (4G/5G tunnel + local store Wi-Fi LAN) concurrently so pairing works on ANY network!
+    // QR payloads may only send pairing data to HTTPS endpoints or private LAN HTTP hosts.
     final endpoints = <String>[];
     for (final ep in [parsedTunnel, originBase, parsedLan]) {
       final clean = ep.trim().replaceAll(RegExp(r'/$'), '');
-      if (clean.isNotEmpty && !endpoints.contains(clean)) endpoints.add(clean);
+      if (clean.isNotEmpty && _isAllowedEndpoint(clean) && !endpoints.contains(clean)) {
+        endpoints.add(clean);
+      }
+    }
+    if (endpoints.isEmpty) {
+      return 'QR kodunda güvenli bir mağaza adresi bulunamadı. Mağaza panelindeki QR kodu yeniden okutun.';
     }
 
     Future<Map<String, dynamic>> tryPair(String base) async {
@@ -131,7 +168,7 @@ class StoreClient extends ChangeNotifier {
             body: jsonEncode({
               'pair_code': pairCode,
               'device_name': customStaffName.trim(),
-              'fcm_token': fcm,
+              'fcm_token': '',
             }),
           )
           .timeout(const Duration(seconds: 6));
@@ -142,24 +179,28 @@ class StoreClient extends ChangeNotifier {
       return {'ok': false, 'rejected': true, 'error': (j['error'] ?? 'Eşleştirme reddedildi').toString()};
     }
 
-    Map<String, dynamic>? winner;
-    String? rejectedErr;
-    try {
-      winner = await Future.any<Map<String, dynamic>>(
-        endpoints.map((ep) async {
-          final r = await tryPair(ep);
-          if (r['ok'] == true) return r;
-          if (r['rejected'] == true) rejectedErr = r['error']?.toString();
-          throw Exception('pair_failed');
-        }),
-      );
-    } catch (_) {
-      winner = null;
+    Future<String?> probe(String base, int timeoutMs) async {
+      try {
+        final response = await http.get(Uri.parse('$base/health')).timeout(Duration(milliseconds: timeoutMs));
+        return response.statusCode == 200 ? base : null;
+      } catch (_) {
+        return null;
+      }
     }
 
-    if (winner != null && winner['ok'] == true) {
-      final base = winner['base'].toString();
-      final j = winner['data'] as Map<String, dynamic>;
+    final reachableBase = await _raceHealthyBases(endpoints, probe);
+    if (reachableBase == null) {
+      return 'Mağaza bilgisayarına erişilemedi. Telefonda 4G/5G tünelinin açık olduğundan emin olun; tünel yoksa aynı yerel ağ gerekir.';
+    }
+
+    Map<String, dynamic> paired;
+    try {
+      paired = await tryPair(reachableBase);
+    } catch (_) {
+      return 'Mağaza sunucusuna ulaşıldı ancak eşleştirme tamamlanamadı. QR kodunu yenileyip tekrar deneyin.';
+    }
+    if (paired['ok'] == true) {
+      final j = paired['data'] as Map<String, dynamic>;
       final dev = (j['device'] as Map<String, dynamic>?) ?? {};
       deviceToken = (dev['token'] ?? '').toString();
       staffName = (dev['name'] ?? customStaffName).toString();
@@ -167,7 +208,7 @@ class StoreClient extends ChangeNotifier {
       storeId = (j['store_id'] ?? parsedStore).toString();
       lanUrl = (j['lan_url'] ?? parsedLan).toString();
       tunnelUrl = (j['tunnel_url'] ?? parsedTunnel).toString();
-      activeBaseUrl = base;
+      activeBaseUrl = reachableBase;
 
       final sp = await SharedPreferences.getInstance();
       await sp.setString('store_id', storeId);
@@ -177,16 +218,14 @@ class StoreClient extends ChangeNotifier {
       await sp.setString('tunnel_url', tunnelUrl);
       await sp.setString('device_token', deviceToken);
 
-      await fetchAlerts();
       connectLive();
       _listenFirestoreIfReady();
+      unawaited(fetchAlerts());
+      unawaited(_syncFcmTokenSilently());
       notifyListeners();
       return null; // success
     }
-    if (rejectedErr != null && rejectedErr!.isNotEmpty) {
-      return rejectedErr;
-    }
-    return 'Mağaza bilgisayarına bağlanılamadı. Bilgisayarda Uzaktan Erişim Tünelinin açık olduğundan veya aynı Wi-Fi ağında olduğunuzdan emin olun.';
+    return (paired['error'] ?? 'Eşleştirme reddedildi').toString();
   }
 
   Future<void> _syncFcmTokenSilently() async {
@@ -225,16 +264,27 @@ class StoreClient extends ChangeNotifier {
   void connectLive() {
     _ws?.sink.close();
     _reconnectTimer?.cancel();
+    _connectTimeout?.cancel();
+    connected = false;
     if (!isPaired || activeBaseUrl.isEmpty) return;
 
     final wsBase = activeBaseUrl.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
     final uri = Uri.parse('$wsBase/ws/mobile?device_token=${Uri.encodeComponent(deviceToken)}');
     try {
-      _ws = WebSocketChannel.connect(uri);
-      connected = true;
-      notifyListeners();
-      _ws!.stream.listen(
+      final channel = WebSocketChannel.connect(uri);
+      _ws = channel;
+      _connectTimeout = Timer(const Duration(seconds: 8), () {
+        if (identical(_ws, channel) && !connected) {
+          channel.sink.close();
+          _scheduleReconnect();
+        }
+      });
+      channel.stream.listen(
         (raw) {
+          if (!connected) {
+            connected = true;
+            _connectTimeout?.cancel();
+          }
           try {
             final msg = jsonDecode(raw.toString()) as Map<String, dynamic>;
             final typ = msg['type'];
@@ -281,6 +331,7 @@ class StoreClient extends ChangeNotifier {
 
   void _scheduleReconnect() {
     connected = false;
+    _connectTimeout?.cancel();
     notifyListeners();
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 3), () async {
@@ -388,6 +439,8 @@ class StoreClient extends ChangeNotifier {
     _ws?.sink.close();
     _fsSub?.cancel();
     _storeDocSub?.cancel();
+    _reconnectTimer?.cancel();
+    _connectTimeout?.cancel();
     final sp = await SharedPreferences.getInstance();
     await sp.clear();
     deviceToken = '';

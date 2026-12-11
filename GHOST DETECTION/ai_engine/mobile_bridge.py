@@ -379,8 +379,13 @@ class FirebasePushBridge:
             cam = str(alert.get("camera_name", "Kamera"))
             ts = str(alert.get("timestamp", ""))
             reason = str(alert.get("reason", "Ürün bedene alındı. Çıkışta kontrol edin."))
+            alert_type = str(alert.get("alert_type", "security"))
             conf = str(round(float(alert.get("confidence", 0.0))))
             case_id = str(alert.get("case_id", ""))
+            title = {
+                "possible_fire": f"{cam} • Olası Yangın Uyarısı",
+                "after_hours_motion": f"{cam} • Kapalı Saat Hareketi",
+            }.get(alert_type, f"{cam} • Şüpheli Hareket (%{conf})")
             clip_rel = f"/clips/{aid}.mp4"
 
             # 1) High-priority FCM HTTP v1 push to every paired phone (wakes locked screen)
@@ -390,7 +395,7 @@ class FirebasePushBridge:
                     "message": {
                         "token": tok,
                         "notification": {
-                            "title": f"{cam} • Şüpheli Hareket (%{conf})",
+                            "title": title,
                             "body": f"{reason} ({ts})",
                         },
                         "android": {
@@ -413,6 +418,7 @@ class FirebasePushBridge:
                             "timestamp": ts,
                             "confidence": conf,
                             "reason": reason,
+                            "alert_type": alert_type,
                             "clip_path": clip_rel,
                             "lan_url": lan_url,
                             "tunnel_url": tunnel_url,
@@ -446,6 +452,7 @@ class FirebasePushBridge:
                         "timestamp": ts,
                         "confidence": conf,
                         "reason": reason,
+                        "alert_type": alert_type,
                         "status": str(alert.get("status", "pending")),
                         "claimed_by": str(alert.get("claimed_by", "")),
                         "clip_path": clip_rel,

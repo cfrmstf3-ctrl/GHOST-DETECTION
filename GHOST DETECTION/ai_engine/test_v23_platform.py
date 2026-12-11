@@ -29,6 +29,7 @@ from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore, build_service_health, build_store_camera_performance_report, run_step_by_step_diagnostics
 from license_manager import LicenseLedger, generate_signed_license_key, verify_signed_license_key
 from store_calibrator import StoreAutoCalibrator
+from system_setup import PairedDeviceManager
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
 from video_lab import VideoLabManager
@@ -47,6 +48,26 @@ def test_single_source_version_consistency() -> None:
     pubspec = (APP_ROOT / "ghost_mobile_app" / "pubspec.yaml").read_text(encoding="utf-8")
     assert re.search(rf"^version:\s*{re.escape(APP_VERSION)}\+", pubspec, re.M)
     print(f"TEST_VERSION_CONSISTENCY_OK: {APP_VERSION}")
+
+
+def test_mobile_pair_qr_prefers_public_tunnel() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        mgr = PairedDeviceManager(Path(td))
+        info = mgr.get_pair_info(
+            port=8080,
+            tunnel_url="https://store-abc.trycloudflare.com",
+            store_id="store-test",
+        )
+        assert info["remote_ready"] is True
+        assert info["mobile_url"].startswith("https://store-abc.trycloudflare.com/mobile?")
+        assert "pair=" in info["mobile_url"]
+        assert "lan=http%3A%2F%2F" in info["mobile_url"]
+        assert "store=store-test" in info["mobile_url"]
+
+        local_info = mgr.get_pair_info(port=8080, tunnel_url="", store_id="store-test")
+        assert local_info["remote_ready"] is False
+        assert local_info["mobile_url"].startswith(f"http://{local_info['lan_ip']}:8080/mobile?")
+    print("TEST_MOBILE_QR_REMOTE_AND_LAN_URLS_OK")
 
 
 def test_rbac_auth_and_audit_log() -> None:

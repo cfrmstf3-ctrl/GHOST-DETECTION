@@ -44,6 +44,7 @@ from detector_models import (
     CONCEAL_FRAMES_TO_ALERT,
     CONCEAL_WINDOW_LEN,
     CameraInferenceScheduler,
+    alert_scope_is_valid,
     KP_L_EAR,
     KP_L_ELBOW,
     KP_L_EYE,
@@ -83,6 +84,7 @@ from evidence_pipeline import (
     shelf_polygon_pixels,
 )
 from fusion_engine import FusionScorer, judge_pose_scale_invariant
+from safety_monitor import SafetyEventMonitor
 from garment_parser import (
     COCO_BAG_CLASSES,
     COCO_RETAIL_ITEMS,
@@ -157,6 +159,7 @@ class ShopliftingDetector:
         self._model_loading = False
         self.camera: Optional[LegacyCameraAdapter] = None
         self.slots: List[CameraSlot] = []
+        self._safety_monitors: Dict[str, SafetyEventMonitor] = {}
         self._active_scene: Optional[StoreScene] = None
         self._active_camera_name = ""
         self._camera_scheduler = CameraInferenceScheduler()
@@ -813,6 +816,7 @@ class ShopliftingDetector:
                 enable_denoise=self.config.denoise,
             )
             self.slots.append(CameraSlot(source=source, name=name, camera=cam, preprocessor=pre))
+            self._safety_monitors.setdefault(name, SafetyEventMonitor())
         self.camera = self.slots[0].camera if self.slots else None
         self.stats["camera_count"] = len(self.slots)
         self.stats["camera_names"] = [s.name for s in self.slots]
@@ -963,6 +967,37 @@ class ShopliftingDetector:
             return True
         return now < slot.motion_until
 
+    def _check_safety_events(self, slot: CameraSlot, frame: np.ndarray, timestamp: float) -> None:
+        monitor = self._safety_monitors.setdefault(slot.name, SafetyEventMonitor())
+        zones = self.zone_manager.zones.get(slot.name, {})
+        detected = monitor.update(
+            frame,
+            timestamp=timestamp,
+            opening_time=self.config.opening_time,
+            closing_time=self.config.closing_time,
+            after_hours_enabled=self.config.after_hours_alerts_enabled,
+            fire_detection_enabled=self.config.fire_detection_enabled,
+            excluded_polygons=zones.get("exclude") or (),
+        )
+        self.camera = slot.camera
+        self._active_camera_name = slot.name
+        h, w = frame.shape[:2]
+        for event_type in detected:
+            if event_type == "possible_fire":
+                reason = "Olası yangın belirtisi algılandı. Görüntüyü hemen kontrol edin; bu uyarı yangın alarm sisteminin yerini tutmaz."
+                confidence = 0.72
+            else:
+                reason = f"Mağaza kapalı saatlerde hareket algılandı ({self.config.closing_time}–{self.config.opening_time})."
+                confidence = 0.86
+            self._emit_alert(
+                frame=frame,
+                bbox=(0, 0, w, h),
+                confidence=confidence,
+                reason=reason,
+                track_id=-1,
+                alert_type=event_type,
+            )
+
     def _render_loop(self) -> None:
         """Consumer stage: JPEG encoding off inference thread, capped at <=10 JPEG/s, quality=60."""
         while self.running:
@@ -1064,6 +1099,7 @@ class ShopliftingDetector:
                     raw = slot.camera.read_latest(timeout=0.01) if slot.camera.connected else None
                     if raw is None:
                         continue
+                    self._check_safety_events(slot, raw, time.time())
                     preview = self._cap_preview(raw, 960)
                     cv2.putText(preview, "AI Modeli Hazirlaniyor...", (18, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 215, 255), 2)
                     slot.last_view = preview
@@ -1104,6 +1140,7 @@ class ShopliftingDetector:
                 saw_frame = True
                 self.camera = slot.camera
                 slot.frame_idx += 1
+                self._check_safety_events(slot, frame, now_loop)
 
                 # Lightweight load-balanced step using measured real latency (never assumes 30 FPS)
                 cam_step = step
@@ -2707,7 +2744,8 @@ class ShopliftingDetector:
             )
             placing_block = bool((veto_placing or t_place >= 0.60) and s_score < 0.48 and t_shop < 0.32)
 
-            if cooldown_ok and now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi and not skel_hard_neg and not placing_block:
+            alert_scope_ok = alert_scope_is_valid(near_shelf_roi, rule_alert, bag_direct_alert)
+            if cooldown_ok and now > state.phone_suppress_until and not in_cashier_roi and alert_scope_ok and not skel_hard_neg and not placing_block:
                 if rule_alert:
                     det_conf = max(0.76, self.calibrator.adjust_score(float(max(det_conf, float(mm_p or 0.0), s_score, skel_prob)), alert_feats))
                     is_alert = True
@@ -2716,11 +2754,11 @@ class ShopliftingDetector:
                     det_conf = max(0.78, self.calibrator.adjust_score(float(max(s_score, state.signals.shop_ema, float(mm_p or 0.0), skel_prob)), alert_feats))
                     is_alert = True
                     disp_lbl = ALERT_MESSAGE
-                elif visual_hit or visual_sustained:
+                elif near_shelf_roi and (visual_hit or visual_sustained):
                     det_conf = max(0.70, self.calibrator.adjust_score(float(max(s_score, s_peak, state.signals.shop_ema, float(mm_p or 0.0))), alert_feats))
                     is_alert = True
                     disp_lbl = ALERT_MESSAGE
-                elif mm_confirmed and now > state.own_return_suppress_until:
+                elif near_shelf_roi and mm_confirmed and now > state.own_return_suppress_until:
                     det_conf = self.calibrator.adjust_score(float(mm_p or 0.72), alert_feats)
                     is_alert = True
                     disp_lbl = ALERT_MESSAGE
@@ -3072,6 +3110,7 @@ class ShopliftingDetector:
         confs: Optional[np.ndarray] = None,
         bag_box: Optional[Tuple[int, int, int, int]] = None,
         calib_features: Optional[Dict[str, float]] = None,
+        alert_type: str = "security",
     ) -> Dict[str, Any]:
         h, w = frame.shape[:2]
         x1, y1, x2, y2 = bbox
@@ -3109,6 +3148,7 @@ class ShopliftingDetector:
             "track_id": track_id,
             "confidence": round(confidence * 100, 1),
             "reason": reason,
+            "alert_type": alert_type,
             "suspect_image_base64": base64.b64encode(crop_buf.tobytes()).decode("ascii"),
             "suspect_image_path": str(body_file.resolve()),
             "face_image_path": str(face_file.resolve()) if face_file is not None else "",
@@ -3219,6 +3259,7 @@ class ShopliftingDetector:
                 "track_id": track_id,
                 "confidence": event["confidence"],
                 "reason": reason,
+                "alert_type": alert_type,
                 "video_path": event["video_path"],
             },
         )
