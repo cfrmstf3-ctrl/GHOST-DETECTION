@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -31,8 +32,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from body_intake_rule import ALERT_MESSAGE, BodyIntakeState
+import camera_discovery
 from camera_discovery import discover_local_cameras, probe_source
-from detector import DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
+from detector import CameraInferenceScheduler, DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
 from ops_runtime import ClipRecorderQueue
 
 
@@ -383,6 +385,55 @@ def test_direct_bag_insertion_without_shelf_grasp() -> None:
     assert probe_alerts == [1], f"Expected the discovered bag to retain the direct-insertion episode, got {probe_alerts}"
 
 
+def test_round_robin_camera_inference_does_not_starve_camera() -> None:
+    """Synchronized frame intervals must still rotate inference across every camera."""
+    scheduler = CameraInferenceScheduler()
+    frame_indices = [0, 0]
+    analyzed = []
+
+    for _ in range(10):
+        frame_indices = [idx + 1 for idx in frame_indices]
+        active = scheduler.active_index(len(frame_indices))
+        if frame_indices[active] % 2 == 0:
+            analyzed.append(active)
+            scheduler.mark_inferred(active, len(frame_indices))
+
+    assert analyzed == [0, 1, 0, 1, 0]
+
+
+def test_local_camera_discovery_falls_back_across_backends() -> None:
+    class FakeCapture:
+        def __init__(self, _idx, api):
+            self.api = api
+            self.released = False
+
+        def isOpened(self):
+            return self.api == 202
+
+        def set(self, _prop, _value):
+            return True
+
+        def read(self):
+            return True, np.ones((8, 8, 3), dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+    created = []
+
+    def create_capture(idx, api):
+        cap = FakeCapture(idx, api)
+        created.append(cap)
+        return cap
+
+    with patch.object(camera_discovery, "_local_camera_backends", return_value=[101, 202]):
+        with patch.object(camera_discovery.cv2, "VideoCapture", side_effect=create_capture):
+            assert camera_discovery._probe_local_index(4, timeout_sec=0.1)
+
+    assert [cap.api for cap in created] == [101, 202]
+    assert all(cap.released for cap in created)
+
+
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
     """Section 4: 30s (15+15s @ 8fps) MP4 from ring buffer only + 2 simultaneous alerts + queue drop >8."""
     with tempfile.TemporaryDirectory() as td:
@@ -570,7 +621,7 @@ def test_camera_probe_and_discovery() -> None:
         good = probe_source(str(vp), timeout_sec=3.0)
         assert good["ok"] is True and bool(good.get("preview_jpeg_base64"))
 
-    # Quick smoke call of parallel DirectShow discovery (must complete fast <= ~2.5s)
+    # Quick smoke call of cross-platform local-camera discovery.
     t0 = time.perf_counter()
     found = discover_local_cameras(max_index=4, timeout_sec=1.0)
     dt = time.perf_counter() - t0

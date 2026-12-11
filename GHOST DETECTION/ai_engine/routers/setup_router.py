@@ -205,7 +205,7 @@ async def api_discover_network():
     loop = asyncio.get_running_loop()
     net_devs, usb_cams = await asyncio.gather(
         loop.run_in_executor(None, lambda: discover_network_cameras(timeout_sec=2.6)),
-        loop.run_in_executor(None, lambda: discover_local_cameras(max_index=6, timeout_sec=1.2)),
+        loop.run_in_executor(None, lambda: discover_local_cameras(max_index=16, timeout_sec=1.2)),
     )
     return {"ok": True, "network_devices": net_devs, "usb_cameras": usb_cams}
 
@@ -378,7 +378,7 @@ async def list_cameras():
 async def rediscover_cameras(request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
-    found = discover_local_cameras(max_index=8, timeout_sec=1.5)
+    found = discover_local_cameras(max_index=16, timeout_sec=1.5)
     if not found:
         return {"ok": True, "found": [], "cameras": state.detector.get_camera_statuses()}
     cur = state.config_store.load()

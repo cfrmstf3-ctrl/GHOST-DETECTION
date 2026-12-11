@@ -118,6 +118,23 @@ class DetectorConfig:
 
 
 @dataclass
+class CameraInferenceScheduler:
+    """Fair round-robin cursor that advances only after a camera was actually analyzed."""
+
+    cursor: int = 0
+
+    def active_index(self, camera_count: int) -> int:
+        if camera_count <= 0:
+            return 0
+        self.cursor %= camera_count
+        return self.cursor
+
+    def mark_inferred(self, camera_index: int, camera_count: int) -> None:
+        if camera_count > 0:
+            self.cursor = (int(camera_index) + 1) % camera_count
+
+
+@dataclass
 class PersonTrackState:
     track_id: int
     first_seen: float = field(default_factory=time.time)
@@ -361,6 +378,7 @@ class CameraSlot:
     quality: CameraQualityMonitor = field(default_factory=CameraQualityMonitor)
     tracks: Dict[int, PersonTrackState] = field(default_factory=dict)
     frame_idx: int = 0
+    analysis_times: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=32))
     prev_motion_gray: Optional[np.ndarray] = None
     motion_until: float = 0.0
     last_view: Optional[np.ndarray] = None

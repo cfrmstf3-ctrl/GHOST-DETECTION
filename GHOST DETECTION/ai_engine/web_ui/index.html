@@ -22,18 +22,18 @@
       </div>
 
       <nav class="nav-list" role="navigation">
-        <button class="nav-btn active" data-sec="live" accesskey="1"><span>📹 Canlı İzleme</span><span class="nav-badge" id="nbPending" style="display:none">0</span></button>
-        <button class="nav-btn" data-sec="incidents" accesskey="2"><span>🎬 Olaylar &amp; İnceleme</span></button>
-        <button class="nav-btn" data-sec="health" accesskey="3"><span>🩺 Sağlık &amp; Tanılama</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
-        <button class="nav-btn" data-sec="reports" accesskey="4"><span>📊 Rapor &amp; Kalibrasyon</span></button>
-        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>📱 Mobil &amp; Kurulum</span></button>
-        <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>🔐 Yönetici Paneli</span></button>
+        <button class="nav-btn active" data-sec="live" accesskey="1"><span>Canlı İzleme</span><span class="nav-badge" id="nbPending" style="display:none">0</span></button>
+        <button class="nav-btn" data-sec="incidents" accesskey="2"><span>Olaylar ve İnceleme</span></button>
+        <button class="nav-btn" data-sec="health" accesskey="3"><span>Sağlık ve Tanılama</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
+        <button class="nav-btn" data-sec="reports" accesskey="4"><span>Rapor ve Kalibrasyon</span></button>
+        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>Mobil ve Kurulum</span></button>
+        <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>Yönetici Paneli</span></button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="pill" id="authBadge"><span class="dot"></span>Yerel Konsol</div>
         <button class="btn btn-ghost btn-sm" id="btnLargeText" aria-pressed="false">A+ Büyük Yazı Modu</button>
-        <a class="btn btn-ghost btn-sm" href="/setup">🧭 3 Adımlı Kurulum Sihirbazı</a>
+        <a class="btn btn-ghost btn-sm" href="/setup">Kurulum Sihirbazı</a>
       </div>
     </aside>
 
@@ -48,7 +48,7 @@
         </div>
         <div class="topbar-right">
           <span class="pill" id="storeNamePill">Mağaza 1</span>
-          <button class="btn btn-ghost btn-sm" id="btnQuickTest">🔔 Test Uyarısı</button>
+          <button class="btn btn-ghost btn-sm" id="btnQuickTest">Test Uyarısı</button>
         </div>
       </header>
 
@@ -75,10 +75,10 @@
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                   <span style="font-size:0.84rem;color:var(--muted);font-weight:700">Bölge Çizimi:</span>
-                  <button class="btn btn-sm" id="btnDrawShelf">🟦 Raf Çiz</button>
-                  <button class="btn btn-sm" id="btnDrawCashier">🟩 Kasa Çiz</button>
-                  <button class="btn btn-sm" id="btnDrawExclude">🟥 Hariç Tut (Personel)</button>
-                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none">✅ Çizimi Kaydet</button>
+                  <button class="btn btn-sm" id="btnDrawShelf">Raf Bölgesi</button>
+                  <button class="btn btn-sm" id="btnDrawCashier">Kasa Bölgesi</button>
+                  <button class="btn btn-sm" id="btnDrawExclude">Hariç Tutulan Bölge</button>
+                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none">Çizimi Kaydet</button>
                   <button class="btn btn-ghost btn-sm" id="btnCancelRoi" style="display:none">İptal</button>
                   <button class="btn btn-ghost btn-sm" id="btnClearShelf">Temizle</button>
                 </div>
@@ -89,7 +89,7 @@
                     <option value="medium" selected>Orta (Önerilen)</option>
                     <option value="high">Yüksek (Hassas)</option>
                   </select>
-                  <button class="btn btn-sm" id="btnToggleHeatmap">🔥 Isı Haritası</button>
+                  <button class="btn btn-sm" id="btnToggleHeatmap">Isı Haritası</button>
                 </div>
               </div>
               <div id="roiHint" style="font-size:0.82rem;color:var(--cyan);margin-top:6px;display:none">
@@ -120,7 +120,7 @@
                   <h2 class="card-title">Olay ve Vaka Listesi</h2>
                   <div class="card-sub">İncelemek istediğiniz uyarıya tıklayın; klibi ve sinyal zaman çizelgesini görün.</div>
                 </div>
-                <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">↻ Yenile</button>
+                <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">Yenile</button>
               </div>
               <div id="incidentsList" style="max-height:680px;overflow-y:auto"></div>
             </div>
@@ -148,12 +148,12 @@
                 <h2 class="card-title">Kamera Sağlığı ve Akış Durumu</h2>
                 <div class="card-sub">Her kameranın canlı bağlantısı, son kare zamanı, işlem hızı ve kesinti süresi.</div>
               </div>
-              <button class="btn btn-primary btn-sm" id="btnRefreshHealth">↻ Durumu Yenile</button>
+              <button class="btn btn-primary btn-sm" id="btnRefreshHealth">Durumu Yenile</button>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Kamera</th><th>Durum</th><th>Son Kare</th><th>Ölçülen FPS</th><th>Kopma</th><th>Toplam Kesinti</th><th>İşlem</th></tr>
+                  <tr><th>Kamera</th><th>Durum</th><th>Son Kare</th><th>Akış FPS</th><th>AI Analiz FPS</th><th>Kopma</th><th>Toplam Kesinti</th><th>İşlem</th></tr>
                 </thead>
                 <tbody id="healthCamRows"></tbody>
               </table>
@@ -166,7 +166,7 @@
                 <h2 class="card-title">Adım Adım Bağlantı Tanılama Ekranı</h2>
                 <div class="card-sub">Kamera, disk, yerel ağ veya 4G/5G telefon bağlantısında sorun varsa tek tıkla sebebi görün.</div>
               </div>
-              <button class="btn btn-success btn-sm" id="btnRunDiag">🩺 Bağlantıyı Tanıla</button>
+              <button class="btn btn-success btn-sm" id="btnRunDiag">Bağlantıyı Tanıla</button>
             </div>
             <div id="diagSteps"></div>
           </div>
@@ -180,7 +180,7 @@
                 <h2 class="card-title">Mağaza ve Kamera Bazında Performans Raporu</h2>
                 <div class="card-sub">Yanlış alarm, kaçırılan olay, kamera kesintisi ve ortalama tespit gecikmesi ayrı ayrı ölçülür.</div>
               </div>
-              <button class="btn btn-ghost btn-sm" id="btnRefreshReports">↻ Raporu Yenile</button>
+              <button class="btn btn-ghost btn-sm" id="btnRefreshReports">Raporu Yenile</button>
             </div>
             <div class="grid-4" id="perfStoreKpis" style="margin-bottom:14px"></div>
             <div class="table-wrap">
@@ -210,8 +210,8 @@
                 <div class="card-sub">Personel geri bildirimlerine göre eşik değişikliği önce öneri olarak gösterilir; siz onaylamadan otomatik değişmez.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-primary btn-sm" id="btnApplyCalib">✅ Öneriyi Uygula</button>
-                <button class="btn btn-warn btn-sm" id="btnRollbackCalib">↩️ Önceki Kalibrasyona Geri Al</button>
+                <button class="btn btn-primary btn-sm" id="btnApplyCalib">Öneriyi Uygula</button>
+                <button class="btn btn-warn btn-sm" id="btnRollbackCalib">Önceki Kalibrasyona Geri Al</button>
               </div>
             </div>
             <div id="calibProposalBox"></div>
@@ -316,14 +316,14 @@
           <div id="adminWorkspace" style="display:none">
             <div class="card-head" style="margin-bottom:14px">
               <div>
-                <h2 style="margin:0">🔐 Yönetici Kontrol Merkezi</h2>
+                <h2 style="margin:0">Yönetici Kontrol Merkezi</h2>
                 <div class="card-sub" id="adminWelcome">Oturum açık</div>
               </div>
               <button class="btn btn-ghost btn-sm" id="btnAdminLogout">🚪 Çıkış Yap</button>
             </div>
 
             <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-atab="videolab">🎬 Canlı Video Hırsızlık Testi</button>
+              <button class="tab-btn active" data-atab="videolab">Canlı Video Analizi</button>
               <button class="tab-btn" data-atab="licenses">🔑 Müşteri Lisans Üretici</button>
               <button class="tab-btn" data-atab="backup">💾 Yedekleme &amp; Geri Yükleme</button>
               <button class="tab-btn" data-atab="updates">🔄 Güncelleme &amp; Geri Alma</button>
@@ -337,7 +337,7 @@
                 <div class="card">
                   <div class="card-head">
                     <div>
-                      <h3 class="card-title">🎬 Canlı Video Hırsızlık Test Laboratuvarı</h3>
+                      <h3 class="card-title">Canlı Video Analiz Laboratuvarı</h3>
                       <div class="card-sub">Herhangi bir hırsızlık videosu yükleyin; yapay zekânın kare kare tespitini gözünüzün önünde canlı izleyin!</div>
                     </div>
                     <span class="pill" id="vlabBadge">Hazır</span>
@@ -388,7 +388,7 @@
                       </select>
                     </div>
                   </div>
-                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnVlabStart">▶️ Canlı Tespiti Başlat</button>
+                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnVlabStart">Analizi Başlat</button>
 
                   <div style="margin-top:16px">
                     <div style="font-weight:700;margin-bottom:6px">Canlı Sinyal Akışı</div>
@@ -443,7 +443,7 @@
                       <h3 class="card-title">Üretilen Müşteri Lisansları</h3>
                       <div class="card-sub">Kime hangi lisansın verildiğini takip edin, gerekirse tek tıkla iptal edin.</div>
                     </div>
-                    <button class="btn btn-ghost btn-sm" id="btnRefreshLics">↻ Yenile</button>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshLics">Yenile</button>
                   </div>
                   <div class="table-wrap">
                     <table>
@@ -464,7 +464,7 @@
                   <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer">
                     <input type="checkbox" id="bakIncludeMedia"> Uyarı fotoğraflarını da ekle (maks. 64 MB)
                   </label>
-                  <button class="btn btn-primary btn-lg" id="btnCreateBackup">⬇️ Doğrulanmış Yedek İndir (.ZIP)</button>
+                  <button class="btn btn-primary btn-lg" id="btnCreateBackup">Doğrulanmış Yedek İndir (.ZIP)</button>
                   <div style="margin-top:16px">
                     <div style="font-weight:700;margin-bottom:8px">Son Yerel Yedekler</div>
                     <div id="backupListBox"></div>
@@ -472,10 +472,10 @@
                 </div>
 
                 <div class="card">
-                  <h3 class="card-title">♻️ Yeni Bilgisayarda / Mevcut PC'de Geri Yükle</h3>
+                  <h3 class="card-title">Yeni Bilgisayarda veya Mevcut Bilgisayarda Geri Yükle</h3>
                   <div class="card-sub" style="margin-bottom:14px">Geri yüklemeden önce tüm dosyaların SHA-256 bütünlüğü doğrulanır ve mevcut verilerin otomatik güvenlik yedeği alınır.</div>
                   <div class="field"><label>Yedek Dosyası (.zip)</label><input class="input" type="file" id="restoreFile" accept=".zip"></div>
-                  <button class="btn btn-warn btn-lg" id="btnRestoreBackup">♻️ Doğrula ve Geri Yükle</button>
+                  <button class="btn btn-warn btn-lg" id="btnRestoreBackup">Doğrula ve Geri Yükle</button>
                   <div id="restoreResultBox" style="margin-top:14px"></div>
                 </div>
               </div>
@@ -509,7 +509,7 @@
                     <h3 class="card-title">🏪 Çoklu Mağaza Merkezi Yönetimi</h3>
                     <div class="card-sub">Tüm şubelerin sağlık, sürüm ve ayar durumunu tek ekrandan izleyin — <b>ham video akışı asla merkeze taşınmaz (KVKK uyumlu)</b>.</div>
                   </div>
-                  <button class="btn btn-ghost btn-sm" id="btnRefreshFleet">↻ Filoyu Yenile</button>
+                  <button class="btn btn-ghost btn-sm" id="btnRefreshFleet">Filoyu Yenile</button>
                 </div>
 
                 <div class="grid-4" style="margin-bottom:14px">
@@ -562,7 +562,7 @@
                       <h3 class="card-title">📜 İşlem Kaydı (Audit Log)</h3>
                       <div class="card-sub">Ayar değişikliği, vaka onayı, yanlış alarm ve lisans işlemlerini kim ne zaman yaptı.</div>
                     </div>
-                    <button class="btn btn-ghost btn-sm" id="btnRefreshAudit">↻ Yenile</button>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshAudit">Yenile</button>
                   </div>
                   <div class="table-wrap" style="max-height:460px;overflow-y:auto">
                     <table>

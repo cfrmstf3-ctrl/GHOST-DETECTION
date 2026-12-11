@@ -375,11 +375,12 @@ async function loadHealth() {
       <td><span class="pill ${c.connected ? 'pill-green' : 'pill-red'}">${c.connected ? 'Bağlı' : 'Gelmiyor'}</span></td>
       <td>${c.last_frame_age_sec != null ? `${c.last_frame_age_sec} sn önce` : '—'}</td>
       <td>${c.measured_fps || 0} FPS</td>
+      <td>${c.analyze_fps || 0} FPS</td>
       <td>${c.reconnect_count || 0}</td>
       <td>${c.downtime_sec || 0} sn</td>
-      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">🔄 Tekrar Bağlan</button></td>
+      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">Tekrar Bağlan</button></td>
     </tr>
-  `).join('') || '<tr><td colspan="7" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
+  `).join('') || '<tr><td colspan="8" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
 }
 
 async function retryCam(name) {

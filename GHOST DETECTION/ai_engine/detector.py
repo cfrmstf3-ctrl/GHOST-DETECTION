@@ -43,6 +43,7 @@ from detector_models import (
     COCO_CELL_PHONE,
     CONCEAL_FRAMES_TO_ALERT,
     CONCEAL_WINDOW_LEN,
+    CameraInferenceScheduler,
     KP_L_EAR,
     KP_L_ELBOW,
     KP_L_EYE,
@@ -158,7 +159,7 @@ class ShopliftingDetector:
         self.slots: List[CameraSlot] = []
         self._active_scene: Optional[StoreScene] = None
         self._active_camera_name = ""
-        self._rr = 0
+        self._camera_scheduler = CameraInferenceScheduler()
         self._infer_half = False
         self._loaded_model_path: Optional[str] = None
         self.running = False
@@ -996,6 +997,10 @@ class ShopliftingDetector:
         out: List[Dict[str, Any]] = []
         for s in self.slots:
             hs = s.camera.health_snapshot()
+            recent_analysis = (
+                len(s.analysis_times) >= 2
+                and time.monotonic() - s.analysis_times[-1] <= 3.0
+            )
             out.append(
                 {
                     "name": s.name,
@@ -1005,6 +1010,12 @@ class ShopliftingDetector:
                     "error": s.camera.error or "",
                     "backend": hs["backend"],
                     "measured_fps": hs["measured_fps"],
+                    "analyze_fps": round(
+                        (len(s.analysis_times) - 1) / max(1e-3, s.analysis_times[-1] - s.analysis_times[0]),
+                        1,
+                    )
+                    if recent_analysis
+                    else 0.0,
                     "last_frame_ts": hs["last_frame_ts"],
                     "last_frame_age_sec": hs["last_frame_age_sec"],
                     "frames_read": hs["frames_read"],
@@ -1067,11 +1078,11 @@ class ShopliftingDetector:
             now_loop = time.time()
 
             # Round-robin multi-camera: at most ONE camera runs the neural network per tick!
-            active_idx = self._rr % len(self.slots)
-            self._rr += 1
+            active_idx = self._camera_scheduler.active_index(len(self.slots))
 
             t_read0 = time.perf_counter()
             chosen_due: Optional[Tuple[CameraSlot, np.ndarray, np.ndarray]] = None
+            chosen_idx = -1
             saw_frame = False
             updated_cam_name = ""
 
@@ -1099,7 +1110,7 @@ class ShopliftingDetector:
                 if hw_snap.get("throttled") and cam_prio > 0:
                     cam_step = max(step, step + 1)
 
-                is_round_robin_turn = (len(self.slots) == 1) or (cam_prio == active_idx)
+                is_round_robin_turn = cam_prio == active_idx
                 want_analyze = is_round_robin_turn and (slot.frame_idx % cam_step == 0)
 
                 if not want_analyze:
@@ -1133,6 +1144,7 @@ class ShopliftingDetector:
                     updated_cam_name = slot.name
                     continue
                 chosen_due = (slot, frame, work_frame)
+                chosen_idx = cam_prio
                 updated_cam_name = slot.name
 
             oku_ms = round((time.perf_counter() - t_read0) * 1000.0, 1)
@@ -1171,9 +1183,11 @@ class ShopliftingDetector:
                 self._active_propagator = slot.propagator
                 slot.last_view = self._analyze_frame(work_frame, slot.tracker, results[0] if results else None, raw_frame=raw)
                 slot.person_count = int(self.stats.get("person_count") or 0)
+                slot.analysis_times.append(time.monotonic())
                 raw_keep = raw
                 analyze_counter += 1
                 self.stats["latency_ms"] = tek_ag_ms
+                self._camera_scheduler.mark_inferred(chosen_idx, len(self.slots))
 
             self.stats["person_count"] = sum(s.person_count for s in self.slots)
             self.stats["dropped_frames"] = sum(s.camera.dropped_frames for s in self.slots) + self._render_queue.dropped

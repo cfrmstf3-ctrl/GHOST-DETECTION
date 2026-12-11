@@ -1,7 +1,7 @@
-"""Parallel DirectShow 0..7 Camera Auto-Discovery & Safe Non-Disruptive Source Prober.
+"""Cross-platform local-camera discovery and safe non-disruptive source probing.
 
-- `discover_local_cameras()`: probes DirectShow indices 0..7 in parallel (<= 1.5s each),
-  returning every webcam that delivers a valid frame as "Kamera 1", "Kamera 2", ...
+- `discover_local_cameras()`: probes local indices with the OS capture backends in parallel,
+  returning every camera that delivers a valid frame as "Kamera 1", "Kamera 2", ...
 - `probe_source()`: tests a user-pasted camera address (0, rtsp://..., or video file)
   within 3.0s WITHOUT interrupting existing running streams!
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import sys
 import threading
 import time
 from typing import Any, Dict, List
@@ -33,36 +34,46 @@ def _open_ffmpeg_with_timeout(src: str, timeout_sec: float) -> Any:
     return cv2.VideoCapture(src, api)
 
 
-def _probe_dshow_index(idx: int, timeout_sec: float = 1.5) -> bool:
-    t0 = time.perf_counter()
-    api = getattr(cv2, "CAP_DSHOW", 700)
-    cap = None
-    try:
-        cap = cv2.VideoCapture(idx, api)
-        if not cap or not cap.isOpened():
-            return False
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        while (time.perf_counter() - t0) < timeout_sec:
-            ok, frame = cap.read()
-            if ok and frame is not None and frame.size > 0:
-                return True
-            time.sleep(0.05)
-        return False
-    except Exception:
-        return False
-    finally:
-        if cap is not None:
-            try:
+def _local_camera_backends() -> List[int]:
+    if sys.platform == "win32":
+        names = ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY")
+    elif sys.platform == "darwin":
+        names = ("CAP_AVFOUNDATION", "CAP_ANY")
+    else:
+        names = ("CAP_V4L2", "CAP_ANY")
+    return list(dict.fromkeys(int(getattr(cv2, name, 0)) for name in names))
+
+
+def _probe_local_index(idx: int, timeout_sec: float = 1.5) -> bool:
+    for api in _local_camera_backends():
+        deadline = time.perf_counter() + max(0.1, float(timeout_sec))
+        cap = None
+        try:
+            cap = cv2.VideoCapture(idx, api)
+            if not cap or not cap.isOpened():
+                continue
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            while time.perf_counter() < deadline:
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    return True
+                time.sleep(0.05)
+        except (cv2.error, OSError, ValueError):
+            continue
+        finally:
+            if cap is not None:
                 cap.release()
-            except Exception:
-                pass
+    return False
 
 
-def discover_local_cameras(max_index: int = 8, timeout_sec: float = 1.5) -> List[Dict[str, str]]:
-    """Probe DirectShow indices 0..(max_index-1) in parallel (<= timeout_sec each)."""
+def discover_local_cameras(max_index: int = 16, timeout_sec: float = 1.5) -> List[Dict[str, str]]:
+    """Probe local camera indices across the current OS's capture backends."""
     found_indices: List[int] = []
-    with ThreadPoolExecutor(max_workers=min(8, max(1, max_index))) as ex:
-        futs = {ex.submit(_probe_dshow_index, i, timeout_sec): i for i in range(max_index)}
+    index_count = max(0, min(64, int(max_index)))
+    if index_count == 0:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, index_count)) as ex:
+        futs = {ex.submit(_probe_local_index, i, timeout_sec): i for i in range(index_count)}
         for fut in as_completed(futs):
             idx = futs[fut]
             try:
@@ -94,7 +105,7 @@ def probe_source(source: str, timeout_sec: float = 3.0) -> Dict[str, Any]:
         try:
             if src.isdigit():
                 idx = int(src)
-                for api in (getattr(cv2, "CAP_DSHOW", 700), getattr(cv2, "CAP_MSMF", 1400), getattr(cv2, "CAP_ANY", 0)):
+                for api in _local_camera_backends():
                     if (time.perf_counter() - t0) >= timeout_sec:
                         break
                     cap = cv2.VideoCapture(idx, api)

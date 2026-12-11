@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
         state.logger.info("Ilk kurulum donanim testi: %s -> profil=%s", state.hw_profile_cache.get("cpu_name"), rec)
 
     if not no_auto and not saved.get("cameras_discovered", False):
-        found = discover_local_cameras(max_index=8, timeout_sec=1.5)
+        found = discover_local_cameras(max_index=16, timeout_sec=1.5)
         if found:
             saved["source"] = found[0]["source"]
             saved["camera_name"] = found[0]["name"]
