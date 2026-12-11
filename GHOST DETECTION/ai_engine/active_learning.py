@@ -19,6 +19,7 @@ import argparse
 import collections
 import json
 import os
+import shutil
 import time
 import uuid
 from datetime import datetime
@@ -115,6 +116,52 @@ class ActiveLearningRecorder:
         except Exception:
             return None
 
+    def record_operator_label(
+        self,
+        alert_record: Optional[Dict[str, Any]],
+        verdict: str,
+        false_alarm_reason: str = "",
+    ) -> Optional[Path]:
+        """Archive operator-labeled ('confirmed' / 'false_alarm') pilot store samples for fine-tuning."""
+        if not alert_record:
+            return None
+        v_low = str(verdict or "").strip().lower()
+        if v_low in ("confirmed", "caught", "hirsizlik", "shoplifting"):
+            cls_dir = self.labeled_dir / "shoplifting"
+            label_int = 1
+        elif v_low in ("false_alarm", "false", "yanlis_alarm", "normal"):
+            cls_dir = self.labeled_dir / "normal"
+            label_int = 0
+        else:
+            return None
+        try:
+            cls_dir.mkdir(parents=True, exist_ok=True)
+            aid = str(alert_record.get("id") or uuid.uuid4().hex[:8])
+            dst_meta = cls_dir / f"{aid}.json"
+            copied_media: Dict[str, str] = {}
+            for key, ext in (("video_path", ".mp4"), ("suspect_image_path", ".jpg")):
+                src_s = str(alert_record.get(key) or "").strip()
+                if src_s and Path(src_s).is_file():
+                    dst_m = cls_dir / f"{aid}{ext}"
+                    if not dst_m.exists():
+                        shutil.copy2(src_s, dst_m)
+                    copied_media[key] = str(dst_m)
+            payload = {
+                "id": aid,
+                "label": label_int,
+                "verdict": v_low,
+                "false_alarm_reason": false_alarm_reason,
+                "camera_name": alert_record.get("camera_name", ""),
+                "confidence": alert_record.get("confidence", 0.0),
+                "timestamp": alert_record.get("timestamp", ""),
+                "recorded_utc": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "media": copied_media,
+            }
+            dst_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            return dst_meta
+        except Exception:
+            return None
+
 
 class CameraQualityMonitor:
     """Tracks live camera FPS and motion-blur sharpness (Laplacian variance)."""
@@ -167,14 +214,15 @@ def main() -> None:
     parser.add_argument("--alerts-dir", default=str(Path(__file__).resolve().parent / "alerts"))
     parser.add_argument("--status", action="store_true", help="Bekleyen belirsiz ve geri bildirim kliplerini raporla")
     parser.add_argument("--retrain", action="store_true", help="Onayli + geri bildirim verileriyle modeli guncelle")
+    parser.add_argument("--retrain-pilot", action="store_true", help="Pilot magaza etiketleriyle yerel kalibratoru guncelle")
     args = parser.parse_args()
 
     alerts = Path(args.alerts_dir)
     uncertain = list((alerts / "active_learning" / "uncertain").glob("*.mp4")) if (alerts / "active_learning" / "uncertain").is_dir() else []
     fb_pos = list((alerts / "feedback" / "confirmed").rglob("*.mp4")) if (alerts / "feedback" / "confirmed").is_dir() else []
     fb_neg = list((alerts / "feedback" / "false_alarm").rglob("*.mp4")) if (alerts / "feedback" / "false_alarm").is_dir() else []
-    lbl_pos = list((alerts / "active_learning" / "labeled" / "shoplifting").glob("*.mp4")) if (alerts / "active_learning" / "labeled" / "shoplifting").is_dir() else []
-    lbl_neg = list((alerts / "active_learning" / "labeled" / "normal").glob("*.mp4")) if (alerts / "active_learning" / "labeled" / "normal").is_dir() else []
+    lbl_pos = list((alerts / "active_learning" / "labeled" / "shoplifting").glob("*.json")) if (alerts / "active_learning" / "labeled" / "shoplifting").is_dir() else []
+    lbl_neg = list((alerts / "active_learning" / "labeled" / "normal").glob("*.json")) if (alerts / "active_learning" / "labeled" / "normal").is_dir() else []
 
     info = {
         "bekleyen_belirsiz_klip": len(uncertain),
@@ -184,6 +232,23 @@ def main() -> None:
         "etiketlenmis_yeni_normal": len(lbl_neg),
     }
     print("ACTIVE_LEARNING_DURUM:", json.dumps(info, ensure_ascii=False, indent=2))
+    if args.retrain_pilot:
+        from store_calibrator import StoreCalibrator
+
+        cal = StoreCalibrator(alerts_dir=alerts)
+        replayed = 0
+        for cls_name, verd in (("shoplifting", "confirmed"), ("normal", "false_alarm")):
+            cdir = alerts / "active_learning" / "labeled" / cls_name
+            if not cdir.is_dir():
+                continue
+            for jp in sorted(cdir.glob("*.json")):
+                try:
+                    rec = json.loads(jp.read_text(encoding="utf-8"))
+                    cal.record_verdict(str(rec.get("id", jp.stem)), verd, alert_record=rec)
+                    replayed += 1
+                except Exception:
+                    continue
+        print("PILOT_KALIBRASYON_GUNCELLENDI:", json.dumps({"ornek_sayisi": replayed, "ozet": cal.summary()}, ensure_ascii=False, indent=2))
     if args.retrain:
         from multimodal_trainer import run_training
         print("Haftalik aktif ogrenme guncellemesi baslatiliyor...")

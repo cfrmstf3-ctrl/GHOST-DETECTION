@@ -19,6 +19,7 @@ If an ONNX `skeleton_stgcn_action.onnx` model is also present, blends its score 
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -64,11 +65,24 @@ def _elbow_angles_seq(seq: np.ndarray, sh_i: int, el_i: int, wr_i: int) -> np.nd
 
 
 class SkeletonGraphTemporalScorer:
-    """Pure-NumPy Spatio-Temporal Skeleton Graph scorer (<0.35 ms on CPU)."""
+    """Pure-NumPy Spatio-Temporal Skeleton Graph scorer (<0.35 ms on CPU),
+    seamlessly blended with overnight-trained `skeleton_stgcn_action.onnx` when present."""
 
     def __init__(self) -> None:
         self.available = True
         self.backend = "stgcn-graph-kinematics"
+        self._onnx_clf: Any = None
+        try:
+            onnx_path = Path(__file__).resolve().parent / "skeleton_stgcn_action.onnx"
+            if onnx_path.is_file():
+                from skeleton_stgcn import SkeletonActionClassifier
+
+                clf = SkeletonActionClassifier(onnx_path)
+                if clf.available:
+                    self._onnx_clf = clf
+                    self.backend = f"stgcn-onnx+kinematics ({clf.backend})"
+        except Exception:
+            self._onnx_clf = None
 
     def analyze_sequence(self, seq: Optional[np.ndarray]) -> Dict[str, Any]:
         """Score a (T, 17, 6) normalized skeleton sequence.
@@ -236,6 +250,17 @@ class SkeletonGraphTemporalScorer:
                     "walk_veto": round(float(walk_veto), 3),
                     "return_veto": round(float(return_veto), 3),
                 }
+
+        # Seamlessly blend overnight-trained ST-GCN ONNX probability (<0.5ms CPU) when available
+        if self._onnx_clf is not None and best_detail["phone_veto"] < 0.58 and best_detail["return_veto"] < 0.55:
+            try:
+                onnx_p = self._onnx_clf.predict_prob(seq, use_flip_tta=False)
+                if onnx_p is not None:
+                    blended = 0.55 * float(onnx_p) + 0.45 * float(best_detail["prob"])
+                    best_detail["onnx_prob"] = round(float(onnx_p), 4)
+                    best_detail["prob"] = round(float(blended), 4)
+            except Exception:
+                pass
 
         return best_detail
 

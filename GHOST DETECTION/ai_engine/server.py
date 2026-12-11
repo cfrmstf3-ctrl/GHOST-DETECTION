@@ -1066,6 +1066,66 @@ async def api_daily_report(date: Optional[str] = Query(default=None)):
     return ops_scheduler.generate_daily_summary(date_ddmmyyyy=date, cases=cases)
 
 
+@app.get("/api/reports/shrinkage")
+async def api_shrinkage_report():
+    """Hourly, daily, and per-aisle/camera shrinkage & heatmap analytics for store managers."""
+    if detector is None:
+        return {}
+    hourly: Dict[str, int] = {f"{h:02d}": 0 for h in range(24)}
+    daily: Dict[str, int] = {}
+    by_aisle: Dict[str, Dict[str, int]] = {}
+    confirmed = 0
+    false_alarms = 0
+
+    for a in detector.alerts_history:
+        ts = str(a.get("timestamp") or "")
+        cam = str(a.get("camera_name") or "Kamera 1")
+        st = str(a.get("status") or "pending")
+        # timestamp formats: "DD.MM.YYYY HH:MM:SS" or "YYYY-MM-DD HH:MM:SS"
+        parts = ts.split()
+        if len(parts) >= 2:
+            day_k = parts[0]
+            hr_k = parts[1].split(":")[0].zfill(2)
+            daily[day_k] = daily.get(day_k, 0) + 1
+            if hr_k in hourly:
+                hourly[hr_k] += 1
+        bucket = by_aisle.setdefault(cam, {"total": 0, "confirmed": 0, "false_alarm": 0, "pending": 0})
+        bucket["total"] += 1
+        if st in ("caught", "confirmed", "keep_evidence"):
+            bucket["confirmed"] += 1
+            confirmed += 1
+        elif st == "false_alarm":
+            bucket["false_alarm"] += 1
+            false_alarms += 1
+        else:
+            bucket["pending"] += 1
+
+    labeled = confirmed + false_alarms
+    prec_pct = round((confirmed / labeled) * 100.0, 1) if labeled > 0 else None
+    peak_hour = max(hourly.items(), key=lambda kv: kv[1])[0] if any(hourly.values()) else None
+    peak_aisle = max(by_aisle.items(), key=lambda kv: kv[1]["total"])[0] if by_aisle else None
+    hm_samples = sum(int(getattr(s.heatmap, "total_samples", 0)) for s in getattr(detector, "slots", []))
+
+    return {
+        "total_alerts": len(detector.alerts_history),
+        "confirmed": confirmed,
+        "false_alarms": false_alarms,
+        "pilot_precision_pct": prec_pct,
+        "peak_hour": peak_hour,
+        "peak_aisle": peak_aisle,
+        "hourly": hourly,
+        "daily": daily,
+        "by_aisle": by_aisle,
+        "heatmap_samples": hm_samples,
+        "privacy_guarantee": {
+            "cloud_upload": False,
+            "biometric_face_recognition": False,
+            "offline_capable": True,
+            "face_crops_enabled": bool(detector.config.save_face_crops),
+        },
+    }
+
+
 @app.get("/api/ops/status")
 async def api_ops_status():
     if ops_scheduler is None:

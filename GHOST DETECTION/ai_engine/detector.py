@@ -740,7 +740,8 @@ class ShopliftingDetector:
         self.calibrator = StoreAutoCalibrator(self._data_dirs["config"], self.alerts_path)
         self.skeleton_clf: Any = type("_NoopStgcn", (), {"available": False, "predict_prob": lambda *a, **k: None})()
         self.multimodal_head: Any = type("_NoopMM", (), {"available": False, "backend": "disabled", "threshold": 0.63, "predict_prob": lambda *a, **k: None})()
-        self._load_aux_brains()
+        self._aux_loaded_once = False
+        self._aux_lock = threading.Lock()
         self.zone_manager = ZoneMaskManager(path=self._data_dirs["config"] / "zones.json")
         self.active_learner = ActiveLearningRecorder(self.alerts_path)
         self.adaptive_thr = AdaptiveThresholdController()
@@ -848,13 +849,19 @@ class ShopliftingDetector:
         }
         if self._profile_key == "eco":
             return out
+        if not self._aux_loaded_once:
+            with self._aux_lock:
+                if not self._aux_loaded_once:
+                    self._load_aux_brains()
+                    self._sync_aux_stats()
+                    self._aux_loaded_once = True
         if self.temporal_verifier is None or not getattr(self.temporal_verifier, "available", False):
             return out
         if len(state.crop_tube) < 6:
             return out
 
-        min_interval = 0.75 if self._profile_key == "pro" else 1.35
-        if not force and (now - state.last_temporal_ts) < min_interval:
+        min_interval = 0.65 if self._profile_key == "pro" else 0.95
+        if not force and state.last_temporal_ts > 0.0 and (now - state.last_temporal_ts) < min_interval:
             # Return cached recent verdict without re-running ONNX
             out["mm_prob"] = state.last_multimodal_prob if state.last_multimodal_prob > 0.0 else None
             out["veto_placing"] = bool(out["t_place"] >= 0.62 and out["t_shop"] < 0.28)
@@ -2763,9 +2770,9 @@ class ShopliftingDetector:
             skel_prob = float(sg_res["prob"])
             skel_hard_neg = bool(sg_res["phone_veto"] >= 0.58 or sg_res["return_veto"] >= 0.55)
 
-            # High-res 112x112 person-tube ring buffer cropped directly from crisp full-res raw_frame
+            # High-res 112x112 person-tube ring buffer cropped directly from crisp full-res raw_frame (every tick, <0.2ms)
             state.heavy_tick += 1
-            if self._profile_key != "eco" and (state.heavy_tick % 2 == 0 or len(state.crop_tube) < 6):
+            if self._profile_key != "eco":
                 ex1, ey1, ex2, ey2 = expand_box_2x(bbox, fw, fh)
                 hx1, hy1 = max(0, int(ex1 * sx_hi)), max(0, int(ey1 * sy_hi))
                 hx2, hy2 = min(rw, int(ex2 * sx_hi)), min(rh, int(ey2 * sy_hi))
@@ -2808,7 +2815,11 @@ class ShopliftingDetector:
 
                 if out["needs_bag_check"]:
                     state.intake.candidate_checked = True
-                    cand = self._run_candidate_crop_check(frame, out["bag_crop_center"], bbox)
+                    # Lever 1 (Mainstream Full-Res Crop): crop 160px directly from full-res hi_frame
+                    bc = out["bag_crop_center"]
+                    hi_bc = (int(bc[0] * sx_hi), int(bc[1] * sy_hi)) if bc is not None else None
+                    hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                    cand = self._run_candidate_crop_check(hi_frame, hi_bc, hi_bb)
                     if cand["phone"]:
                         state.intake.suppress_phone(now, duration=4.0)
                         state.phone_suppress_until = now + 4.0
@@ -2816,8 +2827,15 @@ class ShopliftingDetector:
                         out["display_label"] = "Normal"
                         out["state"] = "BOS"
                     elif cand["bag_box"] is not None:
+                        bx1, by1, bx2, by2 = cand["bag_box"]
+                        mapped_bag = (
+                            int(round(bx1 / max(1e-6, sx_hi))),
+                            int(round(by1 / max(1e-6, sy_hi))),
+                            int(round(bx2 / max(1e-6, sx_hi))),
+                            int(round(by2 / max(1e-6, sy_hi))),
+                        )
                         state.intake.set_episode_bag_box(
-                            cand["bag_box"],
+                            mapped_bag,
                             kps_f,
                             kcf_f,
                             bbox,
@@ -2828,25 +2846,33 @@ class ShopliftingDetector:
                 disp_lbl = str(out.get("display_label") or "Normal")
                 state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else 0.0))
 
-                # Candidate-triggered 2nd-stage Temporal R(2+1)D-18 INT8 + Multimodal Ensemble + Store Calibrator
-                if self._profile_key != "eco" and (rule_alert or ((disp_lbl == "Elinde" or skel_prob >= 0.68) and now > state.own_return_suppress_until)):
-                    ver = self._verify_candidate_multimodal(state, bf, now, force=rule_alert)
-                    mm_p = ver["mm_prob"]
-                    alert_feats.update({"t_shop": float(ver["t_shop"]), "t_place": float(ver["t_place"]), "mm_prob": float(mm_p or 0.0)})
-                    if rule_alert:
-                        if ver["veto_placing"] or (skel_hard_neg and (mm_p is None or mm_p < 0.72)):
-                            is_alert = False
-                            disp_lbl = "Normal"
-                        else:
-                            base_p = max(0.55, 0.40 * det_conf + 0.40 * float(mm_p if mm_p is not None else ver["t_shop"] or det_conf) + 0.20 * skel_prob)
-                            det_conf = self.calibrator.adjust_score(base_p, alert_feats)
-                            is_alert = True
-                    elif cooldown_ok and not skel_hard_neg and not ver["veto_placing"]:
-                        # Occluded-wrist rescue: Multimodal + Temporal + Skeleton Graph agree strongly
-                        if mm_p is not None and mm_p >= (ver["mm_thr"] + 0.05) and (ver["t_shop"] >= 0.60 or skel_prob >= 0.72):
-                            det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
-                            is_alert = True
-                            disp_lbl = ALERT_MESSAGE
+                # Lever 2 (High-Precision Multimodal Gate): NEVER let unverified single-signal alert fire!
+                if self._profile_key != "eco":
+                    if len(state.crop_tube) >= 6 and (rule_alert or ((disp_lbl == "Elinde" or skel_prob >= 0.65) and now > state.own_return_suppress_until)):
+                        ver = self._verify_candidate_multimodal(state, bf, now, force=rule_alert)
+                        mm_p = ver["mm_prob"]
+                        mm_thr_1 = float(ver["mm_thr"])
+                        t_shop_1 = float(ver["t_shop"])
+                        t_place_1 = float(ver["t_place"])
+                        alert_feats.update({"t_shop": t_shop_1, "t_place": t_place_1, "mm_prob": float(mm_p or 0.0)})
+                        if rule_alert:
+                            # Require calibrated Multimodal + Temporal video confirmation (blocks normal pocket/shelf touches!)
+                            mm_ok = (mm_p is not None and mm_p >= max(0.58, mm_thr_1 - 0.05) and t_shop_1 >= 0.40 and t_place_1 < 0.30)
+                            if ver["veto_placing"] or skel_hard_neg or not mm_ok:
+                                is_alert = False
+                                disp_lbl = "Normal"
+                            else:
+                                det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
+                                is_alert = True
+                        elif cooldown_ok and not skel_hard_neg and not ver["veto_placing"]:
+                            # Occluded-wrist rescue: Multimodal + Temporal must BOTH be strongly confident
+                            if mm_p is not None and mm_p >= (mm_thr_1 + 0.08) and t_shop_1 >= 0.62 and t_place_1 < 0.25:
+                                det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
+                                is_alert = True
+                                disp_lbl = ALERT_MESSAGE
+                    else:
+                        # Waiting for >=6 video tube frames before confirming Rule 1
+                        is_alert = False
                 else:
                     if rule_alert and skel_hard_neg:
                         is_alert = False
@@ -2854,42 +2880,109 @@ class ShopliftingDetector:
                     else:
                         is_alert = rule_alert
             else:
-                # Rule 2 (Very distant CCTV even after full-res zoom): combine high-res shoplifting 2x crop + R(2+1)D-18 + Multimodal
-                if now > state.own_return_suppress_until:
-                    hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
-                    s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
-                    state.yolo_shop_hist.append(float(s_score))
-                    state.yolo_norm_hist.append(float(n_score))
-                    state.signals.shop_ema = 0.65 * state.signals.shop_ema + 0.35 * float(s_score)
-                    alert_feats["yolo_shop"] = float(s_score)
-                    hit2 = state.shop_crop.update(s_score, n_score, threshold=0.22, required_consecutive=2)
-
-                    need_mm = (
-                        self._profile_key != "eco"
-                        and len(state.crop_tube) >= 6
-                        and (hit2 or s_score >= 0.14 or skel_prob >= 0.62 or float(bf.get("pocket_dwell_max", 0.0)) >= 0.25)
+                # Rule 2 (Mainstream 2x Full-Res Crop + Strict Calibrated Multimodal Precision Gate + ROI Gate)
+                pcx, pcy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                in_cashier_roi = any(
+                    len(cp) >= 3 and cv2.pointPolygonTest(cp, (float(pcx), float(pcy)), False) >= 0
+                    for cp in cashier_polys
+                )
+                near_shelf_roi = True
+                if shelf_polys:
+                    near_shelf_roi = False
+                    pad_x, pad_y = int(0.25 * max(1, x2 - x1)), int(0.25 * max(1, y2 - y1))
+                    test_pts = (
+                        (pcx, pcy),
+                        (float(x1 - pad_x), pcy),
+                        (float(x2 + pad_x), pcy),
+                        (pcx, float(y1 - pad_y)),
                     )
-                    ver = self._verify_candidate_multimodal(state, bf, now, s_score=s_score, n_score=n_score, force=hit2) if need_mm else None
-                    mm_p = ver["mm_prob"] if ver else None
-                    mm_thr = ver["mm_thr"] if ver else (0.63 + self.calibrator.get_threshold_offset(self._active_camera_name))
-                    veto_placing = bool(ver["veto_placing"]) if ver else False
-                    t_shop = float(ver["t_shop"]) if ver else 0.0
-                    t_place = float(ver["t_place"]) if ver else 0.0
-                    alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
+                    for sp in shelf_polys:
+                        if len(sp) >= 3 and any(cv2.pointPolygonTest(sp, pt, False) >= 0 for pt in test_pts):
+                            near_shelf_roi = True
+                            break
 
-                    mm_confirmed = (mm_p is not None and mm_p >= mm_thr and t_place < 0.35)
-                    temp_confirmed = (t_shop >= 0.70 and t_place < 0.25 and n_score < 0.55)
+                if now > state.own_return_suppress_until and not in_cashier_roi and near_shelf_roi:
+                    # Run mainstream 2x shoplifting crop every 2nd tick (or during active streak) -> ~2x faster CPU!
+                    if state.heavy_tick % 2 == 1 or state.shop_crop.streak > 0 or len(state.yolo_shop_hist) < 2:
+                        hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                        s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
+                        state.yolo_shop_hist.append(float(s_score))
+                        state.yolo_norm_hist.append(float(n_score))
+                        state.signals.shop_ema = 0.65 * state.signals.shop_ema + 0.35 * float(s_score)
+                        hit2_dual = state.shop_crop.update(s_score, n_score, threshold=0.32, required_consecutive=2)
+                    else:
+                        s_score = float(state.yolo_shop_hist[-1]) if state.yolo_shop_hist else 0.0
+                        n_score = float(state.yolo_norm_hist[-1]) if state.yolo_norm_hist else 0.0
+                        hit2_dual = False
 
-                    if cooldown_ok and not veto_placing and not skel_hard_neg and (hit2 or mm_confirmed or temp_confirmed):
-                        base_p = max(float(s_score), float(mm_p or 0.0), float(t_shop if temp_confirmed else 0.0))
-                        det_conf = self.calibrator.adjust_score(base_p, alert_feats)
-                        is_alert = True
-                        disp_lbl = ALERT_MESSAGE
-                    elif state.shop_crop.streak == 1 or (mm_p is not None and mm_p >= mm_thr - 0.14) or t_shop >= 0.45:
-                        disp_lbl = "Elinde"
+                    alert_feats["yolo_shop"] = float(s_score)
+                    s_peak = max(state.yolo_shop_hist) if state.yolo_shop_hist else s_score
+
+                    if self._profile_key != "eco":
+                        # Strictly require >= 6 video tube frames + Calibrated Multimodal Ensemble + Temporal agreement!
+                        # Trigger R(2+1)D ONLY on active current visual/pose candidates (never sticky s_peak!) -> 3x faster CPU
+                        need_mm = (
+                            len(state.crop_tube) >= 6
+                            and (hit2_dual or s_score >= 0.34 or skel_prob >= 0.65)
+                        )
+                        ver = self._verify_candidate_multimodal(state, bf, now, s_score=s_score, n_score=n_score, force=(state.last_temporal_ts <= 0.0)) if need_mm else None
+                        mm_p = ver["mm_prob"] if ver else None
+                        mm_thr = float(ver["mm_thr"]) if ver else (0.63 + self.calibrator.get_threshold_offset(self._active_camera_name))
+                        veto_placing = bool(ver["veto_placing"]) if ver else False
+                        t_shop = float(ver["t_shop"]) if ver else 0.0
+                        t_place = float(ver["t_place"]) if ver else 0.0
+                        alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
+
+                        # High-Precision Operating Point (Precision >= 90% target):
+                        # Multimodal calibrated prob >= (mm_thr + 0.05) AND Temporal R(2+1)D >= 0.50 AND Visual/Pose support
+                        eff_mm_thr = min(0.88, mm_thr + 0.05)
+                        visual_support = (s_peak >= 0.32 or state.signals.shop_ema >= 0.25 or skel_prob >= 0.48)
+                        mm_confirmed = bool(
+                            mm_p is not None
+                            and mm_p >= eff_mm_thr
+                            and t_shop >= 0.50
+                            and t_place < 0.28
+                            and visual_support
+                        )
+
+                        if cooldown_ok and not veto_placing and not skel_hard_neg and mm_confirmed:
+                            det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
+                            is_alert = True
+                            disp_lbl = ALERT_MESSAGE
+                        else:
+                            if state.shop_crop.streak == 1 or (mm_p is not None and mm_p >= eff_mm_thr - 0.14):
+                                disp_lbl = "Elinde"
+                            # Lever 3 (Active Learning): archive borderline/uncertain candidates for pilot fine-tuning
+                            cand_p = float(mm_p) if mm_p is not None else float(s_score * 0.75)
+                            if (
+                                self.config.active_learning_enabled
+                                and not veto_placing
+                                and not skel_hard_neg
+                                and self.active_learner.should_capture(self._active_camera_name or self.config.camera_name, cand_p, now)
+                            ):
+                                cam_n = self._active_camera_name or self.config.camera_name
+                                ring_pairs = self.camera.snapshot_ring_buffer_before(now, 4.0) if self.camera is not None else []
+                                ring_frs = [fr for _, fr in ring_pairs] if ring_pairs else [frame.copy()]
+                                self._io_worker.submit(
+                                    self.active_learner.save_uncertain_sample,
+                                    cam_n,
+                                    cand_p,
+                                    annotated.copy(),
+                                    ring_frs,
+                                    {"track_id": tid, "s_score": round(s_score, 3), "n_score": round(n_score, 3), "skel_prob": round(skel_prob, 3), "t_shop": round(t_shop, 3), "mm_prob": round(float(mm_p or 0.0), 3)},
+                                    now,
+                                )
+                                self.stats["active_learning_saved"] = self.active_learner.saved_count
+                    else:
+                        # Eco profile fallback (dual-core PCs without R(2+1)D)
+                        eco_hit = state.shop_crop.update(s_score, n_score, threshold=0.62, required_consecutive=3)
+                        if cooldown_ok and not skel_hard_neg and eco_hit and n_score < 0.25:
+                            det_conf = self.calibrator.adjust_score(float(s_score), alert_feats)
+                            is_alert = True
+                            disp_lbl = ALERT_MESSAGE
                 else:
                     state.shop_crop.reset()
-                    disp_lbl = "Kendi esyasi"
+                    disp_lbl = "Kendi esyasi" if now <= state.own_return_suppress_until else "Normal"
 
             # 4) Lightweight O(1) Fall / Faint Detection (aspect ratio + head drop + stillness)
             is_fall_alert = False
@@ -3240,13 +3333,17 @@ class ShopliftingDetector:
             self.incidents.record_feedback_meta(alert_id, verdict, reason=false_alarm_reason)
         except Exception:
             pass
-        # Feed Serverless Store-Local Auto-Calibrator & Hard-Negative Archive
+        # Feed Serverless Store-Local Auto-Calibrator & Pilot Active-Learning Labeled Archive
         if v_low != "keep_evidence":
             try:
                 cal_sum = self.calibrator.record_verdict(alert_id, verdict, alert_record=matched)
                 self.stats["calibration"] = cal_sum
             except Exception as exc:
                 self._logger.warning("Magaza kalibrasyonu guncellenemedi: %s", exc)
+            try:
+                self.active_learner.record_operator_label(matched, verdict, false_alarm_reason=false_alarm_reason)
+            except Exception:
+                pass
         return result or {"id": alert_id, "status": new_status}
 
     def _emit_alert(

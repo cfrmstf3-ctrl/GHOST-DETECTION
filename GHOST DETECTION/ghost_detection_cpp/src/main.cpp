@@ -15,6 +15,9 @@
 #include <shlwapi.h>
 #include <commdlg.h>
 #include <wincrypt.h>
+#ifdef small
+#undef small
+#endif
 
 #include <algorithm>
 #include <atomic>
