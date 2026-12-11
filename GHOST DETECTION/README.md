@@ -40,8 +40,6 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 - **Yangın belirtisi:** Kamera görüntüsündeki renk ve zamansal değişimlerden yalnızca *olası yangın belirtisi* uyarısı üretilir. Bu deneysel yöntem yangın alarmı değildir, yangını doğrulamaz ve sertifikalı duman/ısı dedektörlerinin veya profesyonel yangın sisteminin yerine kullanılamaz. Gerçek yangın güvenliği için bağımsız, sertifikalı alarm sistemi kullanılmalıdır.
 - **Performans ve doğruluk:** Tespit kuralları mevcut kamera/model/ROI ayarlarıyla çalışır; gerçek mağaza kamerası ve etiketli görüntülerle ayrıca doğruluk testi yapılmadan belirli bir hata oranı ya da her PC'de belirli FPS garantisi verilmez.
 
-Bu değişiklikler feature dalında bulunur; `main` dalına alınmış oldukları anlamına gelmez.
-
 ---
 
 ## Müşteriye Lisans Anahtarı Nasıl Verilir?
