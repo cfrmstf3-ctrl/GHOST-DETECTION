@@ -130,8 +130,8 @@ class ServerRuntimeState:
             dynamic_frame_skip=bool(saved.get("dynamic_frame_skip", True)),
             smoothing_votes=int(saved.get("smoothing_votes", 3)),
             active_learning_enabled=bool(saved.get("active_learning_enabled", False)),
-            clip_pre_seconds=int(saved.get("clip_pre_seconds", 5)),
-            clip_post_seconds=int(saved.get("clip_post_seconds", 5)),
+            clip_pre_seconds=int(saved.get("clip_pre_seconds", 15)),
+            clip_post_seconds=int(saved.get("clip_post_seconds", 15)),
             clip_fps=int(saved.get("clip_fps", 8)),
             jpeg_quality=60,
             save_face_crops=bool(saved.get("save_face_crops", False)),
@@ -143,6 +143,10 @@ class ServerRuntimeState:
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),
             fall_detection_enabled=bool(saved.get("fall_detection_enabled", True)),
             heatmap_enabled=bool(saved.get("heatmap_enabled", False)),
+            fire_detection_enabled=bool(saved.get("fire_detection_enabled", True)),
+            after_hours_alerts_enabled=bool(saved.get("after_hours_alerts_enabled", True)),
+            opening_time=str(saved.get("opening_time", "09:00")),
+            closing_time=str(saved.get("closing_time", "22:00")),
         )
 
     def current_pair_info(self) -> Dict[str, Any]:

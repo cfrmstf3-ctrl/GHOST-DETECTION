@@ -84,6 +84,19 @@
           <input class="input" id="wLicense" placeholder="GP-PRO-20271211-08C-XXXXXX-XXXXXXXX">
         </div>
       </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="wOpeningTime">Mağaza Açılış Saati</label>
+          <input class="input" id="wOpeningTime" type="time" value="09:00" required>
+        </div>
+        <div class="field">
+          <label for="wClosingTime">Mağaza Kapanış Saati</label>
+          <input class="input" id="wClosingTime" type="time" value="22:00" required>
+        </div>
+      </div>
+      <div style="font-size:0.82rem;color:var(--muted);margin:-4px 0 14px">
+        Bu saatlerin dışında algılanan hareket için telefona ve panele uyarı gönderilir. Hareket uyarısı kamera görüntüsüne dayalıdır; profesyonel alarm sisteminin yerine geçmez.
+      </div>
 
       <div class="field">
         <label>Mağaza Sektörü (Önerilen hassasiyeti otomatik seçer)</label>
@@ -205,6 +218,8 @@
       document.getElementById('hwBadge').textContent = `${hw.cpu_name || 'CPU'} • ${hw.ram_gb || '?'} GB RAM (${hw.recommended_profile || 'balanced'})`;
       if (d.config && d.config.store_name) document.getElementById('wStoreName').value = d.config.store_name;
       if (d.config && d.config.sector) selectedSector = d.config.sector;
+      if (d.config && d.config.opening_time) document.getElementById('wOpeningTime').value = d.config.opening_time;
+      if (d.config && d.config.closing_time) document.getElementById('wClosingTime').value = d.config.closing_time;
 
       const sg = document.getElementById('sectorGrid');
       sg.innerHTML = '';
@@ -231,6 +246,8 @@
           store_name: document.getElementById('wStoreName').value.trim() || 'Mağaza 1',
           sector: selectedSector,
           license_key: document.getElementById('wLicense').value.trim(),
+          opening_time: document.getElementById('wOpeningTime').value,
+          closing_time: document.getElementById('wClosingTime').value,
         }),
       });
       const j = await r.json();

@@ -82,31 +82,46 @@ class LegacyCameraAdapter:
 
         if self.source.isdigit():
             idx = int(self.source)
-            backends = [
-                ("DSHOW", getattr(cv2, "CAP_DSHOW", 700)),
-                ("MSMF", getattr(cv2, "CAP_MSMF", 1400)),
-                ("ANY", getattr(cv2, "CAP_ANY", 0)),
-            ]
-            for name, api in backends:
-                cap = cv2.VideoCapture(idx, api)
-                if cap and cap.isOpened():
+            from camera_discovery import local_camera_backends
+
+            for api in local_camera_backends():
+                cap = None
+                try:
+                    cap = cv2.VideoCapture(idx, api)
+                    if not cap or not cap.isOpened():
+                        continue
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     apply_shutter_tuning(cap)
-                    ret, test_frame = cap.read()
-                    if ret and test_frame is not None and test_frame.size > 0:
-                        self.cap = cap
-                        self.backend_name = name
-                        norm_f = self._normalize_frame(test_frame)
-                        now = time.time()
-                        with self.lock:
-                            self.frame = norm_f
-                            self.last_frame_ts = now
-                            self.frames_read += 1
-                            self._fps_ts_window.append(now)
-                        self.latest_queue.put_latest(norm_f)
-                        self._mark_connected(now)
-                        return True
-                    cap.release()
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        ret, test_frame = cap.read()
+                        if ret and test_frame is not None and test_frame.size > 0:
+                            self.cap = cap
+                            self.backend_name = str(api)
+                            try:
+                                backend = cap.get(cv2.CAP_PROP_BACKEND)
+                                registry = getattr(cv2, "videoio_registry", None)
+                                if backend and registry is not None:
+                                    self.backend_name = registry.getBackendName(int(backend))
+                            except (AttributeError, cv2.error, TypeError, ValueError):
+                                pass
+                            norm_f = self._normalize_frame(test_frame)
+                            now = time.time()
+                            with self.lock:
+                                self.frame = norm_f
+                                self.last_frame_ts = now
+                                self.frames_read += 1
+                                self._fps_ts_window.append(now)
+                            self.latest_queue.put_latest(norm_f)
+                            self._mark_connected(now)
+                            return True
+                        time.sleep(0.05)
+                except (cv2.error, OSError, ValueError) as exc:
+                    if self._logger is not None:
+                        self._logger.debug("Kamera backend acilamadi (id=%d, api=%d): %s", idx, api, exc)
+                finally:
+                    if cap is not None and cap is not self.cap:
+                        cap.release()
             self._mark_disconnected(f"Kamera acilamadi (ID: {idx}). Baska uygulama kullaniyor olabilir.")
             return False
 

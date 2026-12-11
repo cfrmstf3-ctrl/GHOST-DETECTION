@@ -226,7 +226,7 @@ function renderLiveAlerts() {
   box.innerHTML = S.alerts.slice(0, 15).map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}" onclick="openIncident('${esc(a.id)}')">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <b>${esc(a.camera_name || 'Kamera')} • %${esc(a.confidence)}</b>
+        <b>${esc(a.camera_name || 'Kamera')} • ${a.alert_type === 'possible_fire' ? 'OLASI YANGIN' : a.alert_type === 'after_hours_motion' ? 'KAPALI SAAT HAREKETİ' : `%${esc(a.confidence)}`}</b>
         <span style="font-size:0.78rem;color:var(--muted)">${esc(a.timestamp)}</span>
       </div>
       <div style="font-size:0.84rem;color:var(--text-soft);margin:4px 0">${esc(a.reason)}</div>
@@ -263,7 +263,7 @@ async function loadIncidents() {
         <b>${esc(a.case_id || a.id)} • ${esc(a.camera_name)}</b>
         <span class="pill ${a.status === 'caught' || a.status === 'confirmed' ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red')}">${esc(a.status)}</span>
       </div>
-      <div style="font-size:0.82rem;color:var(--muted);margin-top:3px">${esc(a.timestamp)} • Güven %${esc(a.confidence)}</div>
+      <div style="font-size:0.82rem;color:var(--muted);margin-top:3px">${esc(a.timestamp)} • ${a.alert_type && a.alert_type !== 'security' ? 'Görüntü analizi uyarısı' : `Güven %${esc(a.confidence)}`}</div>
       ${a.claimed_by ? `<div style="font-size:0.8rem;color:var(--cyan);margin-top:3px">İlgilenen: ${esc(a.claimed_by)}</div>` : ''}
     </div>
   `).join('');
@@ -283,7 +283,7 @@ function renderInspector(alertId) {
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
       <div>
         <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
-        <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
+        <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • ${a.alert_type && a.alert_type !== 'security' ? 'Görüntü analizi uyarısı' : `Güven: %${esc(a.confidence)}`} • Video: ${esc(a.video_status || 'hazır')}</div>
       </div>
       ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip">📦 Vaka Tutanak ZIP İndir</a>` : ''}
     </div>
@@ -375,11 +375,12 @@ async function loadHealth() {
       <td><span class="pill ${c.connected ? 'pill-green' : 'pill-red'}">${c.connected ? 'Bağlı' : 'Gelmiyor'}</span></td>
       <td>${c.last_frame_age_sec != null ? `${c.last_frame_age_sec} sn önce` : '—'}</td>
       <td>${c.measured_fps || 0} FPS</td>
+      <td>${c.analyze_fps || 0} FPS</td>
       <td>${c.reconnect_count || 0}</td>
       <td>${c.downtime_sec || 0} sn</td>
-      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">🔄 Tekrar Bağlan</button></td>
+      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">Tekrar Bağlan</button></td>
     </tr>
-  `).join('') || '<tr><td colspan="7" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
+  `).join('') || '<tr><td colspan="8" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
 }
 
 async function retryCam(name) {
@@ -544,6 +545,10 @@ async function loadBasicConfig() {
   $('cfgProfile').value = c.performance_profile || 'balanced';
   $('cfgRetention').value = c.retention_hours || 48;
   $('cfgFaceCrops').checked = !!c.save_face_crops;
+  $('cfgOpeningTime').value = c.opening_time || '09:00';
+  $('cfgClosingTime').value = c.closing_time || '22:00';
+  $('cfgAfterHoursAlerts').checked = c.after_hours_alerts_enabled !== false;
+  $('cfgFireDetection').checked = c.fire_detection_enabled !== false;
   $('liveSensitivity').value = c.sensitivity_tier || 'medium';
   $('storeNamePill').textContent = c.store_name || 'Mağaza 1';
 }
@@ -565,9 +570,14 @@ $('btnSaveBasicCfg').onclick = async () => {
       performance_profile: $('cfgProfile').value,
       retention_hours: Number($('cfgRetention').value) || 48,
       save_face_crops: $('cfgFaceCrops').checked,
+      opening_time: $('cfgOpeningTime').value,
+      closing_time: $('cfgClosingTime').value,
+      after_hours_alerts_enabled: $('cfgAfterHoursAlerts').checked,
+      fire_detection_enabled: $('cfgFireDetection').checked,
     }),
   });
   if (r.ok) toast('Ayarlar kaydedildi.');
+  else toast(r.data?.error || 'Ayarlar kaydedilemedi.');
 };
 
 /* ==================== ADMIN PANEL AUTH & SUB-TABS ==================== */
@@ -937,6 +947,20 @@ function connectWS() {
       S.alerts.unshift(msg.data);
       renderLiveAlerts();
       toast(`🚨 ${msg.data.camera_name}: ${msg.data.reason}`);
+      const banner = $('urgentAlertBanner');
+      const isFire = msg.data.alert_type === 'possible_fire';
+      const isAfterHours = msg.data.alert_type === 'after_hours_motion';
+      const typeLabel = isFire
+        ? 'OLASI YANGIN BELİRTİSİ — kamerayı hemen kontrol edin'
+        : isAfterHours
+          ? 'KAPALI SAATTE HAREKET — kamerayı hemen kontrol edin'
+          : 'ACİL GÜVENLİK UYARISI — olası şüpheli hareket';
+      $('urgentAlertText').innerHTML = `<div style="font-size:0.76rem;letter-spacing:.08em;margin-bottom:4px">${typeLabel}</div><div>${esc(msg.data.camera_name || 'Kamera')} • ${esc(msg.data.timestamp || '')}</div><div style="font-weight:500;margin-top:5px">${esc(msg.data.reason || '')}</div>`;
+      banner.style.display = 'block';
+      banner.style.borderColor = isFire ? '#f97316' : '#ef4444';
+      banner.style.borderLeftColor = isFire ? '#f97316' : '#ef4444';
+      banner.style.background = isFire ? '#3b2111' : '#35151b';
+      banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } else if (msg.type === 'devices') {
       loadMobilePanel();
     } else if (msg.type === 'claim' || msg.type === 'feedback') {

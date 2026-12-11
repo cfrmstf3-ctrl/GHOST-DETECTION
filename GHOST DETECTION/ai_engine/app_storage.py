@@ -284,8 +284,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "dynamic_frame_skip": True,
     "smoothing_votes": 3,
     "active_learning_enabled": False,
-    "clip_pre_seconds": 5,
-    "clip_post_seconds": 5,
+    "clip_pre_seconds": 15,
+    "clip_post_seconds": 15,
     "clip_fps": 8,
     "retention_hours": 48,              # KVKK nightly auto-purge for unconfirmed clips (24-72h)
     "heartbeat_url": "",                # Optional remote fleet health endpoint (text-only every 5 min)
@@ -297,6 +297,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "focus_zoom_enabled": True,         # Oxania green focus circle + magnified PiP auto-crop
     "fall_detection_enabled": True,     # Fall / fainting geometric detector (O(1) CPU)
     "heatmap_enabled": False,           # Foot-point density heatmap overlay
+    "fire_detection_enabled": True,
+    "after_hours_alerts_enabled": True,
+    "opening_time": "09:00",
+    "closing_time": "22:00",
     "store_name": "Mağaza 1",
     "sector": "market",
     "license_edition": "",
@@ -344,6 +348,9 @@ class ConfigStore:
             elif k in _SECRET_FIELDS and f"{k}_dpapi" not in raw:
                 # Plaintext non-credential legacy value (e.g. "0")
                 cfg[k] = v
+        if raw.get("clip_pre_seconds") == 5 and raw.get("clip_post_seconds") == 5:
+            cfg["clip_pre_seconds"] = 15
+            cfg["clip_post_seconds"] = 15
         cfg["version"] = APP_VERSION
         return cfg
 

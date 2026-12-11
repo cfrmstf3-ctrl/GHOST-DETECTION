@@ -23,6 +23,7 @@ from system_setup import (
     profile_hardware,
     validate_license_key,
 )
+from safety_monitor import valid_clock_time
 from version import APP_VERSION
 
 router = APIRouter()
@@ -58,6 +59,8 @@ class SetupActivatePayload(BaseModel):
     sector: str = "market"
     license_key: str = ""
     performance_profile: Optional[str] = None
+    opening_time: str = "09:00"
+    closing_time: str = "22:00"
 
 
 class NvrProbePayload(BaseModel):
@@ -136,6 +139,10 @@ class PartialConfigPayload(BaseModel):
     focus_zoom_enabled: Optional[bool] = None
     fall_detection_enabled: Optional[bool] = None
     heatmap_enabled: Optional[bool] = None
+    fire_detection_enabled: Optional[bool] = None
+    after_hours_alerts_enabled: Optional[bool] = None
+    opening_time: Optional[str] = None
+    closing_time: Optional[str] = None
     retention_hours: Optional[int] = None
     heartbeat_url: Optional[str] = None
     update_manifest_url: Optional[str] = None
@@ -167,6 +174,8 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     hwid = get_hardware_id()
     if state.license_ledger and state.license_ledger.is_revoked(payload.license_key):
         return JSONResponse({"ok": False, "error": "Bu lisans anahtarı iptal edilmiştir."}, status_code=403)
+    if not valid_clock_time(payload.opening_time) or not valid_clock_time(payload.closing_time) or payload.opening_time == payload.closing_time:
+        return JSONResponse({"ok": False, "error": "Açılış ve kapanış saatlerini farklı ve geçerli saatler olarak girin."}, status_code=422)
     lic = validate_license_key(payload.license_key, hwid)
     if not lic.get("ok"):
         return JSONResponse(lic, status_code=400)
@@ -175,6 +184,8 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     patch: Dict[str, Any] = {
         "store_name": (payload.store_name or "Mağaza 1").strip()[:64],
         "sector": sec_key,
+        "opening_time": payload.opening_time,
+        "closing_time": payload.closing_time,
         "sensitivity": sec["sensitivity"],
         "cooldown_seconds": sec["cooldown_seconds"],
         "license_edition": lic["edition"],
@@ -205,7 +216,7 @@ async def api_discover_network():
     loop = asyncio.get_running_loop()
     net_devs, usb_cams = await asyncio.gather(
         loop.run_in_executor(None, lambda: discover_network_cameras(timeout_sec=2.6)),
-        loop.run_in_executor(None, lambda: discover_local_cameras(max_index=6, timeout_sec=1.2)),
+        loop.run_in_executor(None, lambda: discover_local_cameras(max_index=16, timeout_sec=1.2)),
     )
     return {"ok": True, "network_devices": net_devs, "usb_cameras": usb_cams}
 
@@ -378,7 +389,7 @@ async def list_cameras():
 async def rediscover_cameras(request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
-    found = discover_local_cameras(max_index=8, timeout_sec=1.5)
+    found = discover_local_cameras(max_index=16, timeout_sec=1.5)
     if not found:
         return {"ok": True, "found": [], "cameras": state.detector.get_camera_statuses()}
     cur = state.config_store.load()
@@ -474,6 +485,11 @@ async def update_config(payload: PartialConfigPayload, request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
     patch = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    current = state.config_store.load()
+    opening_time = str(patch.get("opening_time", current.get("opening_time", "09:00")))
+    closing_time = str(patch.get("closing_time", current.get("closing_time", "22:00")))
+    if not valid_clock_time(opening_time) or not valid_clock_time(closing_time) or opening_time == closing_time:
+        return JSONResponse({"ok": False, "error": "Açılış ve kapanış saatlerini farklı ve geçerli saatler olarak girin."}, status_code=422)
     merged = state.config_store.merge_partial(patch)
     new_cfg = state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir)
     ok = state.detector.update_config(new_cfg)

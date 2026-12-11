@@ -87,8 +87,8 @@ class DetectorConfig:
     denoise: bool = False
     preprocess_max_width: int = 960
     motion_gate: bool = True
-    clip_pre_seconds: int = 5
-    clip_post_seconds: int = 5
+    clip_pre_seconds: int = 15
+    clip_post_seconds: int = 15
     clip_fps: int = 8
     alerts_dir: str = ""
     save_face_crops: bool = False
@@ -99,6 +99,10 @@ class DetectorConfig:
     focus_zoom_enabled: bool = True
     fall_detection_enabled: bool = True
     heatmap_enabled: bool = False
+    fire_detection_enabled: bool = True
+    after_hours_alerts_enabled: bool = True
+    opening_time: str = "09:00"
+    closing_time: str = "22:00"
 
     def camera_entries(self) -> List[Tuple[str, str]]:
         entries: List[Tuple[str, str]] = [(self.source.strip(), self.camera_name.strip() or "Kamera 1")]
@@ -118,11 +122,34 @@ class DetectorConfig:
 
 
 @dataclass
+class CameraInferenceScheduler:
+    """Fair round-robin cursor that advances only after a camera was actually analyzed."""
+
+    cursor: int = 0
+
+    def active_index(self, camera_count: int) -> int:
+        if camera_count <= 0:
+            return 0
+        self.cursor %= camera_count
+        return self.cursor
+
+    def mark_inferred(self, camera_index: int, camera_count: int) -> None:
+        if camera_count > 0:
+            self.cursor = (int(camera_index) + 1) % camera_count
+
+
+def alert_scope_is_valid(near_shelf_roi: bool, rule_alert: bool, bag_direct_alert: bool) -> bool:
+    """Allow verified hand-to-body/bag episodes to finish after leaving the shelf ROI."""
+    return bool(near_shelf_roi or rule_alert or bag_direct_alert)
+
+
+@dataclass
 class PersonTrackState:
     track_id: int
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
     last_alert_time: float = -1e9
+    last_direct_bag_check_ts: float = -1e9
     stage: str = "IDLE"
     shelf_touch_time: float = 0.0
     shelf_touch_frames: int = 0
@@ -360,6 +387,7 @@ class CameraSlot:
     quality: CameraQualityMonitor = field(default_factory=CameraQualityMonitor)
     tracks: Dict[int, PersonTrackState] = field(default_factory=dict)
     frame_idx: int = 0
+    analysis_times: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=32))
     prev_motion_gray: Optional[np.ndarray] = None
     motion_until: float = 0.0
     last_view: Optional[np.ndarray] = None

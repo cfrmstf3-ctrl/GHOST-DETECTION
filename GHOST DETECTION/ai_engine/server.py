@@ -34,7 +34,7 @@ from app_storage import ConfigStore, ensure_data_dirs, get_engine_logger, load_o
 from auth_rbac import RBACAuditManager
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
-from camera_discovery import discover_local_cameras
+from camera_discovery import discover_local_cameras, probe_source
 from detector import ShopliftingDetector
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
@@ -120,17 +120,44 @@ async def lifespan(app: FastAPI):
         saved = state.config_store.merge_partial({"performance_profile": rec})
         state.logger.info("Ilk kurulum donanim testi: %s -> profil=%s", state.hw_profile_cache.get("cpu_name"), rec)
 
-    if not no_auto and not saved.get("cameras_discovered", False):
-        found = discover_local_cameras(max_index=8, timeout_sec=1.5)
+    if not no_auto:
+        configured_cameras = state.build_detector_config(saved, alerts_dir="").camera_entries()
+        local_sources = [source for source, _ in configured_cameras if source.isdigit()]
+        external_sources = [source for source, _ in configured_cameras if source and not source.isdigit()]
+        needs_initial_scan = not saved.get("cameras_discovered", False) and not external_sources
+        local_sources_respond = bool(local_sources) and all(
+            probe_source(source, timeout_sec=1.0).get("ok")
+            for source in local_sources
+        )
+        needs_recovery_scan = bool(saved.get("cameras_discovered", False) and local_sources and not local_sources_respond)
+        found = (
+            discover_local_cameras(max_index=32, timeout_sec=1.0)
+            if needs_initial_scan or needs_recovery_scan
+            else []
+        )
         if found:
-            saved["source"] = found[0]["source"]
-            saved["camera_name"] = found[0]["name"]
-            if len(found) > 1:
-                saved["extra_cameras"] = "\n".join(f"{c['name']} | {c['source']}" for c in found[1:])
+            if needs_recovery_scan:
+                configured_cameras = [(source, name) for source, name in configured_cameras if not source.isdigit()]
+                configured_cameras.extend((cam["source"], cam["name"]) for cam in found)
+                saved["source"], saved["camera_name"] = configured_cameras[0]
+                saved["extra_cameras"] = "\n".join(f"{name} | {source}" for source, name in configured_cameras[1:])
+            else:
+                saved["source"] = found[0]["source"]
+                saved["camera_name"] = found[0]["name"]
+                if len(found) > 1:
+                    saved["extra_cameras"] = "\n".join(f"{c['name']} | {c['source']}" for c in found[1:])
+            saved["cameras_discovered"] = True
             state.logger.info("Otomatik kamera taramasi: %d kamera bulundu", len(found))
-        saved["cameras_discovered"] = True
-        saved["first_run_done"] = True
-        state.config_store.save(saved)
+            saved["first_run_done"] = True
+            state.config_store.save(saved)
+        elif needs_initial_scan:
+            saved["cameras_discovered"] = False
+            state.logger.warning("Kamera bulunamadi; sonraki acilista otomatik kamera taramasi yeniden denenecek.")
+        elif external_sources:
+            saved["cameras_discovered"] = True
+            state.config_store.save(saved)
+        elif needs_recovery_scan:
+            state.logger.warning("Kayitli yerel kameralar bulunamadi; baglanti tekrar denenecek.")
 
     cfg = state.build_detector_config(saved, alerts_dir=str(state.data_dirs["alerts"]))
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)

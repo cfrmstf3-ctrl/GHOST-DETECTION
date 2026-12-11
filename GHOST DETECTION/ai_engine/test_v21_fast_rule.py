@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -31,8 +32,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from body_intake_rule import ALERT_MESSAGE, BodyIntakeState
+import camera_discovery
 from camera_discovery import discover_local_cameras, probe_source
-from detector import DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
+from detector import CameraInferenceScheduler, DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
+from detector_models import alert_scope_is_valid
 from ops_runtime import ClipRecorderQueue
 
 
@@ -347,6 +350,141 @@ def test_body_intake_semi_automatic_rules() -> None:
     print("TEST_SEMI_AUTO_BODY_INTAKE_RULES_OK (all 10 scenarios + low-conf passed)")
 
 
+def test_direct_bag_insertion_without_shelf_grasp() -> None:
+    """Direct bag insertion alerts without a shelf polygon or the 0.35s grasp dwell."""
+    state = BodyIntakeState()
+    bbox = (180, 90, 280, 380)
+    bag_box = (320, 250, 375, 345)
+    wrist_path = ((440.0, 300.0), (400.0, 300.0), (365.0, 300.0), (365.0, 300.0))
+    alerts = []
+
+    initial_kps, initial_confs = _make_person_kps((188.0, 325.0), wrist_path[0])
+    state.set_episode_bag_box(bag_box, initial_kps, initial_confs, bbox, active_side="R")
+    for k, rw in enumerate(wrist_path):
+        kps, confs = _make_person_kps((188.0, 325.0), rw)
+        result = state.update(1200.0 + k * 0.1, kps, confs, bbox)
+        if result["alert"]:
+            alerts.append(k)
+
+    assert alerts == [3], f"Expected one direct-insertion alert on the second bag frame, got {alerts}"
+
+    probe_state = BodyIntakeState()
+    probe_path = ((340.0, 200.0), (232.0, 235.0))
+    for k, rw in enumerate(probe_path):
+        kps, confs = _make_person_kps((188.0, 325.0), rw)
+        result = probe_state.update(1301.0 + k * 0.1, kps, confs, bbox)
+    assert result["needs_bag_probe"] and result["bag_probe_side"] == "R"
+    probe_state.set_episode_bag_box((220, 220, 245, 250), kps, confs, bbox, active_side="R")
+    probe_state.mark_direct_bag_probe("R")
+
+    probe_alerts = []
+    for k in range(3):
+        kps, confs = _make_person_kps((188.0, 325.0), probe_path[-1])
+        result = probe_state.update(1301.2 + k * 0.1, kps, confs, bbox)
+        if result["alert"]:
+            probe_alerts.append(k)
+    assert probe_alerts == [1], f"Expected the discovered bag to retain the direct-insertion episode, got {probe_alerts}"
+
+
+def test_round_robin_camera_inference_does_not_starve_camera() -> None:
+    """Synchronized frame intervals must still rotate inference across every camera."""
+    scheduler = CameraInferenceScheduler()
+    frame_indices = [0, 0]
+    analyzed = []
+
+    for _ in range(10):
+        frame_indices = [idx + 1 for idx in frame_indices]
+        active = scheduler.active_index(len(frame_indices))
+        if frame_indices[active] % 2 == 0:
+            analyzed.append(active)
+            scheduler.mark_inferred(active, len(frame_indices))
+
+    assert analyzed == [0, 1, 0, 1, 0]
+
+
+def test_verified_concealment_can_finish_away_from_shelf() -> None:
+    assert not alert_scope_is_valid(near_shelf_roi=False, rule_alert=False, bag_direct_alert=False)
+    assert alert_scope_is_valid(near_shelf_roi=False, rule_alert=True, bag_direct_alert=False)
+    assert alert_scope_is_valid(near_shelf_roi=False, rule_alert=False, bag_direct_alert=True)
+    assert alert_scope_is_valid(near_shelf_roi=True, rule_alert=False, bag_direct_alert=False)
+
+
+def test_local_camera_discovery_falls_back_across_backends() -> None:
+    class FakeCapture:
+        def __init__(self, _idx, api):
+            self.api = api
+            self.released = False
+
+        def isOpened(self):
+            return self.api == 202
+
+        def set(self, _prop, _value):
+            return True
+
+        def read(self):
+            return True, np.ones((8, 8, 3), dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+    created = []
+
+    def create_capture(idx, api):
+        cap = FakeCapture(idx, api)
+        created.append(cap)
+        return cap
+
+    with patch.object(camera_discovery, "_local_camera_backends", return_value=[101, 202]):
+        with patch.object(camera_discovery.cv2, "VideoCapture", side_effect=create_capture):
+            assert camera_discovery._probe_local_index(4, timeout_sec=0.1)
+
+    assert [cap.api for cap in created] == [101, 202]
+    assert all(cap.released for cap in created)
+
+
+def test_camera_adapter_uses_next_working_platform_backend() -> None:
+    import camera_adapter
+    from camera_adapter import LegacyCameraAdapter
+
+    class FakeCapture:
+        def __init__(self, _idx, api):
+            self.api = api
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def set(self, _prop, _value):
+            return True
+
+        def get(self, _prop):
+            return float(self.api)
+
+        def read(self):
+            if self.api == 202:
+                return True, np.zeros((8, 8, 3), dtype=np.uint8)
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    created = []
+
+    def create_capture(idx, api):
+        cap = FakeCapture(idx, api)
+        created.append(cap)
+        return cap
+
+    adapter = LegacyCameraAdapter("0")
+    with patch("camera_discovery.local_camera_backends", return_value=[101, 202]):
+        with patch.object(camera_adapter.cv2, "VideoCapture", side_effect=create_capture):
+            with patch.object(camera_adapter, "apply_shutter_tuning"):
+                assert adapter._open_capture()
+
+    assert adapter.connected and adapter.cap is created[1]
+    assert created[0].released and not created[1].released
+
+
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
     """Section 4: 30s (15+15s @ 8fps) MP4 from ring buffer only + 2 simultaneous alerts + queue drop >8."""
     with tempfile.TemporaryDirectory() as td:
@@ -534,7 +672,7 @@ def test_camera_probe_and_discovery() -> None:
         good = probe_source(str(vp), timeout_sec=3.0)
         assert good["ok"] is True and bool(good.get("preview_jpeg_base64"))
 
-    # Quick smoke call of parallel DirectShow discovery (must complete fast <= ~2.5s)
+    # Quick smoke call of cross-platform local-camera discovery.
     t0 = time.perf_counter()
     found = discover_local_cameras(max_index=4, timeout_sec=1.0)
     dt = time.perf_counter() - t0
