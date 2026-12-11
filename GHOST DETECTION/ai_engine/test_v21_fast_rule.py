@@ -347,6 +347,42 @@ def test_body_intake_semi_automatic_rules() -> None:
     print("TEST_SEMI_AUTO_BODY_INTAKE_RULES_OK (all 10 scenarios + low-conf passed)")
 
 
+def test_direct_bag_insertion_without_shelf_grasp() -> None:
+    """Direct bag insertion alerts without a shelf polygon or the 0.35s grasp dwell."""
+    state = BodyIntakeState()
+    bbox = (180, 90, 280, 380)
+    bag_box = (320, 250, 375, 345)
+    wrist_path = ((440.0, 300.0), (400.0, 300.0), (365.0, 300.0), (365.0, 300.0))
+    alerts = []
+
+    initial_kps, initial_confs = _make_person_kps((188.0, 325.0), wrist_path[0])
+    state.set_episode_bag_box(bag_box, initial_kps, initial_confs, bbox, active_side="R")
+    for k, rw in enumerate(wrist_path):
+        kps, confs = _make_person_kps((188.0, 325.0), rw)
+        result = state.update(1200.0 + k * 0.1, kps, confs, bbox)
+        if result["alert"]:
+            alerts.append(k)
+
+    assert alerts == [3], f"Expected one direct-insertion alert on the second bag frame, got {alerts}"
+
+    probe_state = BodyIntakeState()
+    probe_path = ((340.0, 200.0), (232.0, 235.0))
+    for k, rw in enumerate(probe_path):
+        kps, confs = _make_person_kps((188.0, 325.0), rw)
+        result = probe_state.update(1301.0 + k * 0.1, kps, confs, bbox)
+    assert result["needs_bag_probe"] and result["bag_probe_side"] == "R"
+    probe_state.set_episode_bag_box((220, 220, 245, 250), kps, confs, bbox, active_side="R")
+    probe_state.mark_direct_bag_probe("R")
+
+    probe_alerts = []
+    for k in range(3):
+        kps, confs = _make_person_kps((188.0, 325.0), probe_path[-1])
+        result = probe_state.update(1301.2 + k * 0.1, kps, confs, bbox)
+        if result["alert"]:
+            probe_alerts.append(k)
+    assert probe_alerts == [1], f"Expected the discovered bag to retain the direct-insertion episode, got {probe_alerts}"
+
+
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
     """Section 4: 30s (15+15s @ 8fps) MP4 from ring buffer only + 2 simultaneous alerts + queue drop >8."""
     with tempfile.TemporaryDirectory() as td:

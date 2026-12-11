@@ -2496,6 +2496,7 @@ class ShopliftingDetector:
                     state.intake.candidate_checked = True
                     state.intake.candidate_check_attempts += 1
                     state.intake.last_candidate_check_ts = now
+                    state.last_direct_bag_check_ts = now
                     bc = out["bag_crop_center"]
                     hi_bc = (int(bc[0] * sx_hi), int(bc[1] * sy_hi)) if bc is not None else None
                     hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
@@ -2566,16 +2567,24 @@ class ShopliftingDetector:
                 now > state.phone_suppress_until
                 and not in_cashier_roi
                 and state.intake.candidate_bag_box is None
-                and (s_score >= 0.34 or state.signals.shop_ema >= 0.26 or skel_prob >= 0.48)
-                and (now - state.intake.last_candidate_check_ts) >= 0.90
+                and (
+                    s_score >= 0.34
+                    or state.signals.shop_ema >= 0.26
+                    or skel_prob >= 0.48
+                    or bool(out.get("needs_bag_probe"))
+                )
+                and (now - state.last_direct_bag_check_ts) >= 0.75
             ):
-                state.intake.last_candidate_check_ts = now
-                w_cand = None
+                state.last_direct_bag_check_ts = now
+                w_cand = out.get("bag_probe_wrist_xy") if out.get("needs_bag_probe") else None
                 if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
-                    for wi in (KP_R_WRIST, KP_L_WRIST):
-                        if float(kcf_f[wi]) >= 0.22:
-                            w_cand = (int(kps_f[wi][0]), int(kps_f[wi][1]))
-                            break
+                    if w_cand is None:
+                        for wi in (KP_R_WRIST, KP_L_WRIST):
+                            if float(kcf_f[wi]) >= 0.22:
+                                w_cand = (int(kps_f[wi][0]), int(kps_f[wi][1]))
+                                break
+                if w_cand is not None:
+                    w_cand = (int(w_cand[0]), int(w_cand[1]))
                 if w_cand is None:
                     w_cand = (int(pcx), int(y1 + 0.55 * max(1, y2 - y1)))
                 cand_bag = self._run_candidate_crop_check(
@@ -2601,6 +2610,8 @@ class ShopliftingDetector:
                         kcf_f,
                         bbox,
                     )
+                    if out.get("needs_bag_probe"):
+                        state.intake.mark_direct_bag_probe(str(out.get("bag_probe_side") or "R"))
 
             bag_box_now = state.intake.candidate_bag_box
             if (

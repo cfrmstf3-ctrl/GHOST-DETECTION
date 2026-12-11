@@ -123,6 +123,7 @@ class PersonTrackState:
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
     last_alert_time: float = -1e9
+    last_direct_bag_check_ts: float = -1e9
     stage: str = "IDLE"
     shelf_touch_time: float = 0.0
     shelf_touch_frames: int = 0
