@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     video_status TEXT DEFAULT 'recording',
     video_duration_sec REAL DEFAULT 0.0,
     status TEXT DEFAULT 'pending',
+    alert_type TEXT DEFAULT 'security',
     feedback_user TEXT DEFAULT '',
     feedback_utc TEXT DEFAULT ''
 );
@@ -70,6 +71,8 @@ class AlertStore:
                     conn.execute("ALTER TABLE alerts ADD COLUMN feedback_user TEXT DEFAULT ''")
                 if "feedback_utc" not in cols:
                     conn.execute("ALTER TABLE alerts ADD COLUMN feedback_utc TEXT DEFAULT ''")
+                if "alert_type" not in cols:
+                    conn.execute("ALTER TABLE alerts ADD COLUMN alert_type TEXT DEFAULT 'security'")
 
     def save_alert(self, event: Dict[str, Any]) -> None:
         with self._lock, closing(self._connect()) as conn:
@@ -79,8 +82,8 @@ class AlertStore:
                     INSERT OR REPLACE INTO alerts (
                         id, created_ts, timestamp, camera_name, track_id, confidence, reason,
                         suspect_image_path, face_image_path, full_frame_path, video_path,
-                        video_status, video_duration_sec, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        video_status, video_duration_sec, status, alert_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(event.get("id", "")),
@@ -97,6 +100,7 @@ class AlertStore:
                         str(event.get("video_status", "recording")),
                         float(event.get("video_duration_sec", 0.0)),
                         str(event.get("status", "pending")),
+                        str(event.get("alert_type", "security")),
                     ),
                 )
 

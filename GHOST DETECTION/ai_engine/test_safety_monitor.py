@@ -4,6 +4,7 @@ from datetime import datetime
 
 import numpy as np
 
+from alert_store import AlertStore
 from safety_monitor import SafetyEventMonitor, is_store_closed, valid_clock_time
 
 
@@ -13,10 +14,10 @@ def test_store_closed_schedule_handles_overnight() -> None:
     assert is_store_closed(datetime(2026, 1, 1, 22, 0), "09:00", "22:00")
     assert is_store_closed(datetime(2026, 1, 2, 8, 59), "09:00", "22:00")
     assert not is_store_closed(datetime(2026, 1, 2, 9, 0), "09:00", "22:00")
-    assert not is_store_closed(datetime(2026, 1, 2, 5, 59), "18:00", "06:00")
-    assert is_store_closed(datetime(2026, 1, 2, 6, 1), "18:00", "06:00")
-    assert is_store_closed(datetime(2026, 1, 2, 12, 0), "18:00", "06:00")
-    assert not is_store_closed(datetime(2026, 1, 2, 19, 0), "18:00", "06:00")
+    assert is_store_closed(datetime(2026, 1, 2, 5, 59), "18:00", "06:00")
+    assert not is_store_closed(datetime(2026, 1, 2, 6, 1), "18:00", "06:00")
+    assert not is_store_closed(datetime(2026, 1, 2, 12, 0), "18:00", "06:00")
+    assert is_store_closed(datetime(2026, 1, 2, 19, 0), "18:00", "06:00")
 
 
 def test_after_hours_motion_only_alerts_during_closed_interval() -> None:
@@ -83,3 +84,21 @@ def test_fire_candidate_needs_temporal_color_flicker() -> None:
             )
         )
     assert events == ["possible_fire"]
+
+
+def test_safety_alert_type_survives_database_reload() -> None:
+    from pathlib import Path
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        store = AlertStore(Path(td))
+        store.save_alert({
+            "id": "fire001",
+            "timestamp": "11.12.2026 12:00:00",
+            "camera_name": "Kamera 1",
+            "track_id": -1,
+            "confidence": 0.0,
+            "reason": "Olası yangın belirtisi",
+            "alert_type": "possible_fire",
+        })
+        assert store.load_recent()[0]["alert_type"] == "possible_fire"

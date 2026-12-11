@@ -442,6 +442,49 @@ def test_local_camera_discovery_falls_back_across_backends() -> None:
     assert all(cap.released for cap in created)
 
 
+def test_camera_adapter_uses_next_working_platform_backend() -> None:
+    import camera_adapter
+    from camera_adapter import LegacyCameraAdapter
+
+    class FakeCapture:
+        def __init__(self, _idx, api):
+            self.api = api
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def set(self, _prop, _value):
+            return True
+
+        def get(self, _prop):
+            return float(self.api)
+
+        def read(self):
+            if self.api == 202:
+                return True, np.zeros((8, 8, 3), dtype=np.uint8)
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    created = []
+
+    def create_capture(idx, api):
+        cap = FakeCapture(idx, api)
+        created.append(cap)
+        return cap
+
+    adapter = LegacyCameraAdapter("0")
+    with patch("camera_discovery.local_camera_backends", return_value=[101, 202]):
+        with patch.object(camera_adapter.cv2, "VideoCapture", side_effect=create_capture):
+            with patch.object(camera_adapter, "apply_shutter_tuning"):
+                assert adapter._open_capture()
+
+    assert adapter.connected and adapter.cap is created[1]
+    assert created[0].released and not created[1].released
+
+
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
     """Section 4: 30s (15+15s @ 8fps) MP4 from ring buffer only + 2 simultaneous alerts + queue drop >8."""
     with tempfile.TemporaryDirectory() as td:

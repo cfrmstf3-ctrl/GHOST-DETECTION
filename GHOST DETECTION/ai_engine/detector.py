@@ -985,14 +985,12 @@ class ShopliftingDetector:
         for event_type in detected:
             if event_type == "possible_fire":
                 reason = "Olası yangın belirtisi algılandı. Görüntüyü hemen kontrol edin; bu uyarı yangın alarm sisteminin yerini tutmaz."
-                confidence = 0.72
             else:
                 reason = f"Mağaza kapalı saatlerde hareket algılandı ({self.config.closing_time}–{self.config.opening_time})."
-                confidence = 0.86
             self._emit_alert(
                 frame=frame,
                 bbox=(0, 0, w, h),
-                confidence=confidence,
+                confidence=0.0,
                 reason=reason,
                 track_id=-1,
                 alert_type=event_type,

@@ -34,7 +34,7 @@ def _open_ffmpeg_with_timeout(src: str, timeout_sec: float) -> Any:
     return cv2.VideoCapture(src, api)
 
 
-def _local_camera_backends() -> List[int]:
+def local_camera_backends() -> List[int]:
     if sys.platform == "win32":
         names = ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY")
     elif sys.platform == "darwin":
@@ -42,6 +42,9 @@ def _local_camera_backends() -> List[int]:
     else:
         names = ("CAP_V4L2", "CAP_ANY")
     return list(dict.fromkeys(int(getattr(cv2, name, 0)) for name in names))
+
+
+_local_camera_backends = local_camera_backends
 
 
 def _probe_local_index(idx: int, timeout_sec: float = 1.5) -> bool:
@@ -72,7 +75,7 @@ def discover_local_cameras(max_index: int = 16, timeout_sec: float = 1.5) -> Lis
     index_count = max(0, min(64, int(max_index)))
     if index_count == 0:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, index_count)) as ex:
+    with ThreadPoolExecutor(max_workers=min(4, index_count)) as ex:
         futs = {ex.submit(_probe_local_index, i, timeout_sec): i for i in range(index_count)}
         for fut in as_completed(futs):
             idx = futs[fut]
@@ -105,7 +108,7 @@ def probe_source(source: str, timeout_sec: float = 3.0) -> Dict[str, Any]:
         try:
             if src.isdigit():
                 idx = int(src)
-                for api in _local_camera_backends():
+                for api in local_camera_backends():
                     if (time.perf_counter() - t0) >= timeout_sec:
                         break
                     cap = cv2.VideoCapture(idx, api)

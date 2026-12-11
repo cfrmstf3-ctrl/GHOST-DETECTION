@@ -28,7 +28,7 @@ def is_store_closed(now: datetime, opening_time: str, closing_time: str) -> bool
         return False
     if opening < closing:
         return current < opening or current >= closing
-    return closing <= current < opening
+    return current >= opening or current < closing
 
 
 class SafetyEventMonitor:

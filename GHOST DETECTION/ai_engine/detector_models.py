@@ -87,8 +87,8 @@ class DetectorConfig:
     denoise: bool = False
     preprocess_max_width: int = 960
     motion_gate: bool = True
-    clip_pre_seconds: int = 5
-    clip_post_seconds: int = 5
+    clip_pre_seconds: int = 15
+    clip_post_seconds: int = 15
     clip_fps: int = 8
     alerts_dir: str = ""
     save_face_crops: bool = False

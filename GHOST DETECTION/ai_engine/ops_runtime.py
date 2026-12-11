@@ -1,6 +1,6 @@
 """Operational Production Runtime for Ghost Detection v2:
-  1) RAM Video Ring Buffer (`RamVideoRingBuffer`): holds last 10s in RAM with zero continuous disk I/O;
-     on alert stitches 5s pre-event + 5s post-event asynchronously to MP4 (H.265/HEVC or H.264/mp4v).
+  1) RAM Video Ring Buffer (`RamVideoRingBuffer`): holds the configured pre/post event window in RAM
+     with zero continuous disk I/O; default alerts stitch 15s pre-event + 15s post-event asynchronously.
   2) Event-Driven Messaging (`EventBusPublisher`): sub-millisecond ZeroMQ (`PUB`) + optional Redis Streams
      / MQTT event dispatch for alerts, FSM transitions, camera watchdog & telemetry.
   3) Self-Healing Stream Watchdog (`StreamWatchdog`): detects RTSP freeze/drop in <=2.0s and triggers
