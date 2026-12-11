@@ -1,49 +1,53 @@
-Ghost Detection Pro v2.1.0 — Magaza Kurulum ve Kullanim Kilavuzu
+Ghost Detection Pro v2.2.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 ==================================================================
 
-1. Windows SmartScreen Uyarisi (Imzasiz Kurulum)
-Kurulum dosyasi (GhostDetection_Setup.exe) ticari kod imzalama sertifikasi ile
-imzalanmadiysa Windows "Kisisel bilgisayarinizi korudu" uyarisi gosterebilir.
-Bu durumda: "Ek bilgi" -> "Yine de calistir" adimini izleyin.
+1. Tek Tıkla Kurulum (Windows Arka Plan Servisi — Sistem Python Gerekmez)
+- GhostDetection_Setup.exe dosyasını yönetici olarak çalıştırın.
+- Kurulum şunları arka planda sessizce tamamlar:
+  * Donanım profili (CPU/AVX2/VNNI/RAM) taranır; eski PC'lerde SSE2 / Eko mod
+    otomatik seçilir.
+  * Gömülü Python 3.12 (runtime\), FFmpeg ve isteğe bağlı cloudflared.exe kurulur.
+  * GhostDetectionService adlı Windows Hizmeti kaydedilir (oturum açılmadan
+    otomatik başlar, çökme durumunda 5 saniyede kendi kendini yeniden başlatır).
+  * Windows Defender Firewall üzerinden YALNIZCA yerel ağ (LAN) için 8080 portu
+    açılır; dışarıdan doğrudan erişim kapalı kalır.
+- Kurulum bitiminde tarayıcı otomatik olarak şu adresi açar:
+    http://localhost:8080/setup
 
-2. Tek Tikla Kurulum (Sistem Python Gerekmez)
-- GhostDetection_Setup.exe dosyasini calistirin.
-- Kurulum, kendi gomulu Python 3.12 calisma zamanini (runtime\) ve OpenVINO/ONNX
-  cikarim modellerini Program Files altina kurar; bilgisayarda ayrica Python kurulu
-  olmasina gerek yoktur.
-- Istege bagli olarak kurulum sihirbazinda "Windows oturumu acilinca otomatik baslat"
-  secenegini isaretleyebilirsiniz (varsayilan: kapali).
+2. 5 Adımlı Tarayıcı Kurulum Sihirbazı (Yaklaşık 5–10 Dakika)
+  Adım 1 — Mağaza ve Lisans: Mağaza adı, sektör (Market/Eczane/Kozmetik vb.) ve
+           HWID tabanlı çevrimdışı lisans/deneme aktivasyonu.
+  Adım 2 — Otomatik Kamera / NVR Keşfi: "Ağdaki Kameraları Tara" ile ONVIF ve
+           RTSP (554/8554) cihazları (Hikvision, Dahua, Uniview, XMeye) bulunur;
+           tek kullanıcı adı/şifre ile tüm kanallar önizlemeli listelenir.
+  Adım 3 — Kamera Seçimi ve Bölge Çizimi (ROI / Maske): Yalnızca ürün reyonları
+           seçilir; kasiyer arkası, personel odası ve sokak alanları maskelenir.
+  Adım 4 — Çalışan Telefonlarını Eşleştirme (QR Kod): Ekrandaki QR kod telefonlara
+           okutulur (kayıt/şifre yok). Yerel Wi-Fi (0 TL) + isteğe bağlı Cloudflare
+           Tunnel (4G/5G) ve Firebase kilitli ekran Push bildirimi tek QR ile bağlanır.
+  Adım 5 — Canlı Doğrulama Testi: Bir çalışan reyon önünde test hareketi yapar,
+           10 sn yeşil odak daireli video telefona düşünce kurulum tamamlanır.
 
-3. Otomatik Kamera Baglama ve Adres Yapistir
-- Uygulama ilk kez acildiginda takili USB kameralari (DirectShow 0..7) otomatik
-  ve paralel olarak tarar, goruntu veren her kamerayi "Kamera 1", "Kamera 2"
-  adiyla baglar ve ayarlara kaydeder.
-- IP kamera (RTSP) veya ek kamera eklemek icin ekran altindaki "+ Adres yapistir"
-  butonuna tiklayip tek kutuya 0, rtsp://... veya video dosyasi yapistirin.
-  Kaydedince 3 sn onizleme denenir; goruntu gelmezse "Goruntu gelmedi" yazar ve
-  calisan mevcut kameralari bozmaz.
-- Baglantisi kopan kameralar kirmizi "Gelmiyor" olarak gorunur; "Tekrar dene"
-  ile yeniden baglanabilir. RTSP sifreleri ve Telegram tokeni Windows DPAPI
-  (CryptProtectData) ile yalniz bu kullaniciya ozel sifrelenir.
+3. 7/24 Akıllı İzleme ve Mağaza İçi Müdahale
+- Uyku / Uyanma: Reyonda hareket yoksa yapay zekâ bekleme modunda kalır (düşük CPU).
+- 10 sn Yeşil Odak Klibi: Şüpheli hareket doğrulandığında RAM tamponundan 5 sn önce +
+  5 sn sonra alınarak Oxania tarzı yeşil odak daireli MP4 kanıt klibi üretilir.
+- Ekip Koordinasyonu: Bildirimi açan ilk personel "Ben İlgileniyorum" butonuna basar;
+  tüm çalışanların ekranında kart yeşile döner.
+- Vaka Gruplama & Kanıt: Aynı kişinin birden fazla reyondaki hareketleri tek Vaka
+  Dosyası (VAKA-YYYYAAGG-NNN) altında toplanır; tek tıkla tutanak ZIP paketi indirilir.
+- Mağaza İçi Otomatik Kalibrasyon: Personelin "Doğrulandı / Yanlış Alarm" geri
+  bildirimleriyle sistem kendi mağaza ışığına ve kamera açısına yerel PC'de uyum sağlar.
 
-4. Raf ve Kasa Bolgesi Cizimi (Istege Bagli)
-- Uygulama duvarlari veya hareketsiz duran kisileri otomatik raf/kasa sanmaz.
-- Ust cubuktan "Raf Ciz" ile urun rafini cizerseniz yalnizca rafa uzanan el
-  sayilir; cizilmezse beden-mesafesi kurali tek basina calisir.
-- "Kasa Ciz" ile kasa bolgesi cizerseniz kasaya birakilan esyalar icin uyari
-  verilmez.
-- Uyari metni her zaman yari otomatiktir: "Urun bedene alindi. Cikista kontrol
-  edin." Odeme ve ust kontrol guvenlik ekibine aittir.
-
-5. Kanit Klasoru, Saklama Politikasi ve KVKK
-- Tum ayarlar, gunlukler ve kanitlar kurulum klasorunun DISINDA tutulur:
-    %ProgramData%\Ghost Detection\config\   (ayarlar, raf/bolge, sifreli token)
-    %ProgramData%\Ghost Detection\logs\     (engine.log — 5 MB x 3 donen gunluk)
-    %ProgramData%\Ghost Detection\alerts\   (govde JPEG, 30sn [15+15sn] MP4, alerts.db)
-- Programi kaldirmak kanit klasorunu silmez.
-- Yuz yakin cekim kaydi KVKK geregi varsayilan olarak KAPALIDIR. Yalnizca Ayarlar
-  penceresinden acikca etkinlestirilirse kaydedilir.
-- Otomatik temizlik: 14 gunden eski veya toplamda 2 GB'i asan ham kanit medyasi
-  otomatik temizlenir. Operatorun onayladigi feedback\ arsivine dokunulmaz.
-- Tum verileri kalici olarak silmek icin uygulamayi kaldirdiktan sonra
-  C:\ProgramData\Ghost Detection\ klasorunu elle silebilirsiniz.
+4. KVKK Uyumu, Otomatik Temizlik ve Veri Yolları
+- Tüm kalıcı veriler kurulum klasörünün DIŞINDA tutulur:
+    %ProgramData%\Ghost Detection\config\   (ayarlar, ROI, DPAPI şifreli şifreler)
+    %ProgramData%\Ghost Detection\logs\     (engine.log — 5 MB x 3 maskeli günlük)
+    %ProgramData%\Ghost Detection\alerts\   (kanıt MP4/JPEG, alerts.db, vakalar)
+- Video ve görüntüler KESİNLİKLE buluta yüklenmez (0 TL bant genişliği, %100 KVKK).
+- Yüz kırpıntısı varsayılan olarak KAPALIDIR.
+- Gece Otomatik Temizlik: "Hırsızlık Doğrulandı" veya "Kanıt Olarak Sakla" olarak
+  işaretlenmeyen rutin klipler 24–72 saat içinde kalıcı olarak silinir.
+- Windows SmartScreen uyarısı çıkarsa (imzasız sürüm): "Ek bilgi" -> "Yine de çalıştır".
+- Tüm verileri kalıcı silmek için kaldırma sonrası C:\ProgramData\Ghost Detection\
+  klasörünü silebilirsiniz.

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+  <meta name="theme-color" content="#6366f1">
+  <link rel="manifest" href="/manifest.json">
+  <title>Ghost Detection — Personel Uyarıları</title>
+  <link rel="stylesheet" href="/web_assets/style.css">
+  <style>
+    body { max-width: 520px; margin: 0 auto; padding: 14px; overflow-y: auto; }
+    .m-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 4px 16px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+    .m-alert { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-bottom: 14px; }
+    .m-alert.fresh { border-color: var(--rose); box-shadow: 0 0 0 2px rgba(225,29,72,.35); }
+    .m-alert img, .m-alert video { width: 100%; max-height: 280px; object-fit: contain; background: #03050a; display: block; }
+    .m-body { padding: 13px 14px; }
+    .claim-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border-radius: 10px; margin: 10px 0; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 12.5px; }
+    .claim-bar.taken { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.45); color: var(--green); font-weight: 700; }
+    .m-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="m-head">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="brand-logo" style="width:36px;height:36px;font-size:15px">G</div>
+      <div>
+        <div style="font-weight:800;font-size:15px" id="mStore">Ghost Detection Pro</div>
+        <div style="font-size:11.5px;color:var(--muted)" id="mDev">Personel PWA Bildirim Ekranı</div>
+      </div>
+    </div>
+    <span class="pill pill-green" id="mStatus"><span class="dot"></span>Bağlanıyor</span>
+  </div>
+
+  <div class="card" id="pairCard" style="display:none">
+    <div class="card-title">Telefon Eşleştirme</div>
+    <div class="card-sub" style="margin-bottom:14px">Mağaza bilgisayarındaki QR kodu okutarak bağlanın; ekibinizin sizi görmesi için adınızı girin.</div>
+    <div class="field"><label>Adınız / Göreviniz</label><input class="input" id="devName" placeholder="Örn: Kasiyer Ahmet / Güvenlik 1"></div>
+    <div class="field"><label>Eşleştirme Kodu</label><input class="input" id="pairCode" placeholder="QR koddan otomatik dolar"></div>
+    <button class="btn btn-primary" style="width:100%" id="btnPair">Cihazı Bağla</button>
+    <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
+  </div>
+
+  <div id="alertsFeed"></div>
+
+<script>
+const FA_REASONS = [
+  'Müşteri kendi telefonunu/eşyasını koydu',
+  'Ürünü rafa geri bıraktı',
+  'Alışveriş sepetine/poşetine koydu',
+  'Personel / kasiyer hareketi',
+  'Diğer'
+];
+let devToken = localStorage.getItem('ghost_device_token') || '';
+let devName = localStorage.getItem('ghost_device_name') || '';
+let alerts = [];
+const qs = new URLSearchParams(location.search);
+const urlCode = qs.get('pair') || '';
+
+function beep() {
+  try {
+    if (navigator.vibrate) navigator.vibrate([220, 110, 220, 110, 260]);
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = 'triangle'; osc.frequency.value = 920;
+    g.gain.setValueAtTime(0.28, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
+    osc.connect(g); g.connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime + 0.5);
+  } catch {}
+}
+
+async function doPair(code, name) {
+  const res = await fetch('/api/mobile/pair', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ pair_code: code, device_name: name || '' }),
+  });
+  const j = await res.json();
+  if (!j.ok) {
+    document.getElementById('pairCard').style.display = 'block';
+    document.getElementById('pairErr').textContent = j.error || 'Eşleştirme başarısız';
+    return;
+  }
+  devToken = j.device.token;
+  devName = j.device.name;
+  localStorage.setItem('ghost_device_token', devToken);
+  localStorage.setItem('ghost_device_name', devName);
+  document.getElementById('pairCard').style.display = 'none';
+  document.getElementById('mStore').textContent = j.store_name || 'Ghost Detection Pro';
+  document.getElementById('mDev').textContent = devName;
+  history.replaceState({}, '', '/mobile');
+  connectMobileWS();
+}
+document.getElementById('btnPair').onclick = () => doPair(document.getElementById('pairCode').value.trim(), document.getElementById('devName').value.trim());
+
+function connectMobileWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/mobile?device_token=${encodeURIComponent(devToken)}`);
+  ws.onopen = () => {
+    const s = document.getElementById('mStatus');
+    s.className = 'pill pill-green'; s.innerHTML = '<span class="dot"></span>Canlı Bağlı';
+  };
+  ws.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === 'init') {
+      document.getElementById('mStore').textContent = msg.store_name || 'Mağaza';
+      devName = msg.device_name || devName;
+      document.getElementById('mDev').textContent = devName || 'Eşli Cihaz';
+      alerts = msg.alerts || [];
+      renderAlerts();
+    } else if (msg.type === 'alert') {
+      alerts.unshift(msg.data);
+      beep();
+      renderAlerts(msg.data.id);
+    } else if (msg.type === 'video_ready') {
+      const a = alerts.find(x => x.id === msg.id);
+      if (a) { a.video_status = msg.video_status; a.video_duration_sec = msg.video_duration_sec; renderAlerts(); }
+    } else if (msg.type === 'claim') {
+      const d = msg.data || {};
+      alerts.forEach(a => {
+        if (a.id === d.id || (d.case_id && a.case_id === d.case_id)) {
+          a.claimed_by = d.claimed_by; a.claimed_at = d.claimed_at;
+        }
+      });
+      renderAlerts();
+    } else if (msg.type === 'feedback') {
+      const a = alerts.find(x => x.id === msg.id);
+      if (a) { a.status = msg.status; if (msg.false_alarm_reason) a.false_alarm_reason = msg.false_alarm_reason; renderAlerts(); }
+    }
+  };
+  ws.onclose = ev => {
+    if (ev.code === 1008) {
+      localStorage.removeItem('ghost_device_token'); devToken = '';
+      document.getElementById('pairCard').style.display = 'block'; return;
+    }
+    const s = document.getElementById('mStatus');
+    s.className = 'pill pill-amber'; s.innerHTML = '<span class="dot"></span>Yeniden bağlanıyor';
+    setTimeout(connectMobileWS, 2500);
+  };
+}
+
+window.claimAlert = async id => {
+  await fetch(`/alerts/${id}/claim?device_token=${encodeURIComponent(devToken)}`, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
+    body: JSON.stringify({ staff_name: devName }),
+  });
+};
+
+window.sendVerdict = async (id, verdict, reason='') => {
+  await fetch(`/alerts/${id}/feedback?device_token=${encodeURIComponent(devToken)}`, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
+    body: JSON.stringify({ verdict, reason }),
+  });
+};
+
+window.sendFalseAlarm = id => {
+  const sel = document.getElementById('fa_' + id);
+  sendVerdict(id, 'false_alarm', sel ? sel.value : FA_REASONS[0]);
+};
+
+function renderAlerts(freshId='') {
+  const root = document.getElementById('alertsFeed');
+  if (!alerts.length) {
+    root.innerHTML = '<div class="card" style="text-align:center;padding:36px 18px;color:var(--muted)">Henüz uyarı yok. Şüpheli bir hareket olduğunda 10 sn yeşil odak klibiyle birlikte anında bildirim düşecektir.</div>';
+    return;
+  }
+  root.innerHTML = alerts.slice(0, 20).map(a => {
+    const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `/media/alert/${a.id}/body.jpg?device_token=${encodeURIComponent(devToken)}`;
+    const vidSrc = `/media/alert/${a.id}/video.mp4?device_token=${encodeURIComponent(devToken)}`;
+    const stLbl = a.status === 'caught' ? 'Doğrulandı' : (a.status === 'keep_evidence' ? 'Kanıt Saklandı' : (a.status === 'false_alarm' ? 'Yanlış Alarm' : 'Çıkışta Kontrol'));
+    const stCls = (a.status === 'caught' || a.status === 'keep_evidence') ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red');
+    const caseTag = a.case_id ? `<span class="pill pill-violet">${a.case_id}${a.case_alert_count > 1 ? ' (' + a.case_alert_count + ' olay)' : ''}</span>` : '';
+    return `
+      <div class="m-alert ${a.id === freshId ? 'fresh' : ''}">
+        <img src="${imgSrc}" onerror="this.style.display='none'">
+        <div class="m-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>${a.camera_name || 'Kamera'} • %${Math.round(a.confidence || 0)}</b>
+            <div style="display:flex;gap:5px">${caseTag}<span class="pill ${stCls}">${stLbl}</span></div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin:4px 0 6px">${a.timestamp} • ${a.reason || ''}</div>
+
+          <div class="claim-bar ${a.claimed_by ? 'taken' : ''}">
+            ${a.claimed_by
+              ? `<span>✓ ${a.claimed_by} ilgileniyor (${a.claimed_at || ''})</span>`
+              : `<span>Ekip henüz üstlenmedi</span><button class="btn btn-primary btn-sm" onclick="claimAlert('${a.id}')">Ben İlgileniyorum</button>`}
+          </div>
+
+          ${a.video_status === 'ready'
+            ? `<video controls playsinline preload="metadata" style="border-radius:8px;margin-top:6px" src="${vidSrc}"></video>`
+            : `<div style="font-size:11.5px;color:var(--amber);margin:6px 0">10 sn yeşil odak klibi hazırlanıyor (5 sn)…</div>`}
+
+          <div class="m-actions">
+            <button class="btn btn-success btn-sm" onclick="sendVerdict('${a.id}','confirmed')" ${a.status==='caught'?'disabled':''}>Hırsızlık Doğrulandı</button>
+            <button class="btn btn-primary btn-sm" onclick="sendVerdict('${a.id}','keep_evidence')" ${a.keep_evidence?'disabled':''}>Kanıt Olarak Sakla</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <select class="select" id="fa_${a.id}" style="padding:7px 9px;font-size:12px">${FA_REASONS.map(r => `<option>${r}</option>`).join('')}</select>
+            <button class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="sendFalseAlarm('${a.id}')">Yanlış Alarm</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+if (urlCode) { document.getElementById('pairCode').value = urlCode; doPair(urlCode, ''); }
+else if (devToken) { connectMobileWS(); }
+else { document.getElementById('pairCard').style.display = 'block'; }
+</script>
+</body>
+</html>

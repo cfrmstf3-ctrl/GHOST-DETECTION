@@ -438,6 +438,7 @@ class ClipRecorderQueue:
         on_finish: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_drop: Optional[Callable[[Dict[str, Any]], None]] = None,
         logger: Any = None,
+        focus_norm: Optional[Tuple[float, float, float]] = None,
     ) -> None:
         dropped_job = None
         with self._cond:
@@ -454,6 +455,7 @@ class ClipRecorderQueue:
                     "get_post_frames": get_post_frames,
                     "on_finish": on_finish,
                     "logger": logger,
+                    "focus_norm": focus_norm,
                 }
             )
             self._cond.notify()
@@ -541,12 +543,28 @@ class ClipRecorderQueue:
                 event["video_status"] = "failed"
                 return
             try:
+                focus_norm = job.get("focus_norm")
                 stamp = f"GHOST DETECTION | {event.get('timestamp', '')} | {event.get('camera_name', '')}"
-                for fr in all_frames:
+                focus_start = max(0, target_pre - int(fps * 1.5))
+                focus_end = min(len(all_frames), target_pre + int(fps * 3.0))
+                try:
+                    from smart_analytics import draw_oxania_focus_circle
+                except Exception:
+                    draw_oxania_focus_circle = None
+
+                for idx, fr in enumerate(all_frames):
                     if fr.shape[1] != fw or fr.shape[0] != fh:
                         fr = cv2.resize(fr, (fw, fh))
                     else:
                         fr = fr.copy()
+                    # Burn Oxania green focus circle directly into the evidence MP4 around the alert moment
+                    if focus_norm is not None and draw_oxania_focus_circle is not None and focus_start <= idx <= focus_end:
+                        nx, ny, nr = focus_norm
+                        fx = int(nx * fw)
+                        fy = int(ny * fh)
+                        frad = max(18, int(nr * min(fw, fh)))
+                        draw_oxania_focus_circle(fr, fx, fy, frad, pulse_phase=idx * 0.45)
+                        cv2.putText(fr, "ODAK", (max(6, fx - 22), max(18, fy - frad - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (75, 235, 95), 2, cv2.LINE_AA)
                     cv2.putText(fr, stamp, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
                     writer.write(fr)
             finally:

@@ -1,0 +1,20 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Magaza PC (Service Account) admin yetkisiyle yazar.
+    // Personel telefonu yalnizca QR ile aldigi magaza HWID'sine (GHOST-XXXX-XXXX-XXXX) ait alarmlari okuyabilir.
+    // /stores ust koleksiyonu, stores/{storeId}/health/latest filo saglik verisi ve tum istemci yazmalari kapalidir.
+    match /stores/{storeId}/alerts/{alertId} {
+      allow read: if storeId.matches('^GHOST-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+      allow write: if false;
+    }
+
+    match /stores/{storeId}/health/{docId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

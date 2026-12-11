@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "11920218017",
+    "firebase_url": "https://ghost-detection-d7425-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "ghost-detection-d7425",
+    "storage_bucket": "ghost-detection-d7425.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:11920218017:android:d4fe2f946f1180f2ebdde0",
+        "android_client_info": {
+          "package_name": "com.ghostdetection.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDbfJgbfLcW7EHnej5__qddvkbmeip8L94"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

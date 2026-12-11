@@ -1,0 +1,14 @@
+# Ghost Detection Pro v2.2.0 — Lean Production Edge Runtime (NO PyTorch / NO Ultralytics!)
+# Keeps Windows installer compact and fast on older 4-8 GB RAM store PCs.
+numpy>=1.26.4,<2.2
+opencv-python-headless>=4.10.0
+openvino>=2024.4.0
+onnxruntime>=1.19.0
+scikit-learn>=1.5.0
+joblib>=1.4.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+websockets>=13.0
+pydantic>=2.9.0
+python-multipart>=0.0.12
+psutil>=6.0.0

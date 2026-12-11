@@ -1,0 +1,329 @@
+"""24/7 Edge Operations Scheduler for Ghost Detection Pro:
+  1) Nightly KVKK Auto-Purge: permanently deletes unconfirmed routine alert media older
+     than `retention_hours` (24–72h) while ALWAYS preserving 'confirmed' / 'keep_evidence' clips.
+  2) Daily Store Executive Summary Report (total reviewed, prevented cases, false alarms, peak 2-hour window).
+  3) 5-Minute Remote Health Heartbeat (text-only JSON telemetry: CPU, RAM, active cameras, license — ZERO media).
+  4) Silent Off-Hours Model Updater (downloads SHA-256 verified model weights at night & hot-swaps).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional
+import urllib.request
+
+
+class EdgeOpsScheduler:
+    """Lightweight background scheduler (1 daemon thread, <0.01% CPU)."""
+
+    def __init__(
+        self,
+        get_config: Callable[[], Dict[str, Any]],
+        get_stats: Callable[[], Dict[str, Any]],
+        get_alerts: Callable[[], List[Dict[str, Any]]],
+        is_protected_fn: Callable[[str, str], bool],
+        get_hwid: Callable[[], str],
+        models_dir: Path,
+        alerts_dir: Path,
+        on_model_updated: Optional[Callable[[], None]] = None,
+        on_heartbeat: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None,
+        logger: Any = None,
+    ) -> None:
+        self._get_config = get_config
+        self._get_stats = get_stats
+        self._get_alerts = get_alerts
+        self._is_protected = is_protected_fn
+        self._get_hwid = get_hwid
+        self._models_dir = Path(models_dir)
+        self._alerts_dir = Path(alerts_dir)
+        self._on_model_updated = on_model_updated
+        self._on_heartbeat = on_heartbeat
+        self._logger = logger
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._started_at = time.time()
+        self._last_heartbeat_ts = 0.0
+        self._last_cleanup_ts = 0.0
+        self._last_update_day = ""
+        self._lock = threading.Lock()
+        self.status: Dict[str, Any] = {
+            "last_heartbeat_utc": "",
+            "last_heartbeat_ok": None,
+            "last_heartbeat_payload": {},
+            "last_cleanup_utc": "",
+            "last_cleanup_deleted": 0,
+            "last_update_check_utc": "",
+            "last_update_result": "Güncel",
+        }
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="ghost-ops-scheduler")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        # Run initial KVKK cleanup shortly after boot, then loop every 30s
+        if not self._stop.wait(10.0):
+            try:
+                self.run_kvkk_cleanup()
+            except Exception:
+                pass
+        while not self._stop.is_set():
+            now = time.time()
+            # 1) 5-minute text-only health heartbeat
+            if now - self._last_heartbeat_ts >= 300.0:
+                self._last_heartbeat_ts = now
+                try:
+                    self.send_heartbeat()
+                except Exception:
+                    pass
+            # 2) KVKK cleanup every 4 hours (and at 03:00 night window)
+            if now - self._last_cleanup_ts >= 14400.0:
+                self._last_cleanup_ts = now
+                try:
+                    self.run_kvkk_cleanup()
+                except Exception:
+                    pass
+            # 3) Silent off-hours model update check around 03:30 local time
+            lt = datetime.now()
+            day_key = lt.strftime("%Y-%m-%d")
+            if lt.hour == 3 and lt.minute >= 30 and self._last_update_day != day_key:
+                self._last_update_day = day_key
+                try:
+                    self.check_silent_update()
+                except Exception:
+                    pass
+            self._stop.wait(30.0)
+
+    # ------------------------------------------------------------------
+    # 1. Nightly KVKK Auto-Purge (24-72h routine alerts, keep confirmed)
+    # ------------------------------------------------------------------
+    def run_kvkk_cleanup(self) -> Dict[str, Any]:
+        cfg = self._get_config() or {}
+        retention_h = max(24.0, min(168.0, float(cfg.get("retention_hours", 48.0))))
+        cutoff = time.time() - retention_h * 3600.0
+        deleted_files = 0
+        alerts = self._get_alerts() or []
+        protected_paths = set()
+        for a in alerts:
+            aid = str(a.get("id", ""))
+            if self._is_protected(aid, str(a.get("status", ""))):
+                for k in ("suspect_image_path", "face_image_path", "full_frame_path", "video_path"):
+                    pv = str(a.get(k, "") or "").strip()
+                    if pv:
+                        try:
+                            protected_paths.add(str(Path(pv).resolve()))
+                        except Exception:
+                            pass
+
+        if self._alerts_dir.is_dir():
+            for p in self._alerts_dir.iterdir():
+                if not p.is_file():
+                    continue
+                if p.suffix.lower() not in (".mp4", ".jpg", ".jpeg"):
+                    continue
+                try:
+                    if str(p.resolve()) in protected_paths:
+                        continue
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink(missing_ok=True)
+                        deleted_files += 1
+                except Exception:
+                    pass
+
+        utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            self.status["last_cleanup_utc"] = utc_now
+            self.status["last_cleanup_deleted"] = deleted_files
+        if self._logger and deleted_files:
+            self._logger.info("KVKK otomatik temizlik: %d rutin kanit dosyasi (>%.0f saat) silindi.", deleted_files, retention_h)
+        return {"deleted_files": deleted_files, "retention_hours": retention_h, "utc": utc_now}
+
+    # ------------------------------------------------------------------
+    # 2. Daily Executive Summary Report
+    # ------------------------------------------------------------------
+    def generate_daily_summary(self, date_ddmmyyyy: Optional[str] = None, cases: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        target_day = date_ddmmyyyy or datetime.now().strftime("%d.%m.%Y")
+        alerts = self._get_alerts() or []
+        day_alerts = [a for a in alerts if str(a.get("timestamp", "")).startswith(target_day)]
+
+        total = len(day_alerts)
+        confirmed = sum(1 for a in day_alerts if str(a.get("status", "")) in ("caught", "confirmed"))
+        false_alarms = sum(1 for a in day_alerts if str(a.get("status", "")) == "false_alarm")
+        pending = sum(1 for a in day_alerts if str(a.get("status", "")) == "pending")
+        fall_events = sum(1 for a in day_alerts if "dusme" in str(a.get("reason", "")).lower() or "bayilma" in str(a.get("reason", "")).lower())
+
+        hourly = [0] * 24
+        by_cam: Dict[str, int] = {}
+        reasons: Dict[str, int] = {}
+        for a in day_alerts:
+            cam = str(a.get("camera_name", "Kamera 1"))
+            by_cam[cam] = by_cam.get(cam, 0) + 1
+            ts = str(a.get("timestamp", ""))
+            if len(ts) >= 13:
+                try:
+                    hr = int(ts[11:13])
+                    if 0 <= hr < 24:
+                        hourly[hr] += 1
+                except Exception:
+                    pass
+            fr = str(a.get("false_alarm_reason", "") or "").strip()
+            if fr:
+                reasons[fr] = reasons.get(fr, 0) + 1
+
+        # Find busiest 2-hour window (prefer window starting on the peak hour on ties)
+        peak_window = "Veri yok"
+        if total > 0:
+            best_h = max(range(23), key=lambda h: (hourly[h] + hourly[h + 1], hourly[h]))
+            peak_window = f"{best_h:02d}:00–{best_h + 2:02d}:00"
+
+        day_cases = [c for c in (cases or []) if str(c.get("created_str", "")).startswith(target_day)]
+        headline = (
+            f"Bugün {total} şüpheli hareket incelendi, {confirmed} vaka önlendi"
+            + (f", {false_alarms} yanlış alarm elendi" if false_alarms else "")
+            + (f", en yoğun alarm saati {peak_window}." if total > 0 else ".")
+        )
+        return {
+            "date": target_day,
+            "headline": headline,
+            "total_alerts": total,
+            "confirmed_cases": confirmed,
+            "false_alarms": false_alarms,
+            "pending_alerts": pending,
+            "fall_events": fall_events,
+            "incident_cases_count": len(day_cases),
+            "peak_window": peak_window,
+            "hourly_counts": hourly,
+            "by_camera": by_cam,
+            "false_alarm_reasons": reasons,
+        }
+
+    # ------------------------------------------------------------------
+    # 3. 5-Minute Text-Only Remote Health Heartbeat (ZERO media!)
+    # ------------------------------------------------------------------
+    def build_heartbeat_payload(self) -> Dict[str, Any]:
+        cfg = self._get_config() or {}
+        st = self._get_stats() or {}
+        hw = st.get("hardware_telemetry") or {}
+        cams = st.get("camera_statuses") or []
+        online = sum(1 for c in cams if c.get("connected"))
+        ram_gb = 0.0
+        try:
+            import psutil
+            ram_gb = round(psutil.Process().memory_info().rss / (1024.0 ** 3), 2)
+        except Exception:
+            pass
+        return {
+            "hwid": self._get_hwid(),
+            "store_name": str(cfg.get("store_name", "Mağaza 1")),
+            "version": str(st.get("version", "2.2.0")),
+            "profile": str(st.get("performance_profile", "balanced")),
+            "cpu_pct": float(hw.get("cpu_pct", 0.0)),
+            "ram_pct": float(hw.get("ram_pct", 0.0)),
+            "engine_ram_gb": ram_gb,
+            "cameras_online": online,
+            "cameras_total": len(cams),
+            "analyze_fps": float(st.get("analyze_fps", 0.0)),
+            "license_status": "valid" if cfg.get("license_edition") else "trial",
+            "uptime_sec": int(time.time() - self._started_at),
+            "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    def send_heartbeat(self) -> Dict[str, Any]:
+        cfg = self._get_config() or {}
+        payload = self.build_heartbeat_payload()
+        url = str(cfg.get("heartbeat_url", "") or "").strip()
+        ok: Optional[bool] = None
+        fb_ok: Optional[bool] = None
+        if url.startswith(("http://", "https://")):
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": "GhostDetection-Heartbeat/2.2"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    ok = 200 <= resp.status < 300
+            except Exception:
+                ok = False
+        if self._on_heartbeat is not None:
+            try:
+                fb_ok = self._on_heartbeat(payload)
+            except Exception:
+                fb_ok = False
+        combined_ok = ok if ok is not None else fb_ok
+        with self._lock:
+            self.status["last_heartbeat_utc"] = payload["utc"]
+            self.status["last_heartbeat_ok"] = combined_ok
+            self.status["last_heartbeat_firebase_ok"] = fb_ok
+            self.status["last_heartbeat_payload"] = payload
+        return {"sent": bool(url) or (fb_ok is not None), "ok": combined_ok, "firebase_ok": fb_ok, "payload": payload}
+
+    # ------------------------------------------------------------------
+    # 4. Silent Off-Hours Model Updater (SHA-256 verified hot-swap)
+    # ------------------------------------------------------------------
+    def check_silent_update(self) -> Dict[str, Any]:
+        cfg = self._get_config() or {}
+        url = str(cfg.get("update_manifest_url", "") or "").strip()
+        utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if not url.startswith(("http://", "https://")):
+            with self._lock:
+                self.status["last_update_check_utc"] = utc_now
+                self.status["last_update_result"] = "Güncelleme sunucusu tanımlı değil (yerel mod)"
+            return {"ok": True, "updated": [], "message": self.status["last_update_result"]}
+
+        allowed_targets = {
+            "temporal_action_model_int8.onnx",
+            "multimodal_ensemble.joblib",
+            "multimodal_head_meta.json",
+            "skeleton_stgcn_action.onnx",
+            "fusion_weights.json",
+        }
+        updated: List[str] = []
+        try:
+            with urllib.request.urlopen(url, timeout=6.0) as resp:
+                manifest = json.loads(resp.read().decode("utf-8"))
+            for item in manifest.get("models", []):
+                fname = Path(str(item.get("filename", ""))).name
+                dl_url = str(item.get("url", ""))
+                want_sha = str(item.get("sha256", "")).lower().strip()
+                if fname not in allowed_targets or not dl_url.startswith(("http://", "https://")) or len(want_sha) != 64:
+                    continue
+                dst = self._models_dir / fname
+                if dst.is_file() and hashlib.sha256(dst.read_bytes()).hexdigest().lower() == want_sha:
+                    continue
+                tmp = dst.with_suffix(dst.suffix + ".download")
+                with urllib.request.urlopen(dl_url, timeout=45.0) as r2:
+                    data = r2.read()
+                got_sha = hashlib.sha256(data).hexdigest().lower()
+                if got_sha != want_sha:
+                    continue
+                tmp.write_bytes(data)
+                tmp.replace(dst)
+                updated.append(fname)
+            msg = f"{len(updated)} model sessizce güncellendi: {', '.join(updated)}" if updated else "Tüm modeller güncel."
+            if updated and self._on_model_updated:
+                self._on_model_updated()
+        except Exception as exc:
+            msg = f"Güncelleme kontrolü başarısız: {exc}"
+        with self._lock:
+            self.status["last_update_check_utc"] = utc_now
+            self.status["last_update_result"] = msg
+        return {"ok": True, "updated": updated, "message": msg}
+
+    def summary(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self.status)

@@ -1,0 +1,219 @@
+{
+  "started_utc": "2026-12-10T19:36:48Z",
+  "updated_utc": "2026-12-11T04:51:01Z",
+  "pid": 988072,
+  "round": 6,
+  "stage": "stopped",
+  "detail": "Kullanici tarafindan guvenle durduruldu",
+  "baselines_measured": true,
+  "datasets_ingested": [
+    "local_holdout_v1",
+    "local_cctv_train_v1",
+    "local_egitim_archive",
+    "local_cctv_zip",
+    "hf_naveen_shop_dataset",
+    "hf_naveen_s1",
+    "hf_34data",
+    "hf_naveen_s3"
+  ],
+  "skeleton_samples": {
+    "train": 2348,
+    "holdout": 127
+  },
+  "tube_samples": {
+    "train": 2348,
+    "holdout": 127
+  },
+  "best": {
+    "stgcn_unseen_f1": 0.4074,
+    "stgcn_unseen_recall": 0.5238,
+    "stgcn_unseen_fpr": 0.2075,
+    "stgcn_thr": 0.5,
+    "temporal_unseen_f1": 0.4384,
+    "temporal_unseen_recall": 0.7619,
+    "temporal_unseen_fpr": 0.3396,
+    "mm_unseen_f1": 0.3077,
+    "mm_unseen_recall": 0.2857,
+    "mm_unseen_fpr": 0.1132,
+    "yolo_best_map50": 0.7425
+  },
+  "promotions": [
+    {
+      "utc": "2026-12-10T19:29:49Z",
+      "round": 1,
+      "file": "skeleton_stgcn_action.onnx",
+      "metrics": {
+        "f1": 0.4074,
+        "recall": 0.5238,
+        "precision": 0.3333,
+        "fpr": 0.2075,
+        "thr": 0.45
+      },
+      "size_kb": 297.6
+    },
+    {
+      "utc": "2026-12-10T19:34:24Z",
+      "round": 1,
+      "file": "temporal_action_model_int8.onnx",
+      "metrics": {
+        "f1": 0.1778,
+        "recall": 0.1905,
+        "precision": 0.1667,
+        "fpr": 0.1887,
+        "thr": 0.3
+      },
+      "size_mb": 30.0
+    },
+    {
+      "utc": "2026-12-10T20:12:06Z",
+      "round": 4,
+      "file": "shoplifting_model.pt",
+      "metrics": {
+        "map50": 0.7425
+      }
+    }
+  ],
+  "history": [
+    {
+      "utc": "19:29:49Z",
+      "round": 1,
+      "model": "stgcn",
+      "f1": 0.4074,
+      "recall": 0.5238,
+      "precision": 0.3333,
+      "fpr": 0.2075,
+      "thr": 0.45
+    },
+    {
+      "utc": "19:34:22Z",
+      "round": 1,
+      "model": "r2plus1d",
+      "f1": 0.1778,
+      "recall": 0.1905,
+      "precision": 0.1667,
+      "fpr": 0.1887,
+      "thr": 0.3
+    },
+    {
+      "utc": "19:54:20Z",
+      "round": 3,
+      "model": "stgcn",
+      "f1": 0.3404,
+      "recall": 0.381,
+      "precision": 0.3077,
+      "fpr": 0.1698,
+      "thr": 0.41
+    },
+    {
+      "utc": "19:57:09Z",
+      "round": 3,
+      "model": "r2plus1d",
+      "f1": 0.25,
+      "recall": 0.2381,
+      "precision": 0.2632,
+      "fpr": 0.1321,
+      "thr": 0.35
+    },
+    {
+      "utc": "19:58:14Z",
+      "round": 3,
+      "model": "multimodal_ml",
+      "f1": 0.2778,
+      "recall": 0.2381,
+      "precision": 0.3333,
+      "fpr": 0.0943,
+      "thr": 0.46
+    },
+    {
+      "utc": "20:05:01Z",
+      "round": 4,
+      "model": "stgcn",
+      "f1": 0.3636,
+      "recall": 0.4762,
+      "precision": 0.2941,
+      "fpr": 0.2264,
+      "thr": 0.5
+    },
+    {
+      "utc": "20:07:23Z",
+      "round": 4,
+      "model": "r2plus1d",
+      "f1": 0.2609,
+      "recall": 0.4286,
+      "precision": 0.1875,
+      "fpr": 0.3679,
+      "thr": 0.31
+    },
+    {
+      "utc": "20:12:34Z",
+      "round": 4,
+      "model": "multimodal_ml",
+      "f1": 0.15,
+      "recall": 0.1429,
+      "precision": 0.1579,
+      "fpr": 0.1509,
+      "thr": 0.48
+    },
+    {
+      "utc": "20:20:48Z",
+      "round": 5,
+      "model": "stgcn",
+      "f1": 0.3158,
+      "recall": 0.2857,
+      "precision": 0.3529,
+      "fpr": 0.1038,
+      "thr": 0.44
+    },
+    {
+      "utc": "20:23:14Z",
+      "round": 5,
+      "model": "r2plus1d",
+      "f1": 0.2778,
+      "recall": 0.2381,
+      "precision": 0.3333,
+      "fpr": 0.0943,
+      "thr": 0.57
+    },
+    {
+      "utc": "20:23:39Z",
+      "round": 5,
+      "model": "multimodal_ml",
+      "f1": 0.2564,
+      "recall": 0.2381,
+      "precision": 0.2778,
+      "fpr": 0.1226,
+      "thr": 0.48
+    },
+    {
+      "utc": "20:50:58Z",
+      "round": 6,
+      "model": "stgcn",
+      "f1": 0.3333,
+      "recall": 0.3333,
+      "precision": 0.3333,
+      "fpr": 0.1321,
+      "thr": 0.44
+    },
+    {
+      "utc": "20:53:25Z",
+      "round": 6,
+      "model": "r2plus1d",
+      "f1": 0.1739,
+      "recall": 0.1905,
+      "precision": 0.16,
+      "fpr": 0.1981,
+      "thr": 0.59
+    }
+  ],
+  "system": {
+    "mem_avail_gb": 12.09,
+    "proc_rss_gb": 4.89,
+    "free_disk_gb": 392.8,
+    "gpu": {
+      "temp_c": 34,
+      "vram_used_mb": 804,
+      "vram_total_mb": 8151,
+      "gpu_util_pct": 3
+    }
+  }
+}

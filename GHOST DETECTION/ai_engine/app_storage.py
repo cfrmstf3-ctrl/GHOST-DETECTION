@@ -138,6 +138,11 @@ def get_data_root() -> Path:
         root.mkdir(parents=True, exist_ok=True)
         return root
 
+    if os.name != "nt":
+        linux_root = Path.home() / ".local" / "share" / "Ghost Detection"
+        linux_root.mkdir(parents=True, exist_ok=True)
+        return linux_root
+
     prog_data = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Ghost Detection"
     try:
         prog_data.mkdir(parents=True, exist_ok=True)
@@ -278,15 +283,30 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "dynamic_frame_skip": True,
     "smoothing_votes": 3,
     "active_learning_enabled": False,
-    "clip_pre_seconds": 15,
-    "clip_post_seconds": 15,
+    "clip_pre_seconds": 5,
+    "clip_post_seconds": 5,
     "clip_fps": 8,
+    "retention_hours": 48,              # KVKK nightly auto-purge for unconfirmed clips (24-72h)
+    "heartbeat_url": "",                # Optional remote fleet health endpoint (text-only every 5 min)
+    "update_manifest_url": "",          # Optional off-hours silent model update manifest URL
+    "cloudflare_tunnel_enabled": False, # Free zero-port Cloudflare Tunnel for 4G/5G mobile clip streaming
+    "cloudflare_tunnel_token": "",      # Optional free named tunnel token (leave blank for trycloudflare.com)
+    "cloudflare_custom_url": "",        # Optional custom domain if using named tunnel
+    "performance_profile": "balanced",  # "eco" (eski PC) | "balanced" | "pro"
+    "focus_zoom_enabled": True,         # Oxania green focus circle + magnified PiP auto-crop
+    "fall_detection_enabled": True,     # Fall / fainting geometric detector (O(1) CPU)
+    "heatmap_enabled": False,           # Foot-point density heatmap overlay
+    "store_name": "Mağaza 1",
+    "sector": "market",
+    "license_edition": "",
+    "license_key_masked": "",
+    "setup_completed": False,
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
 }
 
-_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token")
+_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "cloudflare_tunnel_token")
 
 
 class ConfigStore:
@@ -360,8 +380,16 @@ class ConfigStore:
         cur = self.load()
         if "sensitivity_tier" in patch and patch["sensitivity_tier"]:
             cur["sensitivity"] = sensitivity_from_tier(str(patch["sensitivity_tier"]), float(cur["sensitivity"]))
+        if "performance_profile" in patch and patch["performance_profile"]:
+            from smart_analytics import resolve_performance_profile
+            prof_key, prof_vals = resolve_performance_profile(str(patch["performance_profile"]))
+            cur["performance_profile"] = prof_key
+            # Apply profile hardware defaults unless explicitly overridden in the same patch
+            for pk in ("imgsz", "process_every_n", "dynamic_frame_skip", "draw_masks", "dual_stream_hand_crop"):
+                if pk not in patch:
+                    cur[pk] = prof_vals[pk]
         for k, v in patch.items():
-            if k == "sensitivity_tier":
+            if k in ("sensitivity_tier", "performance_profile"):
                 continue
             if k in DEFAULT_SETTINGS and v is not None:
                 cur[k] = v

@@ -26,6 +26,7 @@ test_videolar/*
 *.onnx
 *.engine
 !GHOST DETECTION/ai_engine/shoplifting_model.pt
+!GHOST DETECTION/ai_engine/skeleton_stgcn_action.onnx
 !GHOST DETECTION/ai_engine/temporal_action_model_int8.onnx
 !GHOST DETECTION/ai_engine/models/face_detection_yunet_2023mar.onnx
 
@@ -49,3 +50,16 @@ GHOST DETECTION/ghost_detection_cpp/build/
 # OS / editor noise
 .DS_Store
 Thumbs.db
+.gradle/
+
+# Secrets & Firebase private keys (NEVER commit!)
+firebase_service_account.json
+*firebase-adminsdk*.json
+*.dpapi
+
+# Overnight autonomous training cache & logs
+night_trainer/cache/
+night_trainer/checkpoints/
+night_trainer/*.log
+night_trainer/*.pid
+night_trainer/STOP
