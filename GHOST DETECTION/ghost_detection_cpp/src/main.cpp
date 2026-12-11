@@ -53,7 +53,7 @@
 using namespace Gdiplus;
 using json = nlohmann::json;
 
-static constexpr const wchar_t* kAppVersionW = L"2.2.0";
+static constexpr const wchar_t* kAppVersionW = L"2.3.0";
 // License acceptance stays bound to the 2.1.0 legal text (Section 4 unchanged).
 static constexpr const char* kAppVersionA = "2.1.0";
 static constexpr UINT WM_PROBE_RESULT = WM_APP + 11;

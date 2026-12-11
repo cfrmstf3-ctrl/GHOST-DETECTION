@@ -1,72 +1,82 @@
-# Ghost Detection Pro v2.2.0
+# Ghost Detection Pro v2.3.0
 
-Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 çalışan, **%100 yerel video işlemeli (0 TL bulut video maliyeti, KVKK uyumlu)** ticari mağaza hırsızlık tespit, vaka yönetimi ve mobil bildirim sistemi.
+Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 çalışan, **%100 yerel video işlemeli (KVKK uyumlu)** yarı otomatik mağaza güvenlik uyarısı, olay inceleme, uzaktan mobil bildirim (4G/5G destekli) ve çoklu mağaza yönetim sistemi.
 
-> **Yarı otomatik güvenlik ilkesi:** Sistem yüz tanıma yapmaz ve kimseyi otomatik suçlu ilan etmez. Şüpheli gizleme hareketi doğrulandığında mağaza personeline 10 saniyelik yeşil odak daireli video klibiyle *"Ürün bedene alındı. Çıkışta kontrol edin."* uyarısı iletir; müdahale ve doğrulama mağaza ekibine aittir.
-
----
-
-## Mimari Özet (v2.2.0)
-
-### 1. Windows Arka Plan Servisi ve Kurulum Paketi (`ghost_detection_cpp/`, `installer/`, `scripts/`)
-- **`core_engine.exe`** (`src/service_host.cpp`): SSE2 x64 uyumlu Windows Hizmeti (`GhostDetectionService`). Kullanıcı oturum açmasa bile başlar, çökme durumunda 5 saniyede otomatik yeniden başlar (`sc failure ... restart/5000`).
-- **`updater_service.exe`** (`src/updater_service.cpp`): Servisi başlatır, `/health` hazır olunca tarayıcıda ilk kurulumda `http://localhost:8080/setup`, sonrasında `http://localhost:8080/` yönetim panelini açar.
-- **`GhostDetection.exe`** (`src/main.cpp`): İsteğe bağlı yerel Win32 masaüstü yedek arayüzü.
-- **Güvenlik Duvarı & Yetki:** Kurulumda Windows Firewall üzerinden **yalnızca LAN (`LocalSubnet`)** için 8080 portu açılır. Yönetim paneli (`/`, `/setup`) sadece `localhost` üzerinden erişilebilir; eşleştirilmiş personel telefonları yalnızca kendi cihaz token'larıyla (`/clips/{id}.mp4`, `/alerts`, `/ws/mobile`) bağlanır.
-
-### 2. Katmanlı Yerel Yapay Zekâ ve Oxania Analitik Motoru (`ai_engine/`)
-- **Donanım Profilleyici & Kurulum (`system_setup.py`):** CPU/AVX2/VNNI/RAM taraması (`eco` / `balanced` / `pro` profil seçimi), HWID (`GHOST-XXXX-XXXX-XXXX`), sektör ön tanımları, ONVIF WS-Discovery + paralel LAN RTSP (554/8554) Hikvision/Dahua/Uniview/XMeye keşfi ve çift modlu QR cihaz eşleştirme.
-- **Canlı Karar Motoru (`detector.py`, `fast_backend.py`):**
-  - **ROI-Aware Uyku/Uyanma:** Çizili reyon alanında hareket yoksa AI uyku modunda kalır; işlemci boşa harcanmaz.
-  - **Otomatik Yüksek Çözünürlüklü Kişi Kırpması (ROI-Zoom):** Uzaktaki küçük müşteriler ham 1080p/720p kareden kırpılıp `yolov8n-pose` OpenVINO modeline tam netlikte verilir.
-  - **Ultra Hafif İskelet Zaman Serisi (`skeleton_temporal.py`):** Saf NumPy `< 0.5 ms` COCO-17 eklem grafiği + telefon, yürüme ve rafa geri bırakma (hard-negative) süzgeçleri.
-  - **Aday Tetiklemeli 2. Aşama Doğrulama:** Şüpheli aday çıktığında `temporal_action_model_int8.onnx` (30 MB) ve `multimodal_ensemble.joblib` (9 MB) devreye girer.
-  - **Oxania Görsel Analitik (`smart_analytics.py`, `ops_runtime.py`):** 10 saniyelik (5 sn önce + 5 sn sonra) RAM halka tamponundan MP4 kesiti üzerine yeşil odak dairesi ve yakınlaştırılmış pencere işler; düşme/bayılma tespiti (`FallDetector`) ve yoğunluk ısı haritası (`StoreHeatmap`) içerir.
-- **Mağaza İçi Kalibrasyon (`store_calibrator.py`):** Personelin *"Doğrulandı / Yanlış Alarm"* işaretlemeleriyle yerel PC'de kamera başına eşik + L2 lojistik kalibrasyon yapar ve `alerts/hard_negatives/` arşivi biriktirir.
-- **Vaka Gruplama & Gece Bakımı (`incident_manager.py`, `ops_scheduler.py`):**
-  - Aynı oturumdaki mükerrer hareketleri tek Vaka Dosyasında (`VAKA-YYYYMMDD-NNN`) toplar, tek tıkla tutanak/polis ZIP paketi üretir.
-  - Her gece korumasız rutin klipleri (24/48/72 saat) KVKK gereği kalıcı siler, günlük özet rapor üretir, 5 dakikada bir metin tabanlı sağlık sinyali (`Heartbeat` → HTTP veya Firebase Firestore `stores/{storeId}/health/latest`) gönderir ve gece SHA-256 doğrulamalı sessiz model güncellemesi kontrol eder.
-
-### 3. Sıfır Maliyetli Mobil Uygulama Altyapısı (`ai_engine/mobile_bridge.py`, `ghost_mobile_app/`)
-- **Video Sunumu (0 TL):** Mağaza Wi-Fi'ında doğrudan `http://<LAN_IP>:8080/clips/{id}.mp4`, dışarıda (4G/5G) port açmadan ücretsiz **Cloudflare Tunnel** (`cloudflared.exe`).
-- **Push & Ekip Senkronizasyonu (0 TL):** **Firebase Cloud Messaging (FCM HTTP v1)** kilitli ekran uyandırma + **Cloud Firestore Spark** metin tabanlı `"Ben İlgileniyorum"` eşitleme (sıfır bayt video yüklemesi).
-- **3 Ekranlı Flutter Mobil Uygulaması (`ghost_mobile_app/`):**
-  1. `qr_setup_screen.dart` — Kayıt/şifre yok, 1 saniyelik QR eşleştirme.
-  2. `live_feed_screen.dart` — 10 sn yeşil odak döngüsel MP4 oynatıcı + **Ben İlgileniyorum** + **Yanlış Alarm**.
-  3. `cases_history_screen.dart` — Doğrulanmış vakalar + **Videoyu İndir / WhatsApp ile Paylaş**.
-- **Kurulumsuz Web Yedeği (`ai_engine/web_ui/mobile.html`):** Uygulama indirmeden mağaza Wi-Fi'ından tarayıcıyla açılan PWA personel ekranı.
+> **Yarı otomatik güvenlik ilkesi:** Ghost Detection Pro yüz tanıma yapmaz ve kimseyi suçlu ilan etmez. Şüpheli gizleme hareketi algılandığında mağaza ekibine kanıt klibiyle *"Ürün bedene alındı. Çıkışta kontrol edin."* uyarısı iletir; durdurma, ödeme kontrolü ve hukuki kararlar yalnızca mağaza işletmecisine ve görevli personeline aittir.
 
 ---
 
-## Tek Tıkla Derleme ve Paketleme Komutları
+## Neler Yeni? (v2.3.0)
 
-### 1. Windows Kurulum Paketi (`dist\GhostDetection_Setup.exe`)
-Windows 10/11 üzerinde PowerShell'i açıp tek komut çalıştırmanız yeterlidir (gömülü Python 3.12, `requirements_runtime.txt`, `ffmpeg.exe`, `cloudflared.exe` ve Inno Setup derlemesini otomatik yapar):
+1. **Aynı Wi-Fi Şartı Olmadan Uzaktan Mobil Erişim (4G/5G):**
+   - Kurulum paketi resmi `cloudflared.exe` ile birlikte gelir. Sistem açılışta otomatik ücretsiz **Cloudflare HTTPS Tüneli** oluşturur ve QR koda hem yerel ağ hem de uzaktan HTTPS bağlantısını gömer.
+   - Flutter Android uygulaması (`GhostDetection_Mobile.apk`) hem QR kod tarama hem de WhatsApp'tan paylaşılan **"Uzaktan Bağlantı Linki Yapıştır"** ile farklı ağdan / 4G-5G'den anında bağlanır; PC yeniden başlarsa Firestore üzerinden yeni tünel adresini otomatik keşfeder.
+2. **Yönetici Paneli, Canlı Video Hırsızlık Test Laboratuvarı ve Müşteri Lisans Üretici:**
+   - **Rol Tabanlı Yetkilendirme (RBAC) & İşlem Kaydı (Audit Log):** `admin` (Yönetici) ve `staff` (Mağaza Personeli) rolleri; PBKDF2-HMAC-SHA256 parola koruması ve SQLite işlem günlüğü (`rbac_audit.db`).
+   - **Canlı Video Hırsızlık Test Laboratuvarı:** Yönetici panelinden herhangi bir `.mp4/.avi/.mov` hırsızlık videosu yükleyip yapay zekânın kare kare tespitini MJPEG canlı yayın + sinyal zaman çizelgesiyle gözünüzün önünde izleyebilirsiniz.
+   - **Müşteri Lisans Anahtarı Üretici (`license_manager.py`):** Müşterilerinize tek tıkla kriptografik (HMAC-SHA256) imzalı, çevrimdışı doğrulanabilen (`GP-PRO-YYYYMMDD-08C-ID-SIG`) lisans anahtarı ve hazır WhatsApp kurulum mesajı üretin, takip edin veya iptal edin.
+3. **Modern, Kolay ve Erişilebilir Arayüz (`ai_engine/web_ui/`):**
+   - 3 adımlı kolay kurulum sihirbazı (`/setup`), **A+ Büyük Yazı Modu**, klavye kısayolları (`Alt+1..6`), odak çerçeveleri ve **6 Adımlı Bağlantı Tanılama Ekranı**.
+   - **Servis ve Kamera Sağlığı Ekranı:** Kamera bağlı/kopuk durumu, son kare yaşı, FPS, kopma sayısı, boş disk alanı ve model durumu.
+   - **Olay İnceleme Zaman Çizelgesi:** Her uyarının hangi sinyallerle (görsel model, zamansal video, iskelet, karar motoru) oluştuğunu kanıt videosu ve personel kararıyla aynı ekranda gösterir.
+   - **Mağaza & Kamera Performans Raporu + Önerili/Geri Alınabilir Kalibrasyon:** Yanlış alarm, kaçırılan olay, kesinti ve ortalama gecikme raporu; personel geri bildiriminden sonra eşik değişikliği önce **öneri** olarak sunulur, tek tıkla uygulanır ve istenirse **geri alınır**.
+   - **Yedekleme & Yeni PC'de Doğrulanmış Geri Yükleme + Sürüm/Model Güncelleme ve Geri Alma (Rollback) + Çoklu Mağaza Filo Yönetimi (video taşımadan).**
+4. **Modüler Mimari & Tek Kaynak Sürüm (`VERSION` = `2.3.0`):**
+   - `detector.py` içinden `camera_adapter.py`, `detector_models.py`, `evidence_pipeline.py` ayrıştırıldı.
+   - `server.py` 1.329 satırdan ~315 satıra indirilerek `server_state.py` ve `ai_engine/routers/` (`health_router.py`, `setup_router.py`, `incidents_router.py`, `admin_router.py`) altına bölündü.
+   - Sürüm numarası tek kaynaktan (`VERSION` → `ai_engine/version.py`) okunur ve otomatik testle tüm bileşenlerde doğrulandığı kanıtlanır.
 
+---
+
+## Müşteriye Lisans Anahtarı Nasıl Verilir?
+
+1. Tarayıcıdan `http://localhost:8080/` panelini açın ve sol menüden **🔐 Yönetici Paneli** sekmesine girin.
+2. Yönetici hesabınızla oturum açın (`admin`).
+3. **🔑 Müşteri Lisans Üretici** sekmesinde Müşteri Adı, Mağaza Adı, Paket (`Deneme`, `Standart`, `Pro`, `Kurumsal`, `Ömür Boyu`), Süre (Gün) ve Kamera Limitini seçin (isteğe bağlı olarak müşterinin HWID kodunu girip tek PC'ye kilitleyebilirsiniz).
+4. **✨ Lisans Anahtarı Üret** butonuna basın.
+5. **💬 Müşteri Kurulum Mesajını Kopyala (WhatsApp)** butonuyla hazır anahtar ve 3 adımlı kurulum talimatını müşterinize gönderin. Müşteri bu anahtarı kurulum sihirbazına girdiğinde internet olmasa bile kriptografik imza doğrulamasıyla aktive olur.
+
+---
+
+## Ölçülmüş Gerçek Doğruluk ve Performans
+
+Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam matrisi **[VERIFICATION_REPORT.md](VERIFICATION_REPORT.md)** dosyasında dokümante edilmiştir:
+
+| Veri Kümesi | Klip | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) |
+| --- | ---: | ---: | ---: | ---: |
+| `kisa_klipler` (canlı v2.2+ motor) | 182 | **%92,39** | **%92,39** (`85/92`) | **%7,78** (`7/90`) |
+| `dcsass_shoplifting` (dengeli alt küme) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) |
+| `dcsass_shoplifting` (tam, eski temel) | 889 | %46,6 | %35,5 | %8,4 |
+| `gorulmemis_256` | 256 | — | %34,7 | %4,4 |
+| `sd2_uzun` (uzun uzak CCTV) | 276 | — | %1,8 | %0,0 |
+
+- **Ölçülen CPU Hızı (`320px` OpenVINO):** Önizleme **41,3 FPS**, Analiz **20,7 FPS**, tek ağ gecikmesi **18,9 ms**.
+- **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.
+- **KVKK ve Veri Yolu:** Tüm ayarlar, veritabanları, günlükler ve kanıtlar kurulum klasörü dışında `%ProgramData%\Ghost Detection\` altında tutulur. Yüz kırpması varsayılan **KAPALI**dır.
+
+---
+
+## Kalite, Test ve Derleme Komutları
+
+### 1. Tüm Otomatik Testler ve Windows Kabul Kontrolü
+```powershell
+cd "GHOST DETECTION"
+.\scripts\run_quality_checks.ps1
+```
+Bu komut `compileall` + (varsa) `ruff` + tüm 5 Python test paketini (`test_v2_architecture.py`, `test_v21_product.py`, `test_v21_fast_rule.py`, `test_accuracy_pipeline.py`, `test_v23_platform.py`) + temiz Windows dağıtım kabul testini (`scripts/windows_acceptance_check.py`) çalıştırır.
+
+### 2. Windows Kurulum Paketi (`dist\GhostDetection_Setup.exe`)
 ```powershell
 cd "GHOST DETECTION"
 .\scripts\build_release.ps1
-# İsteğe bağlı: C++ kaynaklarını da yeniden derleyip Authenticode ile imzalamak için:
+# C++ bileşenlerini yeniden derleyip imzalamak için:
 .\scripts\build_release.ps1 -RebuildCpp -SignThumbprint "<SERTIFIKA_THUMBPRINT>"
 ```
 
-### 2. Flutter Personel Mobil Uygulaması (`Android APK / iOS`)
-Firebase SDK yapılandırmaları (`google-services.json`, `GoogleService-Info.plist`, `firebase_options.dart`), LAN HTTP izni (`network_security_config.xml`) ve `ghost_alerts_high` yüksek öncelikli push kanalı projede hazır olarak yapılandırılmıştır:
-
-```bash
-cd "GHOST DETECTION/ghost_mobile_app"
+### 3. Android Personel Uygulaması (`GhostDetection_Mobile.apk`)
+```powershell
+cd "GHOST DETECTION\ghost_mobile_app"
 flutter pub get
 flutter build apk --release
-# Çıktı: build/app/outputs/flutter-apk/app-release.apk
+# Çıktı: build\app\outputs\flutter-apk\app-release.apk
 ```
-
-### 3. Firebase Güvenlik Kuralları (`firebase/`)
-Cloud Firestore ve Realtime Database kuralları `firebase/firestore.rules` ve `firebase/database.rules.json` dosyalarında tutulur (`ghost-detection-d7425`).
-
----
-
-## Veri Yolları ve KVKK
-- **Windows:** `%ProgramData%\Ghost Detection\` (`config\`, `logs\`, `alerts\`)
-- **Linux (Geliştirme):** `~/.local/share/Ghost Detection/`
-- RTSP şifreleri, Telegram tokenı ve Cloudflare tünel tokenı Windows **DPAPI (`CryptProtectData`)** ile şifrelenir.
-- Ayrıntılı kurulum adımları için [KURULUM.txt](KURULUM.txt), lisans bildirimleri için [LICENSE.txt](LICENSE.txt) ve [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) dosyalarına bakın.

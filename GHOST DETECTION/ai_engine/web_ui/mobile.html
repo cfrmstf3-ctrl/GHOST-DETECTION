@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#6366f1">
   <link rel="manifest" href="/manifest.json">
   <title>Ghost Detection — Personel Uyarıları</title>
+  <link rel="icon" type="image/png" href="/web_assets/favicon.png">
   <link rel="stylesheet" href="/web_assets/style.css">
   <style>
     body { max-width: 520px; margin: 0 auto; padding: 14px; overflow-y: auto; }
@@ -22,7 +23,7 @@
 <body>
   <div class="m-head">
     <div style="display:flex;align-items:center;gap:10px">
-      <div class="brand-logo" style="width:36px;height:36px;font-size:15px">G</div>
+      <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection" style="width:38px;height:38px;object-fit:cover">
       <div>
         <div style="font-weight:800;font-size:15px" id="mStore">Ghost Detection Pro</div>
         <div style="font-size:11.5px;color:var(--muted)" id="mDev">Personel PWA Bildirim Ekranı</div>
@@ -55,6 +56,41 @@ let devName = localStorage.getItem('ghost_device_name') || '';
 let alerts = [];
 const qs = new URLSearchParams(location.search);
 const urlCode = qs.get('pair') || '';
+const qLan = (qs.get('lan') || '').replace(/\/+$/, '');
+const qTun = (qs.get('tunnel') || (location.protocol === 'https:' ? location.origin : '')).replace(/\/+$/, '');
+if (qLan) localStorage.setItem('ghost_lan_url', qLan);
+if (qTun) localStorage.setItem('ghost_tunnel_url', qTun);
+let activeBase = (localStorage.getItem('ghost_active_base') || location.origin).replace(/\/+$/, '');
+let activeWs = null;
+
+function getCandidateBases() {
+  const arr = [
+    activeBase,
+    location.origin.replace(/\/+$/, ''),
+    localStorage.getItem('ghost_lan_url') || '',
+    localStorage.getItem('ghost_tunnel_url') || '',
+  ].filter(Boolean);
+  return [...new Set(arr)];
+}
+
+async function resolveWorkingBase(timeoutMs = 2400) {
+  const cands = getCandidateBases();
+  const tests = cands.map(b => new Promise((resolve, reject) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => { ctrl.abort(); reject(new Error('timeout')); }, timeoutMs);
+    fetch(`${b}/health`, { signal: ctrl.signal })
+      .then(r => { clearTimeout(t); r.ok ? resolve(b) : reject(new Error('bad')); })
+      .catch(e => { clearTimeout(t); reject(e); });
+  }));
+  try {
+    const best = await Promise.any(tests);
+    activeBase = best;
+    localStorage.setItem('ghost_active_base', best);
+    return best;
+  } catch {
+    return activeBase;
+  }
+}
 
 function beep() {
   try {
@@ -69,34 +105,47 @@ function beep() {
 }
 
 async function doPair(code, name) {
-  const res = await fetch('/api/mobile/pair', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ pair_code: code, device_name: name || '' }),
-  });
-  const j = await res.json();
-  if (!j.ok) {
+  const base = await resolveWorkingBase(2500);
+  const s = document.getElementById('mStatus');
+  s.className = 'pill pill-cyan'; s.innerHTML = '<span class="dot"></span>Eşleştiriliyor';
+  try {
+    const res = await fetch(`${base}/api/mobile/pair`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ pair_code: code, device_name: name || '' }),
+    });
+    const j = await res.json();
+    if (!j.ok) {
+      document.getElementById('pairCard').style.display = 'block';
+      document.getElementById('pairErr').textContent = j.error || 'Eşleştirme başarısız';
+      return;
+    }
+    devToken = j.device.token;
+    devName = j.device.name;
+    localStorage.setItem('ghost_device_token', devToken);
+    localStorage.setItem('ghost_device_name', devName);
+    document.getElementById('pairCard').style.display = 'none';
+    document.getElementById('mStore').textContent = j.store_name || 'Ghost Detection Pro';
+    document.getElementById('mDev').textContent = devName;
+    history.replaceState({}, '', '/mobile');
+    connectMobileWS();
+  } catch {
     document.getElementById('pairCard').style.display = 'block';
-    document.getElementById('pairErr').textContent = j.error || 'Eşleştirme başarısız';
-    return;
+    document.getElementById('pairErr').textContent = 'Mağaza PC veya 4G/5G tünele ulaşılamadı. Bağlantıyı kontrol edin.';
   }
-  devToken = j.device.token;
-  devName = j.device.name;
-  localStorage.setItem('ghost_device_token', devToken);
-  localStorage.setItem('ghost_device_name', devName);
-  document.getElementById('pairCard').style.display = 'none';
-  document.getElementById('mStore').textContent = j.store_name || 'Ghost Detection Pro';
-  document.getElementById('mDev').textContent = devName;
-  history.replaceState({}, '', '/mobile');
-  connectMobileWS();
 }
 document.getElementById('btnPair').onclick = () => doPair(document.getElementById('pairCode').value.trim(), document.getElementById('devName').value.trim());
 
-function connectMobileWS() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws/mobile?device_token=${encodeURIComponent(devToken)}`);
+async function connectMobileWS() {
+  if (activeWs) { try { activeWs.close(); } catch {} activeWs = null; }
+  const base = await resolveWorkingBase(2400);
+  const wsBase = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+  const ws = new WebSocket(`${wsBase}/ws/mobile?device_token=${encodeURIComponent(devToken)}`);
+  activeWs = ws;
   ws.onopen = () => {
     const s = document.getElementById('mStatus');
-    s.className = 'pill pill-green'; s.innerHTML = '<span class="dot"></span>Canlı Bağlı';
+    const isRemote = base.startsWith('https://');
+    s.className = 'pill pill-green';
+    s.innerHTML = `<span class="dot"></span>${isRemote ? '4G/5G Bağlı' : 'Wi-Fi Bağlı'}`;
   };
   ws.onmessage = e => {
     const msg = JSON.parse(e.data);
@@ -138,14 +187,14 @@ function connectMobileWS() {
 }
 
 window.claimAlert = async id => {
-  await fetch(`/alerts/${id}/claim?device_token=${encodeURIComponent(devToken)}`, {
+  await fetch(`${activeBase}/alerts/${id}/claim?device_token=${encodeURIComponent(devToken)}`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
     body: JSON.stringify({ staff_name: devName }),
   });
 };
 
 window.sendVerdict = async (id, verdict, reason='') => {
-  await fetch(`/alerts/${id}/feedback?device_token=${encodeURIComponent(devToken)}`, {
+  await fetch(`${activeBase}/alerts/${id}/feedback?device_token=${encodeURIComponent(devToken)}`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
     body: JSON.stringify({ verdict, reason }),
   });
@@ -163,8 +212,8 @@ function renderAlerts(freshId='') {
     return;
   }
   root.innerHTML = alerts.slice(0, 20).map(a => {
-    const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `/media/alert/${a.id}/body.jpg?device_token=${encodeURIComponent(devToken)}`;
-    const vidSrc = `/media/alert/${a.id}/video.mp4?device_token=${encodeURIComponent(devToken)}`;
+    const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `${activeBase}/media/alert/${a.id}/body.jpg?device_token=${encodeURIComponent(devToken)}`;
+    const vidSrc = `${activeBase}/media/alert/${a.id}/video.mp4?device_token=${encodeURIComponent(devToken)}`;
     const stLbl = a.status === 'caught' ? 'Doğrulandı' : (a.status === 'keep_evidence' ? 'Kanıt Saklandı' : (a.status === 'false_alarm' ? 'Yanlış Alarm' : 'Çıkışta Kontrol'));
     const stCls = (a.status === 'caught' || a.status === 'keep_evidence') ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red');
     const caseTag = a.case_id ? `<span class="pill pill-violet">${a.case_id}${a.case_alert_count > 1 ? ' (' + a.case_alert_count + ' olay)' : ''}</span>` : '';

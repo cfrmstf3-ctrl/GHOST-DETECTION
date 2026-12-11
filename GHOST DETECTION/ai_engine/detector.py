@@ -1,30 +1,27 @@
 """
-Ghost Detection v2.1.0 - Shoplifting Detection Engine
+Ghost Detection Pro — Shoplifting Detection Engine
 - Native OpenVINO / ONNX Runtime inference (zero ultralytics import in shipping builds)
-- Fast camera capture (DSHOW -> MSMF -> ANY on Windows; RTSP TCP low-timeout + Watchdog backoff)
+- Modular components: `camera_adapter.py`, `detector_models.py`, `evidence_pipeline.py`
 - ProgramData persistent config, DPAPI secret protection, rotating logs, KVKK face-crop opt-in
-- Evidence: Body JPEG (+ optional face JPEG when explicitly enabled) + 10s MP4 clip (5s pre + 5s post)
+- Evidence: Body JPEG (+ optional face JPEG when explicitly enabled) + MP4 clip + Signal Timeline
 """
 
 from __future__ import annotations
 
 import base64
-import json
-import sys
 import collections
 import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
-from active_learning import ActiveLearningRecorder, CameraQualityMonitor, apply_shutter_tuning
+from active_learning import ActiveLearningRecorder
 from app_storage import (
     APP_VERSION,
     ensure_data_dirs,
@@ -32,18 +29,76 @@ from app_storage import (
     redact_secrets,
     send_telegram_alert_async,
 )
-from behavior_analyzer import PersonBehaviorTrack
 from body_intake_rule import (
     ALERT_MESSAGE,
-    BodyIntakeState,
-    ShopCropRuleState,
     expand_box_2x,
     should_use_pose_rule,
 )
-from decision_engine import AdaptiveThresholdController, CustomerFSM, TemporalVoteTrack, ZoneMaskManager
+from camera_adapter import LegacyCameraAdapter
+from decision_engine import AdaptiveThresholdController, ZoneMaskManager
+from detector_models import (
+    CCTV_FALLBACK_CONF,
+    CCTV_FALLBACK_FRAMES,
+    CCTV_WINDOW_LEN,
+    COCO_CELL_PHONE,
+    CONCEAL_FRAMES_TO_ALERT,
+    CONCEAL_WINDOW_LEN,
+    KP_L_EAR,
+    KP_L_ELBOW,
+    KP_L_EYE,
+    KP_L_HIP,
+    KP_L_SHOULDER,
+    KP_L_WRIST,
+    KP_NOSE,
+    KP_R_EAR,
+    KP_R_ELBOW,
+    KP_R_EYE,
+    KP_R_HIP,
+    KP_R_SHOULDER,
+    KP_R_WRIST,
+    TEMPORAL_CONFIRM_THR,
+    TEMPORAL_DIRECT_ENABLED,
+    TEMPORAL_DIRECT_THRESHOLD,
+    TEMPORAL_EVAL_EVERY,
+    THEFT_CONF_FLOOR,
+    CameraSlot,
+    DetectorConfig,
+    IoUTracker,
+    PersonTracker,
+    PersonTrackState,
+    StoreScene,
+)
+from evidence_pipeline import (
+    build_signal_timeline,
+    cap_preview,
+    compose_slot_views,
+    extract_face_crop_safe,
+    load_shelves_file,
+    load_yunet_detector,
+    make_placeholder_frame,
+    point_in_shelf,
+    save_shelves_file,
+    shelf_pixels,
+    shelf_polygon_pixels,
+)
+from fusion_engine import FusionScorer, judge_pose_scale_invariant
+from garment_parser import (
+    COCO_BAG_CLASSES,
+    COCO_RETAIL_ITEMS,
+    parse_garment_zones,
+)
 from incident_manager import IncidentCaseManager, compute_torso_signature
+from multimodal_head import MultimodalActionHead
+from native_accel import native_backend_info
+from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
+from overlay_renderer import draw_person_overlay
+from pipeline_utils import (
+    AsyncTaskWorker,
+    FramePreprocessor,
+    LatestFrameQueue,
+)
+from skeleton_stgcn import SkeletonActionClassifier
 from skeleton_temporal import SkeletonGraphTemporalScorer
-from store_calibrator import StoreAutoCalibrator
 from smart_analytics import (
     FALL_ALERT_MESSAGE,
     FallDetector,
@@ -53,561 +108,14 @@ from smart_analytics import (
     render_oxania_focus_zoom,
     resolve_performance_profile,
 )
-from fusion_engine import FusionScorer, TrackSignalState, judge_pose_scale_invariant
-from garment_parser import (
-    COCO_BAG_CLASSES,
-    COCO_RETAIL_ITEMS,
-    Stage2ItemState,
-    parse_garment_zones,
-)
-from multimodal_head import MultimodalActionHead
-from native_accel import OneEuroPoseFilter, greedy_track_assign, native_backend_info
-from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
-from overlay_renderer import draw_person_overlay
-from pipeline_utils import (
-    AsyncTaskWorker,
-    FramePreprocessor,
-    LatestFrameQueue,
-    LightweightBoxPropagator,
-)
-from skeleton_stgcn import SkeletonActionClassifier
+from store_calibrator import StoreAutoCalibrator
 
 # Prevent 30-second FFmpeg RTSP hangs on old CCTV DVRs
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;4000000|max_delay;500000")
 
-KP_NOSE = 0
-KP_L_EYE = 1
-KP_R_EYE = 2
-KP_L_EAR = 3
-KP_R_EAR = 4
-KP_L_SHOULDER = 5
-KP_R_SHOULDER = 6
-KP_L_ELBOW = 7
-KP_R_ELBOW = 8
-KP_L_WRIST = 9
-KP_R_WRIST = 10
-KP_L_HIP = 11
-KP_R_HIP = 12
-COCO_CELL_PHONE = 67
-# Portrait webcam frames score ~0.40 on shoplifting_model.pt. Never treat that band as theft.
-THEFT_CONF_FLOOR = 0.50
-# Measured on DCSASS (889 clips) + SD2 (276 clips) + kisa_klipler (182 clips):
-# K=4 in a 6-frame sliding window tolerates 1-2 frame pose flicker on CCTV while keeping FPR <= 0.3%.
-CONCEAL_FRAMES_TO_ALERT = 4
-CONCEAL_WINDOW_LEN = 6
-# High-recall CCTV path: when pose returns neutral/unknown on distant overhead CCTV,
-# >=2 full-body non-vetoed shoplifting boxes (>=0.60) in an 8-frame window trigger an
-# on-demand 2nd-stage temporal check (p_shoplifting >= 0.25 confirms, placing >= 0.55 vetoes).
-CCTV_FALLBACK_CONF = float(os.environ.get("GHOST_CCTV_CONF", "0.60"))
-CCTV_FALLBACK_FRAMES = int(os.environ.get("GHOST_CCTV_K", "2"))
-CCTV_WINDOW_LEN = 8
-TEMPORAL_CONFIRM_THR = float(os.environ.get("GHOST_TEMPORAL_CONFIRM", "0.25"))
-TEMPORAL_DIRECT_ENABLED = os.environ.get("GHOST_TEMPORAL_DIRECT", "0") == "1"
-TEMPORAL_DIRECT_THRESHOLD = float(os.environ.get("GHOST_TEMPORAL_THR", "0.82"))
-TEMPORAL_EVAL_EVERY = 4
-
-
-@dataclass
-class DetectorConfig:
-    source: str = "0"
-    camera_name: str = "Kamera 1"
-    model_path: str = "yolov8n-pose.pt"
-    object_model_path: str = "yolov8n.pt"
-    seg_model_path: str = "yolov8n-seg.pt"
-    pose_model_path: str = "yolov8n-pose.pt"
-    mode: str = "pose"  # "pose" (single-network 320px OpenVINO live path) or "custom"
-    draw_masks: bool = False  # Disabled on fast single-net live path
-    draw_skeleton: bool = True  # Real-time COCO-17 pose skeleton from single live net
-    strict_three_stage: bool = False
-    use_fsm_gating: bool = True
-    adaptive_threshold: bool = False
-    dual_stream_hand_crop: bool = False  # Candidate-only 160px crop replaces per-frame hand crop
-    dynamic_frame_skip: bool = True
-    smoothing_votes: int = 3
-    active_learning_enabled: bool = False
-    sensitivity: float = 0.65
-    conf_threshold: float = 0.30
-    nms_iou: float = 0.50
-    agnostic_nms: bool = True
-    tta_mode: str = "off"
-    imgsz: int = 320
-    process_every_n: int = 2
-    jpeg_quality: int = 60
-    cooldown_seconds: float = 20.0
-    use_shelf_zone: bool = True
-    shelf_roi: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
-    legacy_enhance: bool = True
-    denoise: bool = False
-    preprocess_max_width: int = 960
-    motion_gate: bool = True
-    clip_pre_seconds: int = 5
-    clip_post_seconds: int = 5
-    clip_fps: int = 8
-    alerts_dir: str = ""
-    save_face_crops: bool = False  # KVKK default: do NOT save face close-up crops unless opted in
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
-    extra_cameras: str = ""
-    performance_profile: str = "balanced"  # "eco" (eski PC) | "balanced" | "pro"
-    focus_zoom_enabled: bool = True
-    fall_detection_enabled: bool = True
-    heatmap_enabled: bool = False
-
-    def camera_entries(self) -> List[Tuple[str, str]]:
-        entries: List[Tuple[str, str]] = [(self.source.strip(), self.camera_name.strip() or "Kamera 1")]
-        for line in self.extra_cameras.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "|" in line:
-                name, source = line.split("|", 1)
-            else:
-                name, source = f"Kamera {len(entries) + 1}", line
-            source = source.strip()
-            name = name.strip() or f"Kamera {len(entries) + 1}"
-            if source:
-                entries.append((source, name))
-        return entries
-
-
-@dataclass
-class PersonTrackState:
-    track_id: int
-    first_seen: float = field(default_factory=time.time)
-    last_seen: float = field(default_factory=time.time)
-    last_alert_time: float = -1e9
-    stage: str = "IDLE"
-    shelf_touch_time: float = 0.0
-    shelf_touch_frames: int = 0
-    hide_frames: int = 0
-    conceal_frames: int = 0
-    conceal_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CONCEAL_WINDOW_LEN))
-    cctv_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CCTV_WINDOW_LEN))
-    crop_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=16))
-    alert_frames: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=4))
-    last_temporal_ts: float = 0.0
-    last_temporal_label: str = ""
-    last_temporal_prob: float = 0.0
-    tube_eval_countdown: int = 0
-    hand_origin: str = ""
-    quiet_frames: int = 0
-    phone_suppress_until: float = 0.0
-    suspicion_score: float = 0.0
-    last_bbox: Tuple[int, int, int, int] = (0, 0, 0, 0)
-    last_reason: str = ""
-    signals: TrackSignalState = field(default_factory=TrackSignalState)
-    behavior: PersonBehaviorTrack = field(default_factory=PersonBehaviorTrack)
-    item_state: Stage2ItemState = field(default_factory=Stage2ItemState)
-    vote_state: TemporalVoteTrack = field(default_factory=TemporalVoteTrack)
-    pose_filter: OneEuroPoseFilter = field(default_factory=OneEuroPoseFilter)
-    fsm: CustomerFSM = field(default_factory=CustomerFSM)
-    intake: BodyIntakeState = field(default_factory=BodyIntakeState)
-    shop_crop: ShopCropRuleState = field(default_factory=ShopCropRuleState)
-    own_return_suppress_until: float = -1e9
-    heavy_tick: int = 0
-    last_garment_info: Dict[str, Any] = field(default_factory=dict)
-    garment_coat_max: float = 0.0
-    garment_pants_max: float = 0.0
-    garment_bag_max: float = 0.0
-    last_fused_prob: float = 0.0
-    last_multimodal_prob: float = 0.0
-    last_emb_512: Optional[np.ndarray] = None
-    yolo_shop_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=24))
-    yolo_susp_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=24))
-    yolo_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=24))
-    pose_conceal_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=24))
-    temp_shop_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
-    temp_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
-    temp_place_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
-    last_features: Dict[str, float] = field(default_factory=dict)
-
-
-class IoUTracker:
-    """Stable ids per camera with short-dropout persistence so temporal tubes don't reset."""
-
-    def __init__(self, max_missed: int = 4) -> None:
-        self._next = 1
-        self._max_missed = max(0, int(max_missed))
-        # List of (track_id, bbox, missed_frames)
-        self._prev: List[Tuple[int, Tuple[float, float, float, float], int]] = []
-
-    @staticmethod
-    def _iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
-        ax1, ay1, ax2, ay2 = a
-        bx1, by1, bx2, by2 = b
-        ix1, iy1 = max(ax1, bx1), max(ay1, by1)
-        ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-        iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
-        inter = iw * ih
-        if inter <= 0:
-            return 0.0
-        union = max(1.0, (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter)
-        return inter / union
-
-    def assign(self, boxes: np.ndarray) -> np.ndarray:
-        n_det = len(boxes)
-        if n_det == 0:
-            self._prev = [(pid, prev, m + 1) for pid, prev, m in self._prev if m < self._max_missed]
-            return np.zeros((0,), dtype=int)
-
-        det_arr = np.asarray(boxes, dtype=np.float32).reshape(-1, 4)
-        used: set[int] = set()
-        ids: List[int] = []
-        fresh: List[Tuple[int, Tuple[float, float, float, float], int]] = []
-
-        if self._prev:
-            prev_boxes = np.asarray([p[1] for p in self._prev], dtype=np.float32)
-            prev_ids = [int(p[0]) for p in self._prev]
-            matched_ids, matched_prev = greedy_track_assign(prev_boxes, prev_ids, det_arr, iou_thr=0.28)
-            for j in range(n_det):
-                cur = (float(det_arr[j, 0]), float(det_arr[j, 1]), float(det_arr[j, 2]), float(det_arr[j, 3]))
-                mp = int(matched_prev[j])
-                if mp >= 0:
-                    used.add(mp)
-                    tid = int(matched_ids[j])
-                else:
-                    tid = self._next
-                    self._next += 1
-                ids.append(tid)
-                fresh.append((tid, cur, 0))
-        else:
-            for j in range(n_det):
-                cur = (float(det_arr[j, 0]), float(det_arr[j, 1]), float(det_arr[j, 2]), float(det_arr[j, 3]))
-                tid = self._next
-                self._next += 1
-                ids.append(tid)
-                fresh.append((tid, cur, 0))
-
-        # Retain recently-missed tracks briefly to survive 1-4 frame detector dropouts
-        for j, (pid, prev, missed) in enumerate(self._prev):
-            if j not in used and missed < self._max_missed:
-                fresh.append((pid, prev, missed + 1))
-        self._prev = fresh
-        return np.asarray(ids, dtype=int)
-
-
-class PersonTracker:
-    """BoxMOT ByteTrack when the local package imports, otherwise overlap ids."""
-
-    def __init__(self) -> None:
-        self._iou = IoUTracker()
-        self.backend = "iou"
-        self._bt: Any = None
-        try:
-            root = Path(__file__).resolve().parent / "third_party" / "boxmot-master"
-            if root.is_dir() and str(root) not in sys.path:
-                sys.path.insert(0, str(root))
-            from boxmot.trackers.bytetrack.tracker import ByteTrack
-
-            self._bt = ByteTrack()
-            self.backend = "boxmot-bytetrack"
-        except Exception:
-            self._bt = None
-
-    def assign(self, boxes: np.ndarray) -> np.ndarray:
-        n = 0 if boxes is None else len(boxes)
-        if self._bt is None or n == 0:
-            if self._bt is not None and n == 0:
-                try:
-                    self._bt.update(np.zeros((0, 6), dtype=np.float32))
-                except Exception:
-                    self._bt = None
-                    self.backend = "iou"
-            return self._iou.assign(boxes if n else np.zeros((0, 4), dtype=np.float32))
-        dets = np.column_stack(
-            [
-                boxes.astype(np.float32),
-                np.full((n, 1), 0.90, dtype=np.float32),
-                np.zeros((n, 1), dtype=np.float32),
-            ]
-        )
-        try:
-            out = np.asarray(self._bt.update(dets), dtype=np.float32)
-        except Exception:
-            self._bt = None
-            self.backend = "iou"
-            return self._iou.assign(boxes)
-        ids = np.full(n, -1, dtype=int)
-        if out.ndim == 2 and out.shape[0] and out.shape[1] >= 5:
-            det_col = out.shape[1] - 1
-            for row in out:
-                tid = int(row[4])
-                det_i = int(row[det_col])
-                if 0 <= det_i < n and ids[det_i] < 0:
-                    ids[det_i] = tid
-                    continue
-                best_i, best = -1, 0.30
-                for i, box in enumerate(boxes):
-                    score = IoUTracker._iou(
-                        (float(row[0]), float(row[1]), float(row[2]), float(row[3])),
-                        (float(box[0]), float(box[1]), float(box[2]), float(box[3])),
-                    )
-                    if score > best:
-                        best, best_i = score, i
-                if best_i >= 0:
-                    ids[best_i] = tid
-        for i in range(n):
-            if ids[i] < 0:
-                ids[i] = self._iou._next
-                self._iou._next += 1
-        return ids
-
-
-class StoreScene:
-    """Disabled auto-scene stub: walls are never guessed as REYON and standing people never become KASA.
-
-    Only user-drawn polygons (`set_shelf_polygon` / `ZoneMaskManager`) define shelves and cashiers.
-    """
-
-    def __init__(self) -> None:
-        self.cols = 8
-        self.rows = 6
-
-    def begin_frame(self, now: Optional[float] = None) -> None:
-        return
-
-    def maybe_texture(self, frame: np.ndarray, now: Optional[float] = None) -> None:
-        return
-
-    def reyon_mask(self) -> np.ndarray:
-        return np.zeros((self.rows, self.cols), dtype=bool)
-
-    def observe(self, tid: int, nx: float, ny: float, reaching: bool, now: float) -> str:
-        return "musteri"
-
-    def summary(self) -> str:
-        return ""
-
-    def draw(self, frame: np.ndarray) -> None:
-        return
-
-
-@dataclass
-class CameraSlot:
-    source: str
-    name: str
-    camera: "LegacyCameraAdapter"
-    scene: StoreScene = field(default_factory=StoreScene)
-    tracker: PersonTracker = field(default_factory=PersonTracker)
-    propagator: LightweightBoxPropagator = field(default_factory=LightweightBoxPropagator)
-    preprocessor: FramePreprocessor = field(default_factory=FramePreprocessor)
-    quality: CameraQualityMonitor = field(default_factory=CameraQualityMonitor)
-    tracks: Dict[int, PersonTrackState] = field(default_factory=dict)
-    frame_idx: int = 0
-    prev_motion_gray: Optional[np.ndarray] = None
-    motion_until: float = 0.0
-    last_view: Optional[np.ndarray] = None
-    person_count: int = 0
-
-
-class LegacyCameraAdapter:
-    """
-    Universal camera reader (Producer stage):
-    - Modern USB / HD webcams, analog BNC-to-USB cards, RTSP/MJPEG DVRs
-    - Pushes into a single-slot LatestFrameQueue that drops stale frames so
-      real-time latency never builds up.
-    """
-
-    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None):
-        self.source = source.strip()
-        self.cap: Optional[cv2.VideoCapture] = None
-        self.frame: Optional[np.ndarray] = None
-        self.latest_queue: LatestFrameQueue[np.ndarray] = LatestFrameQueue()
-        self.lock = threading.Lock()
-        self.running = False
-        self.thread: Optional[threading.Thread] = None
-        self.connected = False
-        self.backend_name = "NONE"
-        self.error: Optional[str] = None
-        self._logger = logger
-
-        self.buffer_fps = max(4, int(buffer_fps))
-        self.pre_seconds = max(1, int(pre_seconds))
-        # Timestamped ring buffer (15s * 8 fps = 120 frames, max width 640); written ONLY by reader thread!
-        self.ring_buffer: Deque[Tuple[float, np.ndarray]] = collections.deque(
-            maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
-        )
-        self._last_buf_time = 0.0
-
-    def _open_capture(self) -> bool:
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
-
-        if self.source.isdigit():
-            idx = int(self.source)
-            # DirectShow opens USB webcams in ~0.3s on Windows (MSMF often stalls 8-20s)
-            backends = [
-                ("DSHOW", getattr(cv2, "CAP_DSHOW", 700)),
-                ("MSMF", getattr(cv2, "CAP_MSMF", 1400)),
-                ("ANY", getattr(cv2, "CAP_ANY", 0)),
-            ]
-            for name, api in backends:
-                cap = cv2.VideoCapture(idx, api)
-                if cap and cap.isOpened():
-                    # Do NOT force high resolution — old analog capture cards & 20yo webcams reject it!
-                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                    apply_shutter_tuning(cap)
-                    ret, test_frame = cap.read()
-                    if ret and test_frame is not None and test_frame.size > 0:
-                        self.cap = cap
-                        self.backend_name = name
-                        norm_f = self._normalize_frame(test_frame)
-                        with self.lock:
-                            self.frame = norm_f
-                        self.latest_queue.put_latest(norm_f)
-                        self.connected = True
-                        self.error = None
-                        return True
-                    cap.release()
-            self.error = f"Kamera acilamadi (ID: {idx}). Baska uygulama kullaniyor olabilir."
-            self.connected = False
-            return False
-        else:
-            # RTSP / HTTP MJPEG / Video file (3s open/read timeout so offline RTSP never stalls 30s)
-            params: List[int] = []
-            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
-                params += [int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), 3000]
-            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
-                params += [int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), 3000]
-            try:
-                cap = cv2.VideoCapture(self.source, getattr(cv2, "CAP_FFMPEG", 1900), params) if params else cv2.VideoCapture(self.source, getattr(cv2, "CAP_FFMPEG", 1900))
-            except Exception:
-                cap = cv2.VideoCapture(self.source, getattr(cv2, "CAP_FFMPEG", 1900))
-            if (not cap or not cap.isOpened()) and not self.source.lower().startswith(("rtsp://", "http://", "https://")):
-                cap = cv2.VideoCapture(self.source)
-            if cap and cap.isOpened():
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                self.cap = cap
-                self.backend_name = "FFMPEG"
-                self.connected = True
-                self.error = None
-                return True
-            self.error = f"Akis/Video acilamadi: {self.source}"
-            self.connected = False
-            return False
-
-    @staticmethod
-    def _normalize_frame(frame: np.ndarray) -> np.ndarray:
-        """Handles 1-channel B&W/monochrome, 4-channel BGRA, and tiny legacy frames."""
-        if frame.ndim == 2:
-            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-        elif frame.shape[2] == 4:
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
-        return frame
-
-    def start(self) -> None:
-        self.running = True
-        self.thread = threading.Thread(target=self._reader_loop, daemon=True)
-        self.thread.start()
-
-    def _reader_loop(self) -> None:
-        min_interval = 1.0 / float(self.buffer_fps)
-        backoff_sec = 0.5
-        last_ok_ts = time.time()
-
-        while self.running:
-            if not self.connected or self.cap is None:
-                if not self._open_capture():
-                    # Self-healing RTSP recovery: exponential backoff capped at 10s
-                    time.sleep(backoff_sec)
-                    backoff_sec = min(10.0, backoff_sec * 2.0)
-                    continue
-                backoff_sec = 0.5
-                last_ok_ts = time.time()
-
-            ret, raw = self.cap.read()
-            now_r = time.time()
-            if not ret or raw is None or raw.size == 0:
-                # Loop local video files seamlessly
-                if not self.source.isdigit() and not self.source.lower().startswith(("rtsp://", "http://", "https://")):
-                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    time.sleep(0.03)
-                    continue
-                # Self-healing Watchdog: trigger reconnect within 2.0s of RTSP/camera freeze
-                if (now_r - last_ok_ts) >= 2.0:
-                    if self._logger is not None:
-                        self._logger.warning("Kamera akisi 2sn dondu, yeniden baglaniyor: %s", redact_secrets(self.source))
-                    self.connected = False
-                    if self.cap is not None:
-                        try:
-                            self.cap.release()
-                        except Exception as rel_exc:
-                            if self._logger is not None:
-                                self._logger.warning("Kamera kapatma hatasi: %s", rel_exc)
-                        self.cap = None
-                    last_ok_ts = now_r
-                time.sleep(0.04)
-                continue
-
-            backoff_sec = 0.5
-            last_ok_ts = now_r
-            frame = self._normalize_frame(raw)
-            now = now_r
-
-            with self.lock:
-                self.frame = frame
-                if now - self._last_buf_time >= min_interval:
-                    self._last_buf_time = now
-                    h, w = frame.shape[:2]
-                    if w > 640:
-                        small = cv2.resize(frame, (640, max(2, int(h * (640.0 / w)))), interpolation=cv2.INTER_AREA)
-                    else:
-                        small = frame.copy()
-                    self.ring_buffer.append((now, small))
-            # Producer-Consumer: overwrite unread older frame so latency stays bounded
-            self.latest_queue.put_latest(frame)
-
-    def read(self) -> Optional[np.ndarray]:
-        with self.lock:
-            return None if self.frame is None else self.frame.copy()
-
-    def read_latest(self, timeout: float = 0.02) -> Optional[np.ndarray]:
-        """Pop the freshest frame (dropping stale frames); falls back to last frame if needed."""
-        fresh = self.latest_queue.get_latest(timeout=timeout)
-        if fresh is not None:
-            return fresh
-        with self.lock:
-            return self.frame
-
-    @property
-    def dropped_frames(self) -> int:
-        return self.latest_queue.dropped
-
-    def snapshot_ring_buffer(self) -> List[np.ndarray]:
-        with self.lock:
-            return [f.copy() for _, f in self.ring_buffer]
-
-    def snapshot_ring_buffer_before(self, alert_ts: float, pre_seconds: float = 15.0) -> List[Tuple[float, np.ndarray]]:
-        """Thread-safe list copy of timestamped pre-event frames (never tears deque!)."""
-        cutoff = float(alert_ts) - max(1.0, float(pre_seconds))
-        with self.lock:
-            return [(ts, f.copy()) for ts, f in self.ring_buffer if cutoff <= ts <= float(alert_ts)]
-
-    def snapshot_ring_buffer_after(self, alert_ts: float) -> List[Tuple[float, np.ndarray]]:
-        """Thread-safe list copy of timestamped post-event frames (zero VideoCapture access!)."""
-        with self.lock:
-            return [(ts, f.copy()) for ts, f in self.ring_buffer if ts > float(alert_ts)]
-
-    def stop(self) -> None:
-        self.running = False
-        self.latest_queue.close()
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=1.5)
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
-        self.connected = False
-
 
 class ShopliftingDetector:
-    """Ghost Detection v2.1.0 AI engine with Motion Gate, Legacy Enhancer, and 10s (5+5s) MP4 Evidence."""
+    """Ghost Detection Pro AI engine with Motion Gate, Legacy Enhancer, and MP4 Evidence."""
 
     def __init__(
         self,
@@ -665,6 +173,10 @@ class ShopliftingDetector:
         self._render_queue: LatestFrameQueue[Tuple[np.ndarray, Optional[np.ndarray], str]] = LatestFrameQueue()
         self._render_thread: Optional[threading.Thread] = None
         self._io_worker = AsyncTaskWorker(maxsize=64)
+        self._temporal_worker = AsyncTaskWorker(maxsize=4)
+        self._temporal_inflight: set[int] = set()
+        self._temporal_lock = threading.Lock()
+        self._async_temporal = True
         self.clip_queue = ClipRecorderQueue(max_workers=2, max_pending=8)
         self._candidate_obj_model: Any = None
         self._candidate_obj_lock = threading.Lock()
@@ -673,6 +185,7 @@ class ShopliftingDetector:
         self._last_stage_log_ts: float = 0.0
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
+        self._lost_tracks: Dict[int, PersonTrackState] = {}
         self._default_preprocessor = FramePreprocessor(
             max_width=config.preprocess_max_width,
             enable_clahe=config.legacy_enhance,
@@ -1012,28 +525,10 @@ class ShopliftingDetector:
         return self._data_dirs["config"] / "shelves.json"
 
     def _load_shelves(self) -> Dict[str, Any]:
-        path = self._shelf_path()
-        if not path.is_file():
-            return {}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-        raw = data.get("cameras", {}) if isinstance(data, dict) else {}
-        out: Dict[str, Any] = {}
-        if isinstance(raw, dict):
-            for name, roi in raw.items():
-                if isinstance(roi, (list, tuple)) and len(roi) == 4 and all(isinstance(v, (int, float)) for v in roi):
-                    out[str(name)] = [float(v) for v in roi]
-                elif isinstance(roi, (list, tuple)) and len(roi) >= 3 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in roi):
-                    out[str(name)] = [[float(p[0]), float(p[1])] for p in roi]
-        return out
+        return load_shelves_file(self._shelf_path(), logger=self._logger)
 
     def _save_shelves(self) -> None:
-        self._shelf_path().write_text(
-            json.dumps({"cameras": self.shelves}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        save_shelves_file(self._shelf_path(), self.shelves)
 
     def set_shelf(self, camera_name: str, roi: Tuple[float, float, float, float]) -> None:
         name = (camera_name or "").strip() or "Kamera 1"
@@ -1046,7 +541,6 @@ class ShopliftingDetector:
         self.stats["shelf_ready"] = True
 
     def set_shelf_polygon(self, camera_name: str, points: List[Tuple[float, float]]) -> None:
-        """Save a normalized polygon [(x, y), ...] for angled perspective store shelves."""
         if len(points) < 3:
             return
         name = (camera_name or "").strip() or "Kamera 1"
@@ -1056,46 +550,17 @@ class ShopliftingDetector:
         self.stats["shelf_ready"] = True
 
     def shelf_polygon_pixels(self, camera_name: str, fw: int, fh: int) -> Optional[np.ndarray]:
-        roi = self.shelves.get(camera_name)
-        if not roi:
-            return None
-        if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
-            pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in roi], dtype=np.int32)
-            return pts
-        return None
+        return shelf_polygon_pixels(self.shelves, camera_name, fw, fh)
 
     def shelf_pixels(self, camera_name: str, fw: int, fh: int) -> Optional[Tuple[int, int, int, int]]:
-        roi = self.shelves.get(camera_name)
-        if not roi:
-            return None
-        if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
-            xs = [float(p[0]) for p in roi]
-            ys = [float(p[1]) for p in roi]
-            if max(xs) - min(xs) < 0.02 or max(ys) - min(ys) < 0.02:
-                return None
-            return (int(min(xs) * fw), int(min(ys) * fh), int(max(xs) * fw), int(max(ys) * fh))
-        x1, y1, x2, y2 = roi
-        if x2 - x1 < 0.02 or y2 - y1 < 0.02:
-            return None
-        return (int(x1 * fw), int(y1 * fh), int(x2 * fw), int(y2 * fh))
+        return shelf_pixels(self.shelves, camera_name, fw, fh)
 
     def _point_in_shelf(self, camera_name: str, fw: int, fh: int, x: float, y: float, shelf_roi: Tuple[int, int, int, int]) -> bool:
-        poly = self.shelf_polygon_pixels(camera_name, fw, fh)
-        if poly is not None:
-            return cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0
-        rx1, ry1, rx2, ry2 = shelf_roi
-        return rx1 <= x <= rx2 and ry1 <= y <= ry2
+        return point_in_shelf(self.shelves, camera_name, fw, fh, x, y, shelf_roi)
 
     def _load_yunet(self) -> None:
-        if self._yunet is not None or not hasattr(cv2, "FaceDetectorYN"):
-            return
-        path = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
-        if not path.is_file():
-            return
-        try:
-            self._yunet = cv2.FaceDetectorYN.create(str(path), "", (320, 320), 0.6, 0.3, 5000)
-        except Exception:
-            self._yunet = None
+        if self._yunet is None:
+            self._yunet = load_yunet_detector(Path(__file__).resolve().parent / "models", logger=self._logger)
 
     def _load_models_async(self) -> None:
         if self._model_loading:
@@ -1149,65 +614,148 @@ class ShopliftingDetector:
         wrist_xy: Optional[Tuple[int, int]],
         bbox: Tuple[int, int, int, int],
     ) -> Dict[str, Any]:
-        """Second network runs ONCE on candidate ONLY: 160x160 crop around wrist's last outside pos."""
+        """Run the object model on a candidate's lower-body context, including the hand trajectory."""
         t0 = time.perf_counter()
         if wrist_xy is None:
-            return {"phone": False, "bag_box": None, "ms": 0.0}
+            return {"phone": False, "bag_box": None, "item_found": False, "item_box": None, "ms": 0.0}
         with self._candidate_obj_lock:
             if self._candidate_obj_model is None:
                 try:
                     from fast_backend import load_yolo
 
-                    self._candidate_obj_model, _, bk, _ = load_yolo(self.config.object_model_path, target_imgsz=160)
-                    self._logger.info("Aday 2. ag (160px) ilk kez yuklendi: %s", bk)
+                    self._candidate_obj_model, _, bk, _ = load_yolo(self.config.object_model_path, target_imgsz=256)
+                    self._logger.info("Aday 2. ag (256px) ilk kez yuklendi: %s", bk)
                 except Exception as exc:
                     self._logger.warning("Aday 2. ag yuklenemedi: %s", exc)
                     self._candidate_obj_model = False
         if not self._candidate_obj_model:
-            return {"phone": False, "bag_box": None, "ms": 0.0}
+            return {"phone": False, "bag_box": None, "item_found": False, "item_box": None, "ms": 0.0}
 
         fh, fw = frame.shape[:2]
+        x1, y1, x2, y2 = (int(v) for v in bbox)
+        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
         wx, wy = int(wrist_xy[0]), int(wrist_xy[1])
-        half = 80  # 160x160 crop around last outside wrist
-        cx1, cy1 = max(0, wx - half), max(0, wy - half)
-        cx2, cy2 = min(fw, wx + half), min(fh, wy + half)
+        # The old 160px wrist-only crop missed bags worn at the hip or beside the body.
+        cx = int(round(0.5 * ((x1 + x2) * 0.5 + wx)))
+        cy = int(round(0.5 * (y1 + 0.62 * bh + wy)))
+        side = int(np.clip(max(256, 0.78 * bh, 1.35 * bw), 256, 448))
+        cx1, cy1 = max(0, cx - side // 2), max(0, cy - side // 2)
+        cx2, cy2 = min(fw, cx1 + side), min(fh, cy1 + side)
+        cx1, cy1 = max(0, cx2 - side), max(0, cy2 - side)
         crop = frame[cy1:cy2, cx1:cx2]
         if crop.size == 0 or crop.shape[0] < 16 or crop.shape[1] < 16:
-            return {"phone": False, "bag_box": None, "ms": 0.0}
+            return {"phone": False, "bag_box": None, "item_found": False, "item_box": None, "ms": 0.0}
 
         phone_found = False
         bag_box: Optional[Tuple[int, int, int, int]] = None
+        item_box: Optional[Tuple[int, int, int, int]] = None
         try:
             target_cls = sorted(COCO_RETAIL_ITEMS | {COCO_CELL_PHONE})
-            res = self._candidate_obj_model.predict(crop, imgsz=160, conf=0.25, classes=target_cls, verbose=False)
+            res = self._candidate_obj_model.predict(crop, imgsz=256, conf=0.18, classes=target_cls, verbose=False)
             if res and res[0].boxes is not None and len(res[0].boxes) > 0:
                 oxy = res[0].boxes.xyxy.cpu().numpy()
+                ocf = res[0].boxes.conf.cpu().numpy()
                 ocl = res[0].boxes.cls.cpu().numpy().astype(int)
-                for ob, ol in zip(oxy, ocl):
+                best_bag_conf = 0.0
+                best_item_conf = 0.0
+                for ob, cf, ol in zip(oxy, ocf, ocl):
                     if int(ol) == COCO_CELL_PHONE:
                         phone_found = True
-                    elif int(ol) in COCO_BAG_CLASSES and bag_box is None:
+                    elif int(ol) in COCO_BAG_CLASSES and float(cf) > best_bag_conf:
+                        best_bag_conf = float(cf)
                         bag_box = (int(ob[0]) + cx1, int(ob[1]) + cy1, int(ob[2]) + cx1, int(ob[3]) + cy1)
+                    elif int(ol) in COCO_RETAIL_ITEMS and float(cf) >= 0.28:
+                        gx1, gy1 = int(ob[0]) + cx1, int(ob[1]) + cy1
+                        gx2, gy2 = int(ob[2]) + cx1, int(ob[3]) + cy1
+                        dx = max(gx1 - wx, 0, wx - gx2)
+                        dy = max(gy1 - wy, 0, wy - gy2)
+                        if float(np.hypot(dx, dy)) <= max(20.0, 0.20 * bw) and float(cf) > best_item_conf:
+                            best_item_conf = float(cf)
+                            item_box = (gx1, gy1, gx2, gy2)
         except Exception as exc:
-            self._logger.warning("Aday 160px kirpinti hatasi: %s", exc)
+            self._logger.warning("Aday el/canta kirpintisi hatasi: %s", exc)
 
         ms = round((time.perf_counter() - t0) * 1000.0, 1)
         self._last_candidate_ms = ms
-        return {"phone": phone_found, "bag_box": bag_box, "ms": ms}
+        return {"phone": phone_found, "bag_box": bag_box, "item_found": item_box is not None, "item_box": item_box, "ms": ms}
+
+    def _submit_temporal_async(
+        self,
+        state: PersonTrackState,
+        bf: Dict[str, Any],
+        now: float,
+        s_score: float = 0.0,
+        n_score: float = 0.0,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Dispatch heavy 30 MB R(2+1)D-18 temporal + multimodal check on background thread (0 ms stall)."""
+        base_thr = float(getattr(self.multimodal_head, "threshold", 0.63))
+        if self.config.sensitivity <= 0.55:
+            eff_thr = min(0.85, base_thr + 0.08)
+        elif self.config.sensitivity >= 0.75:
+            eff_thr = max(0.45, base_thr - 0.08)
+        else:
+            eff_thr = base_thr
+        eff_thr = max(0.42, min(0.88, eff_thr + self.calibrator.get_threshold_offset(self._active_camera_name)))
+        cached_place = float(max(state.temp_place_hist)) if state.temp_place_hist else 0.0
+        cached_shop = float(state.last_temporal_prob)
+        cached_mm = state.last_multimodal_prob if state.last_multimodal_prob > 0.0 else None
+
+        out: Dict[str, Any] = {
+            "ran": False,
+            "t_label": state.last_temporal_label,
+            "t_shop": cached_shop,
+            "t_place": cached_place,
+            "t_norm": float(min(state.temp_norm_hist)) if state.temp_norm_hist else 1.0,
+            "mm_prob": cached_mm,
+            "mm_thr": eff_thr,
+            "skel_prob": float(bf.get("stgcn_shop_prob", 0.0)),
+            "veto_placing": bool(cached_place >= 0.62 and cached_shop < 0.28),
+        }
+        if self._profile_key == "eco" or len(state.crop_tube) < 6:
+            return out
+
+        min_interval = 0.85 if self._profile_key == "pro" else 1.25
+        if not force and state.last_temporal_ts > 0.0 and (now - state.last_temporal_ts) < min_interval:
+            return out
+
+        if not self._async_temporal:
+            return self._verify_candidate_multimodal(state, bf, now, s_score=s_score, n_score=n_score, force=force)
+
+        tid = int(state.track_id)
+        with self._temporal_lock:
+            if tid in self._temporal_inflight:
+                return out
+            self._temporal_inflight.add(tid)
+        state.last_temporal_ts = now
+        if not self._temporal_worker._running:
+            self._temporal_worker.start()
+
+        def _job() -> None:
+            try:
+                self._verify_candidate_multimodal(state, dict(bf), now, s_score=s_score, n_score=n_score, force=True)
+            finally:
+                with self._temporal_lock:
+                    self._temporal_inflight.discard(tid)
+
+        if not self._temporal_worker.submit(_job):
+            with self._temporal_lock:
+                self._temporal_inflight.discard(tid)
+        return out
 
     def _run_shop_crop_check(
         self,
         frame: np.ndarray,
         bbox: Tuple[int, int, int, int],
     ) -> Tuple[float, float, float]:
-        """Rule 2: run shoplifting OpenVINO model ONLY on 2x expanded crop of small/occluded-wrist person."""
+        """Run shoplifting OpenVINO model (256px) on 2x expanded crop of tracked person."""
         t0 = time.perf_counter()
         with self._shop_crop_lock:
             if self._shop_crop_model is None:
                 try:
                     from fast_backend import load_yolo
 
-                    self._shop_crop_model, _, bk, _ = load_yolo("shoplifting_model.pt", target_imgsz=320)
+                    self._shop_crop_model, _, bk, _ = load_yolo("shoplifting_model.pt", target_imgsz=256)
                     self._logger.info("Kucuk/uzak kisi shoplifting 2x kirpinti modeli yuklendi: %s", bk)
                 except Exception as exc:
                     self._logger.warning("Shoplifting 2x kirpinti modeli yuklenemedi: %s", exc)
@@ -1224,7 +772,7 @@ class ShopliftingDetector:
         shop_score = 0.0
         normal_score = 0.0
         try:
-            res = self._shop_crop_model.predict(crop, imgsz=320, conf=0.15, iou=0.45, verbose=False)
+            res = self._shop_crop_model.predict(crop, imgsz=256, conf=0.15, iou=0.45, verbose=False)
             if res and res[0].boxes is not None and len(res[0].boxes) > 0:
                 confs = res[0].boxes.conf.cpu().numpy()
                 clss = res[0].boxes.cls.cpu().numpy().astype(int)
@@ -1281,10 +829,13 @@ class ShopliftingDetector:
             threading.Thread(target=self._load_models_async, daemon=True).start()
 
         self.tracks.clear()
+        self._lost_tracks.clear()
         self._prev_motion_gray = None
         self._render_queue = LatestFrameQueue()
         self._io_worker = AsyncTaskWorker(maxsize=64)
         self._io_worker.start()
+        self._temporal_worker = AsyncTaskWorker(maxsize=4)
+        self._temporal_worker.start()
         self.running = True
         self.stats["running"] = True
         self._render_thread = threading.Thread(target=self._render_loop, daemon=True)
@@ -1301,6 +852,7 @@ class ShopliftingDetector:
             self.worker_thread.join(timeout=2.0)
         if self._render_thread and self._render_thread.is_alive():
             self._render_thread.join(timeout=1.5)
+        self._temporal_worker.stop(timeout=1.5)
         self._io_worker.stop(timeout=1.5)
         for slot in self.slots:
             slot.camera.stop()
@@ -1372,10 +924,7 @@ class ShopliftingDetector:
         )
 
     def _make_placeholder_frame(self, message: str) -> np.ndarray:
-        canvas = np.full((480, 854, 3), (14, 18, 30), dtype=np.uint8)
-        cv2.putText(canvas, "GHOST DETECTION PRO", (245, 210), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (80, 200, 255), 2)
-        cv2.putText(canvas, message, (180, 265), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 210, 225), 2)
-        return canvas
+        return make_placeholder_frame(message)
 
     def _enhance_legacy_frame(self, frame: np.ndarray, preprocessor: Optional[FramePreprocessor] = None) -> np.ndarray:
         """Reusable-buffer preprocessing: standardize size, denoise noisy CCTV, CLAHE luminance."""
@@ -1441,14 +990,12 @@ class ShopliftingDetector:
 
     @staticmethod
     def _cap_preview(frame: np.ndarray, max_w: int = 960) -> np.ndarray:
-        h, w = frame.shape[:2]
-        if w > max_w:
-            return cv2.resize(frame, (max_w, max(2, int(h * (max_w / float(w))))), interpolation=cv2.INTER_AREA)
-        return frame.copy()
+        return cap_preview(frame, max_w=max_w)
 
     def get_camera_statuses(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for s in self.slots:
+            hs = s.camera.health_snapshot()
             out.append(
                 {
                     "name": s.name,
@@ -1456,6 +1003,15 @@ class ShopliftingDetector:
                     "connected": bool(s.camera.connected),
                     "status": "Bagli" if s.camera.connected else "Gelmiyor",
                     "error": s.camera.error or "",
+                    "backend": hs["backend"],
+                    "measured_fps": hs["measured_fps"],
+                    "last_frame_ts": hs["last_frame_ts"],
+                    "last_frame_age_sec": hs["last_frame_age_sec"],
+                    "frames_read": hs["frames_read"],
+                    "dropped_frames": hs["dropped_frames"],
+                    "reconnect_count": hs["reconnect_count"],
+                    "downtime_sec": hs["downtime_sec"],
+                    "person_count": int(s.person_count),
                 }
             )
         return out
@@ -1468,35 +1024,7 @@ class ShopliftingDetector:
         return False
 
     def _compose_views(self) -> np.ndarray:
-        views: List[np.ndarray] = []
-        for slot in self.slots:
-            if slot.last_view is not None:
-                tile = slot.last_view
-            else:
-                tile = self._make_placeholder_frame(slot.name)
-            tagged = tile.copy()
-            cv2.rectangle(tagged, (0, 0), (min(tagged.shape[1], 360), 28), (12, 16, 28), -1)
-            cv2.putText(tagged, slot.name, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (230, 240, 255), 1)
-            views.append(tagged)
-        if not views:
-            return self._make_placeholder_frame("Kamera sinyali bekleniyor...")
-        if len(views) == 1:
-            return views[0]
-        cols = 2
-        rows = (len(views) + cols - 1) // cols
-        thumb_w = 640
-        thumbs: List[np.ndarray] = []
-        for view in views:
-            h, w = view.shape[:2]
-            thumb_h = max(1, int(thumb_w * h / max(1, w)))
-            thumbs.append(cv2.resize(view, (thumb_w, thumb_h)))
-        row_h = max(im.shape[0] for im in thumbs)
-        canvas = np.full((row_h * rows, thumb_w * cols, 3), (14, 18, 30), dtype=np.uint8)
-        for i, im in enumerate(thumbs):
-            r, c = divmod(i, cols)
-            y, x = r * row_h, c * thumb_w
-            canvas[y:y + im.shape[0], x:x + im.shape[1]] = im
-        return canvas
+        return compose_slot_views(self.slots, self._make_placeholder_frame)
 
     def _process_loop(self) -> None:
         fps_timer = time.time()
@@ -2662,10 +2190,99 @@ class ShopliftingDetector:
         if self._active_propagator is not None:
             self._active_propagator.update(propagator_items, now)
 
+        self._save_and_prune_tracks(now)
+        return annotated
+
+    @staticmethod
+    def _compute_torso_hist(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
+        fh, fw = frame.shape[:2]
+        x1, y1, x2, y2 = bbox
+        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+        tx1 = max(0, int(x1 + 0.20 * bw))
+        tx2 = min(fw, int(x2 - 0.20 * bw))
+        ty1 = max(0, int(y1 + 0.16 * bh))
+        ty2 = min(fh, int(y1 + 0.58 * bh))
+        crop = frame[ty1:ty2, tx1:tx2]
+        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
+            return None
+        small = cv2.resize(crop, (16, 16), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        h_h = cv2.calcHist([hsv], [0], None, [12], [0, 180]).flatten()
+        h_s = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
+        h_v = cv2.calcHist([hsv], [2], None, [4], [0, 256]).flatten()
+        vec = np.concatenate([h_h, h_s, h_v]).astype(np.float32)
+        nrm = float(np.linalg.norm(vec))
+        return (vec / nrm) if nrm > 1e-6 else None
+
+    def _get_or_restore_track(
+        self,
+        tid: int,
+        frame: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        now: float,
+    ) -> PersonTrackState:
+        st = self.tracks.get(tid)
+        if st is not None:
+            return st
+        x1, y1, x2, y2 = bbox
+        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        sz = max(24.0, float(max(x2 - x1, y2 - y1)))
+        new_hist = self._compute_torso_hist(frame, bbox)
+
+        best_lost_id: Optional[int] = None
+        best_score = -1.0
+        for lid, lst in list(self._lost_tracks.items()):
+            dt = now - lst.last_seen
+            if dt < 0.0 or dt > 10.0:
+                self._lost_tracks.pop(lid, None)
+                continue
+            lx1, ly1, lx2, ly2 = lst.last_bbox
+            lsz = max(24.0, float(max(lx2 - lx1, ly2 - ly1)))
+            ratio = sz / max(1.0, lsz)
+            if ratio < 0.42 or ratio > 2.35:
+                continue
+            dist = float(np.hypot(cx - 0.5 * (lx1 + lx2), cy - 0.5 * (ly1 + ly2)))
+            if dist > 1.75 * max(sz, lsz):
+                continue
+            app_sim = 0.70
+            if new_hist is not None and lst.torso_hist is not None:
+                app_sim = float(np.dot(new_hist, lst.torso_hist))
+                if app_sim < 0.52:
+                    continue
+            comb = app_sim - 0.25 * (dist / max(1.0, max(sz, lsz)))
+            if comb > best_score:
+                best_score = comb
+                best_lost_id = lid
+
+        if best_lost_id is not None:
+            restored = self._lost_tracks.pop(best_lost_id)
+            restored.track_id = tid
+            restored.last_seen = now
+            restored.last_bbox = bbox
+            if new_hist is not None:
+                restored.torso_hist = new_hist
+            self.tracks[tid] = restored
+            return restored
+
+        created = PersonTrackState(track_id=tid, torso_hist=new_hist)
+        self.tracks[tid] = created
+        return created
+
+    def _save_and_prune_tracks(self, now: float) -> None:
         stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > 8.0]
         for tid in stale:
-            del self.tracks[tid]
-        return annotated
+            st = self.tracks.pop(tid, None)
+            if st is not None and (st.signals.shop_ema >= 0.15 or st.intake.source or len(st.crop_tube) >= 3):
+                self._lost_tracks[tid] = st
+            self._focus_until.pop(tid, None)
+        # Also keep recently-missing (>= 1.2s unseen) high-interest tracks backed up in case ID flips
+        for lid in list(self._lost_tracks.keys()):
+            if (now - self._lost_tracks[lid].last_seen) > 10.0:
+                self._lost_tracks.pop(lid, None)
+        if len(self._lost_tracks) > 16:
+            oldest = sorted(self._lost_tracks.items(), key=lambda kv: kv[1].last_seen)[: len(self._lost_tracks) - 16]
+            for lid, _ in oldest:
+                self._lost_tracks.pop(lid, None)
 
     def _analyze_pose_model(
         self,
@@ -2676,7 +2293,7 @@ class ShopliftingDetector:
         ids: np.ndarray,
         raw_frame: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """4-layer pose + auto full-res person-zoom + temporal R(2+1)D + multimodal + store calibrator path."""
+        """Unified high-recall pose + continuous 2x bag/shoplifting scan + async R(2+1)D + fridge-safe rule."""
         fh, fw = frame.shape[:2]
         hi_frame = raw_frame if (raw_frame is not None and raw_frame.size > 0) else frame
         rh, rw = hi_frame.shape[:2]
@@ -2710,13 +2327,13 @@ class ShopliftingDetector:
         if self.config.sensitivity <= 0.55:
             outside_min_sec = 0.50
         elif self.config.sensitivity >= 0.75:
-            outside_min_sec = 0.30
+            outside_min_sec = 0.28
 
         for i, box in enumerate(xyxy_list):
             tid = int(ids[i])
             x1, y1, x2, y2 = [int(v) for v in box]
             bbox = (x1, y1, x2, y2)
-            state = self.tracks.setdefault(tid, PersonTrackState(track_id=tid))
+            state = self._get_or_restore_track(tid, frame, bbox, now)
             state.last_seen = now
             state.last_bbox = bbox
 
@@ -2747,9 +2364,7 @@ class ShopliftingDetector:
                 kcf_f = kp_conf[i] if kp_conf is not None else np.ones(len(raw_kps), dtype=np.float32)
                 kps_f = state.pose_filter.filter(raw_kps, kcf_f, now)
 
-            # Auto Full-Res Person-Zoom (Oxania/Veesion style — ZERO shelf drawing required!):
-            # When a person is distant/small (<28% frame height) or wrists are blurry, crop directly
-            # from original 1080p/720p raw_frame and refine pose (max 1 distant person per tick for old PCs!)
+            # Auto Full-Res Person-Zoom when person is small (<28% height) or wrists are weak
             use_pose_init = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
             if (
                 not use_pose_init
@@ -2763,15 +2378,21 @@ class ShopliftingDetector:
                     kcf_f = rkcf
                     distant_refined_this_tick = True
 
+            # Refresh torso appearance histogram every 6 ticks for seamless occlusion/ID re-attachment
+            state.heavy_tick += 1
+            if state.heavy_tick % 6 == 0 or state.torso_hist is None:
+                th = self._compute_torso_hist(frame, bbox)
+                if th is not None:
+                    state.torso_hist = th
+
             # Lightweight per-track behavioral kinematics (<0.1ms) + Skeleton Graph Temporal (<0.35ms)
             bf = state.behavior.update(now, frame, bbox, kps_f, kcf_f)
             skel_seq = state.behavior.build_skeleton_tensor()
             sg_res = self.skeleton_graph.analyze_sequence(skel_seq)
             skel_prob = float(sg_res["prob"])
-            skel_hard_neg = bool(sg_res["phone_veto"] >= 0.58 or sg_res["return_veto"] >= 0.55)
+            skel_hard_neg = bool(sg_res["phone_veto"] >= 0.62 or sg_res["return_veto"] >= 0.62)
 
-            # High-res 112x112 person-tube ring buffer cropped directly from crisp full-res raw_frame (every tick, <0.2ms)
-            state.heavy_tick += 1
+            # High-res 112x112 person-tube ring buffer cropped directly from full-res raw_frame
             if self._profile_key != "eco":
                 ex1, ey1, ex2, ey2 = expand_box_2x(bbox, fw, fh)
                 hx1, hy1 = max(0, int(ex1 * sx_hi)), max(0, int(ey1 * sy_hi))
@@ -2781,6 +2402,12 @@ class ShopliftingDetector:
                     state.crop_tube.append(cv2.resize(pcrop, (112, 112), interpolation=cv2.INTER_AREA))
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
+            has_usable_wrists = bool(
+                kps_f is not None
+                and kcf_f is not None
+                and len(kcf_f) > KP_R_WRIST
+                and (float(kcf_f[KP_L_WRIST]) >= 0.25 or float(kcf_f[KP_R_WRIST]) >= 0.25)
+            )
             is_alert = False
             disp_lbl = "Normal"
             det_conf = float(confs_box[i]) if i < len(confs_box) else 0.85
@@ -2796,9 +2423,31 @@ class ShopliftingDetector:
                 "yolo_shop": float(state.signals.shop_ema),
             }
 
-            if use_pose:
-                # Rule 1: Crisp pose (either close camera OR auto full-res zoomed distant person!)
-                state.shop_crop.reset()
+            pcx, pcy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            in_cashier_roi = any(
+                len(cp) >= 3 and cv2.pointPolygonTest(cp, (float(pcx), float(pcy)), False) >= 0
+                for cp in cashier_polys
+            )
+            near_shelf_roi = True
+            if shelf_polys:
+                near_shelf_roi = False
+                pad_x, pad_y = int(0.28 * max(1, x2 - x1)), int(0.28 * max(1, y2 - y1))
+                test_pts = (
+                    (pcx, pcy),
+                    (float(x1 - pad_x), pcy),
+                    (float(x2 + pad_x), pcy),
+                    (pcx, float(y1 - pad_y)),
+                )
+                for sp in shelf_polys:
+                    if len(sp) >= 3 and any(cv2.pointPolygonTest(sp, pt, False) >= 0 for pt in test_pts):
+                        near_shelf_roi = True
+                        break
+
+            # --- Phase 1: Pose intake rule (runs whenever crisp pose OR usable wrists) ---
+            rule_alert = False
+            bag_direct_alert = False
+            out: Dict[str, Any] = {"state": "BOS", "display_label": "Normal", "alert": False, "needs_bag_check": False, "needs_item_check": False}
+            if use_pose or has_usable_wrists:
                 out = state.intake.update(
                     now=now,
                     kps=kps_f,
@@ -2809,13 +2458,44 @@ class ShopliftingDetector:
                     cooldown_sec=max(20.0, float(self.config.cooldown_seconds)),
                     outside_min_sec=outside_min_sec,
                 )
-                if out.get("own_returned") or out.get("state") == "KENDINDEN":
-                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 4.0)
-                    state.shop_crop.reset()
+                # Suppress ONLY on explicit own_returned (NOT merely transient KENDINDEN before fridge/shelf reach!)
+                if out.get("own_returned"):
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 1.5)
 
-                if out["needs_bag_check"]:
+                # Wire fridge / shelf grab promotion when hand began near waist/body before reaching out
+                if out.get("needs_item_check"):
+                    ic = out.get("item_crop_center")
+                    hi_ic = (int(ic[0] * sx_hi), int(ic[1] * sy_hi)) if ic is not None else None
+                    hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                    cand_it = self._run_candidate_crop_check(hi_frame, hi_ic, hi_bb)
+                    if cand_it["phone"]:
+                        state.intake.suppress_phone(now, duration=4.0)
+                        state.phone_suppress_until = now + 4.0
+                        out["alert"] = False
+                        out["display_label"] = "Normal"
+                    elif cand_it["item_found"] or cand_it["bag_box"] is not None:
+                        state.intake.mark_external_source(str(out.get("active_item_side") or "R"), now)
+                        if cand_it["bag_box"] is not None:
+                            bx1, by1, bx2, by2 = cand_it["bag_box"]
+                            state.intake.set_episode_bag_box(
+                                (
+                                    int(round(bx1 / max(1e-6, sx_hi))),
+                                    int(round(by1 / max(1e-6, sy_hi))),
+                                    int(round(bx2 / max(1e-6, sx_hi))),
+                                    int(round(by2 / max(1e-6, sy_hi))),
+                                ),
+                                kps_f,
+                                kcf_f,
+                                bbox,
+                                active_side=str(out.get("active_item_side") or "R"),
+                            )
+                        out["state"] = "DISARDAN"
+                        out["display_label"] = "Elinde"
+
+                if out["needs_bag_check"] and now > state.phone_suppress_until:
                     state.intake.candidate_checked = True
-                    # Lever 1 (Mainstream Full-Res Crop): crop 160px directly from full-res hi_frame
+                    state.intake.candidate_check_attempts += 1
+                    state.intake.last_candidate_check_ts = now
                     bc = out["bag_crop_center"]
                     hi_bc = (int(bc[0] * sx_hi), int(bc[1] * sy_hi)) if bc is not None else None
                     hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
@@ -2844,145 +2524,198 @@ class ShopliftingDetector:
 
                 rule_alert = bool(out["alert"]) and cooldown_ok
                 disp_lbl = str(out.get("display_label") or "Normal")
-                state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else 0.0))
+                pose_c = float(bf.get("hand_pocket_closeness", 0.0))
+                state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else pose_c * 0.6))
 
-                # Lever 2 (High-Precision Multimodal Gate): NEVER let unverified single-signal alert fire!
-                if self._profile_key != "eco":
-                    if len(state.crop_tube) >= 6 and (rule_alert or ((disp_lbl == "Elinde" or skel_prob >= 0.65) and now > state.own_return_suppress_until)):
-                        ver = self._verify_candidate_multimodal(state, bf, now, force=rule_alert)
-                        mm_p = ver["mm_prob"]
-                        mm_thr_1 = float(ver["mm_thr"])
-                        t_shop_1 = float(ver["t_shop"])
-                        t_place_1 = float(ver["t_place"])
-                        alert_feats.update({"t_shop": t_shop_1, "t_place": t_place_1, "mm_prob": float(mm_p or 0.0)})
-                        if rule_alert:
-                            # Require calibrated Multimodal + Temporal video confirmation (blocks normal pocket/shelf touches!)
-                            mm_ok = (mm_p is not None and mm_p >= max(0.58, mm_thr_1 - 0.05) and t_shop_1 >= 0.40 and t_place_1 < 0.30)
-                            if ver["veto_placing"] or skel_hard_neg or not mm_ok:
-                                is_alert = False
-                                disp_lbl = "Normal"
-                            else:
-                                det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
-                                is_alert = True
-                        elif cooldown_ok and not skel_hard_neg and not ver["veto_placing"]:
-                            # Occluded-wrist rescue: Multimodal + Temporal must BOTH be strongly confident
-                            if mm_p is not None and mm_p >= (mm_thr_1 + 0.08) and t_shop_1 >= 0.62 and t_place_1 < 0.25:
-                                det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
-                                is_alert = True
-                                disp_lbl = ALERT_MESSAGE
-                    else:
-                        # Waiting for >=6 video tube frames before confirming Rule 1
-                        is_alert = False
-                else:
-                    if rule_alert and skel_hard_neg:
-                        is_alert = False
-                        disp_lbl = "Normal"
-                    else:
-                        is_alert = rule_alert
-            else:
-                # Rule 2 (Mainstream 2x Full-Res Crop + Strict Calibrated Multimodal Precision Gate + ROI Gate)
-                pcx, pcy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
-                in_cashier_roi = any(
-                    len(cp) >= 3 and cv2.pointPolygonTest(cp, (float(pcx), float(pcy)), False) >= 0
-                    for cp in cashier_polys
+            # --- Phase 2: Continuous 2x Shoplifting Scan & Direct Bag Detection (ALL active tracks!) ---
+            s_score = float(state.yolo_shop_hist[-1]) if state.yolo_shop_hist else 0.0
+            n_score = float(state.yolo_norm_hist[-1]) if state.yolo_norm_hist else 0.0
+            prev_s_peak = max(state.yolo_shop_hist) if state.yolo_shop_hist else 0.0
+            active_cand = (
+                state.shop_crop.streak > 0
+                or disp_lbl == "Elinde"
+                or s_score >= 0.28
+                or state.signals.shop_ema >= 0.22
+                or float(bf.get("hand_pocket_closeness", 0.0)) >= 0.40
+                or state.intake.candidate_bag_box is not None
+                or skel_prob >= 0.45
+            )
+            if not in_cashier_roi and near_shelf_roi and now > state.phone_suppress_until:
+                run_shop_now = (
+                    (active_cand and state.heavy_tick % 2 == 1)
+                    or (state.heavy_tick % 3 == 1)
+                    or len(state.yolo_shop_hist) < 2
                 )
-                near_shelf_roi = True
-                if shelf_polys:
-                    near_shelf_roi = False
-                    pad_x, pad_y = int(0.25 * max(1, x2 - x1)), int(0.25 * max(1, y2 - y1))
-                    test_pts = (
-                        (pcx, pcy),
-                        (float(x1 - pad_x), pcy),
-                        (float(x2 + pad_x), pcy),
-                        (pcx, float(y1 - pad_y)),
-                    )
-                    for sp in shelf_polys:
-                        if len(sp) >= 3 and any(cv2.pointPolygonTest(sp, pt, False) >= 0 for pt in test_pts):
-                            near_shelf_roi = True
+                if run_shop_now:
+                    hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                    s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
+                    state.yolo_shop_hist.append(float(s_score))
+                    state.yolo_norm_hist.append(float(n_score))
+                    state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
+                    # Clear own-return transient suppression if live visual shoplifting is strong
+                    if s_score >= 0.52 and n_score < 0.22:
+                        state.own_return_suppress_until = -1e9
+                    # If trapped in KENDINDEN while shoplifting crop fires strongly on fridge/shelf, promote!
+                    if out.get("state") == "KENDINDEN" and s_score >= 0.45 and n_score < 0.25:
+                        state.intake.mark_external_source("R", now)
+                        out["state"] = "DISARDAN"
+                        disp_lbl = "Elinde"
+
+            # Direct Bag Detection & Wrist-in-Bag Check (catches direct bag insertions even without slow shelf arc)
+            if (
+                now > state.phone_suppress_until
+                and not in_cashier_roi
+                and state.intake.candidate_bag_box is None
+                and (s_score >= 0.34 or state.signals.shop_ema >= 0.26 or skel_prob >= 0.48)
+                and (now - state.intake.last_candidate_check_ts) >= 0.90
+            ):
+                state.intake.last_candidate_check_ts = now
+                w_cand = None
+                if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                    for wi in (KP_R_WRIST, KP_L_WRIST):
+                        if float(kcf_f[wi]) >= 0.22:
+                            w_cand = (int(kps_f[wi][0]), int(kps_f[wi][1]))
                             break
+                if w_cand is None:
+                    w_cand = (int(pcx), int(y1 + 0.55 * max(1, y2 - y1)))
+                cand_bag = self._run_candidate_crop_check(
+                    hi_frame,
+                    (int(w_cand[0] * sx_hi), int(w_cand[1] * sy_hi)),
+                    (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi)),
+                )
+                if cand_bag["phone"]:
+                    state.intake.suppress_phone(now, duration=4.0)
+                    state.phone_suppress_until = now + 4.0
+                    rule_alert = False
+                    disp_lbl = "Normal"
+                elif cand_bag["bag_box"] is not None:
+                    bx1, by1, bx2, by2 = cand_bag["bag_box"]
+                    state.intake.set_episode_bag_box(
+                        (
+                            int(round(bx1 / max(1e-6, sx_hi))),
+                            int(round(by1 / max(1e-6, sy_hi))),
+                            int(round(bx2 / max(1e-6, sx_hi))),
+                            int(round(by2 / max(1e-6, sy_hi))),
+                        ),
+                        kps_f,
+                        kcf_f,
+                        bbox,
+                    )
 
-                if now > state.own_return_suppress_until and not in_cashier_roi and near_shelf_roi:
-                    # Run mainstream 2x shoplifting crop every 2nd tick (or during active streak) -> ~2x faster CPU!
-                    if state.heavy_tick % 2 == 1 or state.shop_crop.streak > 0 or len(state.yolo_shop_hist) < 2:
-                        hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
-                        s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
-                        state.yolo_shop_hist.append(float(s_score))
-                        state.yolo_norm_hist.append(float(n_score))
-                        state.signals.shop_ema = 0.65 * state.signals.shop_ema + 0.35 * float(s_score)
-                        hit2_dual = state.shop_crop.update(s_score, n_score, threshold=0.32, required_consecutive=2)
-                    else:
-                        s_score = float(state.yolo_shop_hist[-1]) if state.yolo_shop_hist else 0.0
-                        n_score = float(state.yolo_norm_hist[-1]) if state.yolo_norm_hist else 0.0
-                        hit2_dual = False
-
-                    alert_feats["yolo_shop"] = float(s_score)
-                    s_peak = max(state.yolo_shop_hist) if state.yolo_shop_hist else s_score
-
-                    if self._profile_key != "eco":
-                        # Strictly require >= 6 video tube frames + Calibrated Multimodal Ensemble + Temporal agreement!
-                        # Trigger R(2+1)D ONLY on active current visual/pose candidates (never sticky s_peak!) -> 3x faster CPU
-                        need_mm = (
-                            len(state.crop_tube) >= 6
-                            and (hit2_dual or s_score >= 0.34 or skel_prob >= 0.65)
-                        )
-                        ver = self._verify_candidate_multimodal(state, bf, now, s_score=s_score, n_score=n_score, force=(state.last_temporal_ts <= 0.0)) if need_mm else None
-                        mm_p = ver["mm_prob"] if ver else None
-                        mm_thr = float(ver["mm_thr"]) if ver else (0.63 + self.calibrator.get_threshold_offset(self._active_camera_name))
-                        veto_placing = bool(ver["veto_placing"]) if ver else False
-                        t_shop = float(ver["t_shop"]) if ver else 0.0
-                        t_place = float(ver["t_place"]) if ver else 0.0
-                        alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
-
-                        # High-Precision Operating Point (Precision >= 90% target):
-                        # Multimodal calibrated prob >= (mm_thr + 0.05) AND Temporal R(2+1)D >= 0.50 AND Visual/Pose support
-                        eff_mm_thr = min(0.88, mm_thr + 0.05)
-                        visual_support = (s_peak >= 0.32 or state.signals.shop_ema >= 0.25 or skel_prob >= 0.48)
-                        mm_confirmed = bool(
-                            mm_p is not None
-                            and mm_p >= eff_mm_thr
-                            and t_shop >= 0.50
-                            and t_place < 0.28
-                            and visual_support
-                        )
-
-                        if cooldown_ok and not veto_placing and not skel_hard_neg and mm_confirmed:
-                            det_conf = self.calibrator.adjust_score(float(mm_p), alert_feats)
-                            is_alert = True
-                            disp_lbl = ALERT_MESSAGE
-                        else:
-                            if state.shop_crop.streak == 1 or (mm_p is not None and mm_p >= eff_mm_thr - 0.14):
-                                disp_lbl = "Elinde"
-                            # Lever 3 (Active Learning): archive borderline/uncertain candidates for pilot fine-tuning
-                            cand_p = float(mm_p) if mm_p is not None else float(s_score * 0.75)
-                            if (
-                                self.config.active_learning_enabled
-                                and not veto_placing
-                                and not skel_hard_neg
-                                and self.active_learner.should_capture(self._active_camera_name or self.config.camera_name, cand_p, now)
-                            ):
-                                cam_n = self._active_camera_name or self.config.camera_name
-                                ring_pairs = self.camera.snapshot_ring_buffer_before(now, 4.0) if self.camera is not None else []
-                                ring_frs = [fr for _, fr in ring_pairs] if ring_pairs else [frame.copy()]
-                                self._io_worker.submit(
-                                    self.active_learner.save_uncertain_sample,
-                                    cam_n,
-                                    cand_p,
-                                    annotated.copy(),
-                                    ring_frs,
-                                    {"track_id": tid, "s_score": round(s_score, 3), "n_score": round(n_score, 3), "skel_prob": round(skel_prob, 3), "t_shop": round(t_shop, 3), "mm_prob": round(float(mm_p or 0.0), 3)},
-                                    now,
-                                )
-                                self.stats["active_learning_saved"] = self.active_learner.saved_count
-                    else:
-                        # Eco profile fallback (dual-core PCs without R(2+1)D)
-                        eco_hit = state.shop_crop.update(s_score, n_score, threshold=0.62, required_consecutive=3)
-                        if cooldown_ok and not skel_hard_neg and eco_hit and n_score < 0.25:
-                            det_conf = self.calibrator.adjust_score(float(s_score), alert_feats)
-                            is_alert = True
-                            disp_lbl = ALERT_MESSAGE
+            bag_box_now = state.intake.candidate_bag_box
+            if (
+                bag_box_now is not None
+                and kps_f is not None
+                and kcf_f is not None
+                and len(kcf_f) > KP_R_WRIST
+                and not in_cashier_roi
+                and near_shelf_roi
+            ):
+                bx1, by1, bx2, by2 = bag_box_now
+                pad_b = max(10, int(0.14 * max(1, x2 - x1)))
+                wrist_in_bag = False
+                for wi in (KP_L_WRIST, KP_R_WRIST):
+                    if float(kcf_f[wi]) >= 0.22:
+                        wx_b, wy_b = float(kps_f[wi][0]), float(kps_f[wi][1])
+                        if (bx1 - pad_b) <= wx_b <= (bx2 + pad_b) and (by1 - pad_b) <= wy_b <= (by2 + pad_b):
+                            wrist_in_bag = True
+                            break
+                if wrist_in_bag and (s_score >= 0.34 or state.signals.shop_ema >= 0.26 or skel_prob >= 0.42 or out.get("state") == "DISARDAN"):
+                    state.conceal_window.append(1)
+                    if cooldown_ok and sum(state.conceal_window) >= 2:
+                        bag_direct_alert = True
                 else:
-                    state.shop_crop.reset()
-                    disp_lbl = "Kendi esyasi" if now <= state.own_return_suppress_until else "Normal"
+                    state.conceal_window.append(0)
+
+            alert_feats["yolo_shop"] = float(s_score)
+            s_peak = max(state.yolo_shop_hist) if state.yolo_shop_hist else s_score
+
+            # --- Phase 3: Non-blocking Background R(2+1)D-18 + Multimodal Verification ---
+            mm_p: Optional[float] = state.last_multimodal_prob if state.last_multimodal_prob > 0.0 else None
+            t_shop = float(state.last_temporal_prob)
+            t_place = float(max(state.temp_place_hist)) if state.temp_place_hist else 0.0
+            mm_thr = 0.63 + self.calibrator.get_threshold_offset(self._active_camera_name)
+            veto_placing = False
+
+            need_mm = (
+                self._profile_key != "eco"
+                and len(state.crop_tube) >= 6
+                and (rule_alert or bag_direct_alert or state.shop_crop.streak >= 1 or s_score >= 0.34 or skel_prob >= 0.60 or disp_lbl == "Elinde")
+            )
+            if need_mm:
+                ver = self._submit_temporal_async(state, bf, now, s_score=s_score, n_score=n_score, force=(state.last_temporal_ts <= 0.0))
+                mm_p = ver["mm_prob"]
+                mm_thr = float(ver["mm_thr"])
+                t_shop = float(ver["t_shop"])
+                t_place = float(ver["t_place"])
+                veto_placing = bool(ver["veto_placing"])
+                alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
+
+            # Sensitivity-calibrated visual shoplifting thresholds
+            if self.config.sensitivity >= 0.75:
+                shop_thr, ema_thr = 0.44, 0.36
+            elif self.config.sensitivity <= 0.55:
+                shop_thr, ema_thr = 0.60, 0.50
+            else:
+                shop_thr, ema_thr = 0.50, 0.42
+
+            # Evaluate 2-sample consecutive streak OR strong sustained EMA (allows fridge/bag/distant theft without being vetoed by low R(2+1)D!)
+            visual_hit = False
+            visual_sustained = False
+            if now > state.own_return_suppress_until and now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi:
+                if run_shop_now:
+                    visual_hit = state.shop_crop.update(s_score, n_score, threshold=shop_thr, required_consecutive=2)
+                visual_sustained = bool(
+                    len(state.yolo_shop_hist) >= 2
+                    and s_peak >= (shop_thr + 0.08)
+                    and state.signals.shop_ema >= ema_thr
+                    and n_score < 0.25
+                )
+
+            eff_mm_thr = min(0.86, mm_thr + 0.02)
+            mm_confirmed = bool(
+                mm_p is not None
+                and mm_p >= eff_mm_thr
+                and t_shop >= 0.45
+                and t_place < 0.30
+                and (s_peak >= 0.30 or skel_prob >= 0.48 or state.signals.shop_ema >= 0.24)
+            )
+            placing_block = bool((veto_placing or t_place >= 0.60) and s_score < 0.48 and t_shop < 0.32)
+
+            if cooldown_ok and now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi and not skel_hard_neg and not placing_block:
+                if rule_alert:
+                    det_conf = max(0.76, self.calibrator.adjust_score(float(max(det_conf, float(mm_p or 0.0), s_score, skel_prob)), alert_feats))
+                    is_alert = True
+                    disp_lbl = ALERT_MESSAGE
+                elif bag_direct_alert:
+                    det_conf = max(0.78, self.calibrator.adjust_score(float(max(s_score, state.signals.shop_ema, float(mm_p or 0.0), skel_prob)), alert_feats))
+                    is_alert = True
+                    disp_lbl = ALERT_MESSAGE
+                elif visual_hit or visual_sustained:
+                    det_conf = max(0.70, self.calibrator.adjust_score(float(max(s_score, s_peak, state.signals.shop_ema, float(mm_p or 0.0))), alert_feats))
+                    is_alert = True
+                    disp_lbl = ALERT_MESSAGE
+                elif mm_confirmed and now > state.own_return_suppress_until:
+                    det_conf = self.calibrator.adjust_score(float(mm_p or 0.72), alert_feats)
+                    is_alert = True
+                    disp_lbl = ALERT_MESSAGE
+
+            if not is_alert:
+                if disp_lbl == "Normal" and (state.shop_crop.streak >= 1 or s_score >= 0.35 or (mm_p is not None and mm_p >= eff_mm_thr - 0.14)):
+                    disp_lbl = "Elinde"
+                elif now <= state.own_return_suppress_until and out.get("own_returned"):
+                    disp_lbl = "Kendi esyasi"
+
+            # Record true continuous suspicion telemetry (matches live HUD & Admin Video Lab identically)
+            state.last_person_score = float(min(0.99, max(
+                float(det_conf) if is_alert else 0.0,
+                float(s_score),
+                float(state.signals.shop_ema),
+                float(mm_p or 0.0),
+                float(t_shop),
+                float(skel_prob) * 0.85,
+            )))
+            state.suspicion_score = max(state.suspicion_score * 0.7, state.last_person_score)
 
             # 4) Lightweight O(1) Fall / Faint Detection (aspect ratio + head drop + stillness)
             is_fall_alert = False
@@ -3038,6 +2771,7 @@ class ShopliftingDetector:
 
             if is_alert:
                 state.last_alert_time = now
+                state.shop_crop.reset()
                 alert_feats["raw_conf"] = det_conf
                 self._emit_alert(
                     frame=frame,
@@ -3086,10 +2820,7 @@ class ShopliftingDetector:
 
         if self._active_propagator is not None:
             self._active_propagator.update(propagator_items, now)
-        stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > 8.0]
-        for tid in stale:
-            del self.tracks[tid]
-            self._focus_until.pop(tid, None)
+        self._save_and_prune_tracks(now)
         self.fall_detector.prune(set(self.tracks.keys()))
         self.stats["person_count"] = len(xyxy_list)
         return annotated
@@ -3199,61 +2930,13 @@ class ShopliftingDetector:
             state.suspicion_score = max(0.0, state.suspicion_score - 0.04)
 
     def _extract_face_crop(self, body_crop: np.ndarray) -> np.ndarray:
-        bh, bw = body_crop.shape[:2]
-        got = self._infer_pose(body_crop)
-        if got is not None:
-            kps, confs = got
-            pts = []
-            for idx in (KP_NOSE, KP_L_EYE, KP_R_EYE, KP_L_EAR, KP_R_EAR):
-                if self._kp_ok(kps, confs, idx, 0.35):
-                    pts.append((float(kps[idx][0]), float(kps[idx][1])))
-            if len(pts) >= 2:
-                xs = [p[0] for p in pts]
-                ys = [p[1] for p in pts]
-                span_x = max(24.0, max(xs) - min(xs))
-                span_y = max(24.0, max(ys) - min(ys))
-                pad_x = span_x * 0.55
-                pad_y = span_y * 0.90
-                x1 = int(max(0, min(xs) - pad_x))
-                y1 = int(max(0, min(ys) - pad_y))
-                x2 = int(min(bw, max(xs) + pad_x))
-                y2 = int(min(bh, max(ys) + pad_y * 1.2))
-                crop = body_crop[y1:y2, x1:x2]
-                if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
-                    return crop
-        upper_h = max(32, int(bh * 0.45))
-        upper = body_crop[0:upper_h, 0:bw]
-        if self._yunet is not None and bw >= 20 and bh >= 20:
-            try:
-                self._yunet.setInputSize((bw, bh))
-                _, faces = self._yunet.detect(body_crop)
-                if faces is not None and len(faces) > 0:
-                    fx, fy, fw, fh = max(faces, key=lambda f: float(f[14]) if len(f) > 14 else float(f[2] * f[3]))[:4]
-                    pad_x, pad_y = int(fw * 0.25), int(fh * 0.25)
-                    x1, y1 = max(0, int(fx) - pad_x), max(0, int(fy) - pad_y)
-                    x2, y2 = min(bw, int(fx + fw) + pad_x), min(bh, int(fy + fh) + pad_y)
-                    crop = body_crop[y1:y2, x1:x2]
-                    if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
-                        return crop
-            except Exception:
-                pass
-        try:
-            if self.face_cascade is not None and not self.face_cascade.empty():
-                gray = cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY)
-                faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(28, 28))
-                if len(faces) > 0:
-                    fx, fy, fw, fh = max(faces, key=lambda f: f[2] * f[3])
-                    x1, y1 = max(0, fx - int(fw * 0.35)), max(0, fy - int(fh * 0.35))
-                    x2, y2 = min(bw, fx + fw + int(fw * 0.35)), min(upper_h, fy + fh + int(fh * 0.35))
-                    crop = upper[y1:y2, x1:x2]
-                    if crop.size > 0:
-                        return crop
-        except Exception:
-            pass
-        cx1, cx2 = int(bw * 0.15), int(bw * 0.85)
-        head_h = max(32, int(bh * 0.38))
-        fb = body_crop[0:head_h, cx1:cx2]
-        return fb if fb.size > 0 else upper
+        return extract_face_crop_safe(
+            body_crop,
+            infer_pose_fn=self._infer_pose,
+            kp_ok_fn=self._kp_ok,
+            yunet=self._yunet,
+            face_cascade=self.face_cascade,
+        )
 
     def _record_30s_clip_worker(self, event: Dict[str, Any], pre_frames: List[np.ndarray], out_path: Path) -> None:
         self._active_recordings += 1
@@ -3314,20 +2997,27 @@ class ShopliftingDetector:
     def record_alert_feedback(self, alert_id: str, verdict: str, false_alarm_reason: str = "") -> Optional[Dict[str, Any]]:
         v_low = str(verdict or "").strip().lower()
         store_verdict = "confirmed" if v_low == "keep_evidence" else verdict
-        result = self.alert_store.record_feedback(alert_id, store_verdict) if self.alert_store is not None else None
-        new_status = "keep_evidence" if v_low == "keep_evidence" else (
-            result["status"] if result else ("caught" if v_low in ("confirmed", "caught", "hirsizlik") else "false_alarm")
-        )
         matched: Optional[Dict[str, Any]] = None
         for item in self.alerts_history:
             if str(item.get("id", "")) == str(alert_id):
-                item["status"] = new_status
-                if false_alarm_reason:
-                    item["false_alarm_reason"] = false_alarm_reason
-                if v_low in ("confirmed", "caught", "hirsizlik", "keep_evidence"):
-                    item["keep_evidence"] = True
                 matched = item
                 break
+        result = self.alert_store.record_feedback(alert_id, store_verdict) if self.alert_store is not None else None
+        if result is None and matched is not None and self.alert_store is not None:
+            try:
+                self.alert_store.save_alert(matched)
+                result = self.alert_store.record_feedback(alert_id, store_verdict)
+            except OSError:
+                result = None
+        new_status = "keep_evidence" if v_low == "keep_evidence" else (
+            result["status"] if result else ("caught" if v_low in ("confirmed", "caught", "hirsizlik") else "false_alarm")
+        )
+        if matched is not None:
+            matched["status"] = new_status
+            if false_alarm_reason:
+                matched["false_alarm_reason"] = false_alarm_reason
+            if v_low in ("confirmed", "caught", "hirsizlik", "keep_evidence"):
+                matched["keep_evidence"] = True
         # Update Incident Case + structured false-alarm reason metadata
         try:
             self.incidents.record_feedback_meta(alert_id, verdict, reason=false_alarm_reason)
@@ -3402,6 +3092,9 @@ class ShopliftingDetector:
             "video_status": "recording",
             "video_duration_sec": 0.0,
             "status": "pending",
+            "signal_timeline": build_signal_timeline(confidence, reason, calib_features=calib_features, ts_str=ts.strftime("%d.%m.%Y %H:%M:%S")),
+            "calib_features": dict(calib_features) if calib_features else {},
+            "detect_latency_ms": float(self.stats.get("latency_ms", 0.0)),
         }
 
         # Group into KVKK-safe Incident Case (same shopper across aisles/session)

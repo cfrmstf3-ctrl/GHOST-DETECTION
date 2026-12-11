@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -244,12 +245,15 @@ def _letterbox(img: np.ndarray, new_h: int, new_w: int) -> Tuple[np.ndarray, flo
     return padded, r, float(left), float(top)
 
 
+_OV_COMPILED_CACHE_LOCK = threading.Lock()
+_OV_COMPILED_CACHE: Dict[Tuple[str, str, Optional[int]], Tuple[Any, int, int, str, Dict[int, str]]] = {}
+_ORT_SESSION_CACHE: Dict[Tuple[str, Optional[int]], Tuple[Any, str, int, int, str]] = {}
+
+
 class NativeYOLOModel:
     """Zero-Ultralytics native OpenVINO / ONNX Runtime YOLOv8 runner (Detect / Pose / Seg)."""
 
     def __init__(self, artifact_path: str, backend: str, target_imgsz: Optional[int] = None) -> None:
-        import threading
-
         self.artifact_path = Path(artifact_path)
         self.backend = backend
         self.target_imgsz = int(target_imgsz) if target_imgsz else None
@@ -282,6 +286,18 @@ class NativeYOLOModel:
 
         use_openvino = self.backend.startswith("openvino")
         if use_openvino:
+            cache_key = (str(self.artifact_path.resolve()), self.backend, self.target_imgsz)
+            with _OV_COMPILED_CACHE_LOCK:
+                cached = _OV_COMPILED_CACHE.get(cache_key)
+            if cached is not None:
+                compiled, ih, iw, task_c, names_c = cached
+                self._ov_compiled = compiled
+                self._ov_req = compiled.create_infer_request()
+                self.input_h, self.input_w = ih, iw
+                self.task = task_c
+                self.names = dict(names_c)
+                return
+
             import openvino as ov
 
             core = ov.Core()
@@ -315,38 +331,72 @@ class NativeYOLOModel:
                     self.task = "pose"
             self._ov_compiled = core.compile_model(model, "CPU", ov_cfg)
             self._ov_req = self._ov_compiled.create_infer_request()
+            if not self.names:
+                if "shoplift" in low_name:
+                    self.names = dict(DEFAULT_SHOP_NAMES)
+                elif self.task == "pose":
+                    self.names = {0: "person"}
+                else:
+                    self.names = dict(DEFAULT_COCO_NAMES)
+            with _OV_COMPILED_CACHE_LOCK:
+                _OV_COMPILED_CACHE[cache_key] = (
+                    self._ov_compiled,
+                    self.input_h,
+                    self.input_w,
+                    self.task,
+                    dict(self.names),
+                )
+            return
         else:
-            import onnxruntime as ort
-
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = cores
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            providers = ["CPUExecutionProvider"]
-            if "CUDAExecutionProvider" in ort.get_available_providers():
-                providers.insert(0, "CUDAExecutionProvider")
-            sess = ort.InferenceSession(str(self.artifact_path), sess_options=opts, providers=providers)
-            self._ort_session = sess
-            in0 = sess.get_inputs()[0]
-            self._ort_input_name = in0.name
-            if len(in0.shape) == 4:
-                if isinstance(in0.shape[2], int):
-                    self.input_h = int(in0.shape[2])
-                elif self.target_imgsz:
-                    self.input_h = self.target_imgsz
-                elif self.task == "pose":
-                    self.input_h = 192
-                if isinstance(in0.shape[3], int):
-                    self.input_w = int(in0.shape[3])
-                elif self.target_imgsz:
-                    self.input_w = self.target_imgsz
-                elif self.task == "pose":
-                    self.input_w = 192
-            if len(sess.get_outputs()) >= 2:
-                self.task = "segment"
+            ort_key = (str(self.artifact_path.resolve()), self.target_imgsz)
+            with _OV_COMPILED_CACHE_LOCK:
+                cached_ort = _ORT_SESSION_CACHE.get(ort_key)
+            if cached_ort is not None:
+                sess, in_name, ih, iw, task_c = cached_ort
+                self._ort_session = sess
+                self._ort_input_name = in_name
+                self.input_h, self.input_w = ih, iw
+                self.task = task_c
             else:
-                osh = sess.get_outputs()[0].shape
-                if len(osh) == 3 and isinstance(osh[1], int) and osh[1] == 56:
-                    self.task = "pose"
+                import onnxruntime as ort
+
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = cores
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                providers = ["CPUExecutionProvider"]
+                if "CUDAExecutionProvider" in ort.get_available_providers():
+                    providers.insert(0, "CUDAExecutionProvider")
+                sess = ort.InferenceSession(str(self.artifact_path), sess_options=opts, providers=providers)
+                self._ort_session = sess
+                in0 = sess.get_inputs()[0]
+                self._ort_input_name = in0.name
+                if len(in0.shape) == 4:
+                    if isinstance(in0.shape[2], int):
+                        self.input_h = int(in0.shape[2])
+                    elif self.target_imgsz:
+                        self.input_h = self.target_imgsz
+                    elif self.task == "pose":
+                        self.input_h = 192
+                    if isinstance(in0.shape[3], int):
+                        self.input_w = int(in0.shape[3])
+                    elif self.target_imgsz:
+                        self.input_w = self.target_imgsz
+                    elif self.task == "pose":
+                        self.input_w = 192
+                if len(sess.get_outputs()) >= 2:
+                    self.task = "segment"
+                else:
+                    osh = sess.get_outputs()[0].shape
+                    if len(osh) == 3 and isinstance(osh[1], int) and osh[1] == 56:
+                        self.task = "pose"
+                with _OV_COMPILED_CACHE_LOCK:
+                    _ORT_SESSION_CACHE[ort_key] = (
+                        self._ort_session,
+                        self._ort_input_name,
+                        self.input_h,
+                        self.input_w,
+                        self.task,
+                    )
 
         if not self.names:
             if "shoplift" in low_name:

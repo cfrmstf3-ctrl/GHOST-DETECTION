@@ -49,7 +49,7 @@ def compute_torso_signature(body_bgr: Optional[np.ndarray]) -> Optional[List[flo
         if norm > 1e-6:
             vec /= norm
         return [round(float(x), 4) for x in vec]
-    except Exception:
+    except (ImportError, cv2.error if "cv2" in globals() else OSError, ValueError, TypeError):
         return None
 
 
@@ -82,7 +82,7 @@ class IncidentCaseManager:
                 default["cases"] = dict(raw.get("cases") or {})
                 default["alert_meta"] = dict(raw.get("alert_meta") or {})
                 default["seq"] = int(raw.get("seq") or 0)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             pass
         return default
 

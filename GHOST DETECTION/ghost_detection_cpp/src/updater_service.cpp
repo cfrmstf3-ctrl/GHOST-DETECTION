@@ -32,13 +32,31 @@ static void try_start_service_or_fallback() {
     auto h = ghost::http_get(L"127.0.0.1", kPort, L"/health", 450);
     if (h.ok) return;
 
-    // 1) Try starting Windows Service GhostDetectionService
+    // 1) Check if Windows Service GhostDetectionService is installed / running (works even without admin rights!)
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (scm) {
-        SC_HANDLE svc = OpenServiceW(scm, L"GhostDetectionService", SERVICE_START | SERVICE_QUERY_STATUS);
-        if (svc) {
-            StartServiceW(svc, 0, nullptr);
-            CloseServiceHandle(svc);
+        SC_HANDLE svc_q = OpenServiceW(scm, L"GhostDetectionService", SERVICE_QUERY_STATUS);
+        if (svc_q) {
+            SERVICE_STATUS st = {};
+            bool installed_running = false;
+            if (QueryServiceStatus(svc_q, &st)) {
+                if (st.dwCurrentState == SERVICE_RUNNING || st.dwCurrentState == SERVICE_START_PENDING) {
+                    installed_running = true;
+                }
+            }
+            CloseServiceHandle(svc_q);
+            if (installed_running) {
+                CloseServiceHandle(scm);
+                return;
+            }
+            SC_HANDLE svc_s = OpenServiceW(scm, L"GhostDetectionService", SERVICE_START);
+            if (svc_s) {
+                StartServiceW(svc_s, 0, nullptr);
+                CloseServiceHandle(svc_s);
+                CloseServiceHandle(scm);
+                return;
+            }
+            // Service exists (stopped) but caller lacks admin rights to start it -> avoid duplicate console clash
             CloseServiceHandle(scm);
             return;
         }

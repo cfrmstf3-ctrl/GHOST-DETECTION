@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Ghost Detection Pro v2.2.0 — 1-Click Windows Release & Installer Packager.
+    Ghost Detection Pro — 1-Click Windows Release & Installer Packager.
     Prepares embedded CPython 3.12 runtime/, installs lean OpenVINO+ONNX+FastAPI deps,
     fetches ffmpeg.exe & cloudflared.exe (0 TL tunnel), optionally rebuilds C++ EXEs,
     compiles dist\GhostDetection_Setup.exe via Inno Setup 6, and optionally signs it.
@@ -35,7 +35,9 @@ $TempDir = Join-Path $Root "dist\_build_cache"
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $DistDir, $TempDir | Out-Null
 
-Write-Host "=== Ghost Detection Pro v2.2.0 Release Packager ===" -ForegroundColor Cyan
+$AppVerFile = Join-Path $Root "VERSION"
+$AppVer = if (Test-Path $AppVerFile) { (Get-Content $AppVerFile -Raw).Trim() } else { "2.3.0" }
+Write-Host "=== Ghost Detection Pro v$AppVer Release Packager ===" -ForegroundColor Cyan
 Write-Host "Root: $Root"
 
 # ---------------------------------------------------------------------------

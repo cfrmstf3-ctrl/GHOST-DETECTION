@@ -1,0 +1,525 @@
+"""Admin Panel Router: Auth/RBAC, Audit Log, Live Video Theft Lab, License Generator,
+Backup/Restore, Versioned Update/Rollback, and Multi-Store Fleet Management.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from license_manager import LICENSE_TIERS, verify_signed_license_key
+from server_state import state
+from system_setup import get_hardware_id
+
+router = APIRouter()
+
+
+class LoginPayload(BaseModel):
+    username: str = "admin"
+    password: str
+
+
+class UpsertUserPayload(BaseModel):
+    username: str
+    display_name: str = ""
+    role: str = "staff"
+    password: Optional[str] = None
+    active: bool = True
+
+
+class IssueLicensePayload(BaseModel):
+    customer_name: str
+    store_name: str = "Mağaza 1"
+    tier: str = "PRO"
+    days: int = 365
+    max_cameras: Optional[int] = None
+    hwid_bind: str = ""
+    notes: str = ""
+
+
+class VerifyLicensePayload(BaseModel):
+    license_key: str
+    hwid: str = ""
+
+
+class UpdateManifestPayload(BaseModel):
+    manifest: Dict[str, Any]
+
+
+class RollbackPayload(BaseModel):
+    snapshot_id: Optional[str] = None
+
+
+class RegisterStorePayload(BaseModel):
+    store_id: str
+    store_name: str
+    location: str = ""
+
+
+class StoreConfigPushPayload(BaseModel):
+    patch: Dict[str, Any]
+
+
+class FleetHeartbeatPayload(BaseModel):
+    store_id: str
+    payload: Dict[str, Any]
+
+
+# ---------------------------------------------------------------------------
+# 1. Authentication & Role Sessions
+# ---------------------------------------------------------------------------
+@router.post("/api/auth/login")
+async def api_auth_login(payload: LoginPayload):
+    if state.rbac is None:
+        return JSONResponse({"ok": False, "error": "RBAC hazır değil"}, status_code=503)
+    sess = state.rbac.authenticate(payload.username, payload.password)
+    if sess is None:
+        return JSONResponse({"ok": False, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
+    resp = JSONResponse({"ok": True, "session": sess})
+    resp.set_cookie(
+        key="ghost_rbac",
+        value=sess["token"],
+        httponly=True,
+        samesite="lax",
+        max_age=86400,
+        path="/",
+    )
+    return resp
+
+
+@router.post("/api/auth/logout")
+async def api_auth_logout(request: Request):
+    if state.rbac is not None:
+        tok = request.headers.get("X-RBAC-Token") or request.cookies.get("ghost_rbac")
+        state.rbac.logout(tok)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("ghost_rbac", path="/")
+    return resp
+
+
+@router.get("/api/auth/me")
+async def api_auth_me(request: Request):
+    sess = state.get_rbac_session(request)
+    return {"authenticated": sess is not None, "session": sess}
+
+
+# ---------------------------------------------------------------------------
+# 2. Users & Audit Log (Admin Only)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/users")
+async def api_admin_list_users(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {"ok": True, "users": state.rbac.list_users() if state.rbac else []}
+
+
+@router.post("/api/admin/users")
+async def api_admin_upsert_user(payload: UpsertUserPayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    res = state.rbac.upsert_user(
+        username=payload.username,
+        display_name=payload.display_name,
+        role=payload.role,
+        password=payload.password,
+        active=payload.active,
+        actor=sess["username"],
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@router.delete("/api/admin/users/{username}")
+async def api_admin_delete_user(username: str, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    res = state.rbac.delete_user(username, actor=sess["username"])
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@router.get("/api/admin/audit")
+async def api_admin_audit_log(
+    request: Request,
+    limit: int = Query(default=100),
+    action: str = Query(default=""),
+    actor: str = Query(default=""),
+):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {"ok": True, "entries": state.rbac.list_audit(limit=limit, action_prefix=action, actor=actor) if state.rbac else []}
+
+
+# ---------------------------------------------------------------------------
+# 3. Live Visual Theft Video Test Lab (Admin Only)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/video-lab/samples")
+async def api_video_lab_samples(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    samples = []
+    app_root = Path(__file__).resolve().parent.parent.parent
+    for folder in (app_root / "test_videolar" / "kisa_klipler" / "hirsizlik", app_root / "test_videolar" / "kisa_klipler" / "normal"):
+        if folder.is_dir():
+            label = "Hırsızlık Örneği" if folder.name == "hirsizlik" else "Normal Örnek"
+            for f in sorted(folder.glob("*.mp4"))[:10]:
+                samples.append({"name": f"{label} — {f.name}", "path": str(f.resolve()), "category": folder.name})
+    return {"ok": True, "samples": samples}
+
+
+@router.post("/api/admin/video-lab/start")
+async def api_video_lab_start(
+    request: Request,
+    file: Optional[UploadFile] = File(default=None),
+    sample_path: str = Form(default=""),
+    playback_speed: float = Form(default=1.0),
+    sensitivity: float = Form(default=0.65),
+):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.video_lab is None:
+        return JSONResponse({"ok": False, "error": "Video Test Laboratuvarı hazır değil"}, status_code=503)
+
+    if file is not None and file.filename:
+        raw = await file.read()
+        if not raw:
+            return JSONResponse({"ok": False, "error": "Yüklenen video dosyası boş."}, status_code=400)
+        job = state.video_lab.start_job(
+            video_bytes=raw,
+            filename=file.filename,
+            playback_speed=playback_speed,
+            sensitivity=sensitivity,
+        )
+    elif sample_path.strip():
+        sp = Path(sample_path.strip())
+        if not sp.is_file():
+            return JSONResponse({"ok": False, "error": "Seçilen örnek video bulunamadı."}, status_code=404)
+        job = state.video_lab.start_job(
+            existing_path=sp,
+            playback_speed=playback_speed,
+            sensitivity=sensitivity,
+        )
+    else:
+        return JSONResponse({"ok": False, "error": "Lütfen bir video dosyası yükleyin veya örnek video seçin."}, status_code=400)
+
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "video_lab.start",
+        target=job.job_id,
+        summary=f"Canli video testi baslatildi: {job.filename}",
+    )
+    return {"ok": True, "job": job.snapshot_status()}
+
+
+@router.get("/api/admin/video-lab/jobs")
+async def api_video_lab_jobs(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {"ok": True, "jobs": state.video_lab.list_jobs() if state.video_lab else []}
+
+
+@router.get("/api/admin/video-lab/{job_id}/status")
+async def api_video_lab_status(job_id: str, request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    job = state.video_lab.get_job(job_id) if state.video_lab else None
+    if job is None:
+        return JSONResponse({"ok": False, "error": "Test görevi bulunamadı"}, status_code=404)
+    return {"ok": True, "job": job.snapshot_status()}
+
+
+@router.post("/api/admin/video-lab/{job_id}/stop")
+async def api_video_lab_stop(job_id: str, request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    ok = state.video_lab.stop_job(job_id) if state.video_lab else False
+    return {"ok": ok}
+
+
+@router.get("/api/admin/video-lab/{job_id}/stream")
+async def api_video_lab_stream(job_id: str, request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    job = state.video_lab.get_job(job_id) if state.video_lab else None
+    if job is None:
+        return JSONResponse({"ok": False, "error": "Test görevi bulunamadı"}, status_code=404)
+
+    async def _mjpeg():
+        last_seq = -1
+        idle_ticks = 0
+        while idle_ticks < 200:
+            jpg = job.get_latest_jpeg()
+            if jpg and job.frame_seq != last_seq:
+                last_seq = job.frame_seq
+                idle_ticks = 0
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                    + jpg
+                    + b"\r\n"
+                )
+            elif job.status in ("completed", "stopped", "error") and last_seq >= 0:
+                if jpg:
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                        + jpg
+                        + b"\r\n"
+                    )
+                break
+            else:
+                idle_ticks += 1
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(_mjpeg(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+# ---------------------------------------------------------------------------
+# 4. Customer License Key Generator & Ledger (Admin Only)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/licenses")
+async def api_admin_list_licenses(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {
+        "ok": True,
+        "tiers": LICENSE_TIERS,
+        "licenses": state.license_ledger.list_licenses() if state.license_ledger else [],
+    }
+
+
+@router.post("/api/admin/licenses/issue")
+async def api_admin_issue_license(payload: IssueLicensePayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.license_ledger is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    rec = state.license_ledger.issue_license(
+        customer_name=payload.customer_name,
+        store_name=payload.store_name,
+        tier=payload.tier,
+        days=payload.days,
+        max_cameras=payload.max_cameras,
+        hwid_bind=payload.hwid_bind,
+        notes=payload.notes,
+        created_by=sess["username"],
+    )
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "license.issue",
+        target=rec["license_id"],
+        summary=f"Lisans uretildi: {rec['customer_name']} ({rec['tier']}, {rec['max_cameras']} cam)",
+    )
+    return {"ok": True, "license": rec}
+
+
+@router.post("/api/admin/licenses/{license_id}/revoke")
+async def api_admin_revoke_license(license_id: str, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    ok = state.license_ledger.revoke_license(license_id) if state.license_ledger else False
+    if ok:
+        state.rbac.record_audit(sess["username"], "admin", "license.revoke", target=license_id, summary="Lisans iptal edildi")
+    return {"ok": ok}
+
+
+@router.post("/api/admin/licenses/verify")
+async def api_admin_verify_license(payload: VerifyLicensePayload, request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.license_ledger and state.license_ledger.is_revoked(payload.license_key):
+        return {"ok": False, "error": "Lisans iptal edilmiş (revoked)."}
+    return verify_signed_license_key(payload.license_key, hwid=payload.hwid)
+
+
+# ---------------------------------------------------------------------------
+# 5. Verified Backup & Cross-PC Atomic Restore (Admin Only)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/backups")
+async def api_admin_list_backups(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {"ok": True, "backups": state.backup_mgr.list_backups() if state.backup_mgr else []}
+
+
+@router.post("/api/admin/backups/create")
+async def api_admin_create_backup(request: Request, include_media: bool = Query(default=False)):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.backup_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    res = state.backup_mgr.create_backup_bytes(include_media=include_media, source_hwid=get_hardware_id())
+    state.rbac.record_audit(sess["username"], "admin", "backup.create", target=res["filename"], summary=f"Yedek olusturuldu ({res['manifest']['file_count']} dosya)")
+    return Response(
+        content=res["bytes"],
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{res["filename"]}"'},
+    )
+
+
+@router.post("/api/admin/backups/restore")
+async def api_admin_restore_backup(request: Request, file: UploadFile = File(...)):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.backup_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    raw = await file.read()
+    res = state.backup_mgr.restore_backup_zip(raw, create_safety_backup=True)
+    if res.get("ok") and state.config_store and state.detector:
+        merged = state.config_store.load()
+        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+        state.detector.shelves = state.detector._load_shelves()
+        state.detector.calibrator._calibration = state.detector.calibrator._load_calibration()
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "backup.restore",
+        target=file.filename or "backup.zip",
+        summary=f"Yedek geri yukleme: ok={res.get('ok')} ({res.get('restored_count', 0)} dosya)",
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+# ---------------------------------------------------------------------------
+# 6. Coordinated Update & Atomic Rollback (Admin Only)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/updates/status")
+async def api_admin_update_status(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    return {"ok": True, "updates": state.update_mgr.status() if state.update_mgr else {}}
+
+
+@router.post("/api/admin/updates/snapshot")
+async def api_admin_create_snapshot(request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.update_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    snap = state.update_mgr.create_snapshot(label="manual")
+    state.rbac.record_audit(sess["username"], "admin", "update.snapshot", target=snap["snapshot_id"], summary="Geri alma anlik goruntusu olusturuldu")
+    return {"ok": True, "snapshot": snap}
+
+
+@router.post("/api/admin/updates/apply")
+async def api_admin_apply_update(payload: UpdateManifestPayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.update_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    res = state.update_mgr.apply_manifest(payload.manifest)
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "update.apply",
+        target=str(res.get("snapshot_id", "")),
+        summary=f"Guncelleme: ok={res.get('ok')} rollback={res.get('rolled_back')}",
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@router.post("/api/admin/updates/rollback")
+async def api_admin_rollback_update(request: Request, payload: Optional[RollbackPayload] = None):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.update_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    sid = payload.snapshot_id if payload else None
+    res = state.update_mgr.rollback(snapshot_id=sid)
+    if res.get("ok"):
+        state.rbac.record_audit(sess["username"], "admin", "update.rollback", target=str(res.get("snapshot_id", "")), summary="Onceki surum anlik goruntusune donuldu")
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+# ---------------------------------------------------------------------------
+# 7. Multi-Store Central Fleet Management (Metadata & Config Only, No Video)
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/fleet/stores")
+async def api_admin_fleet_stores(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.fleet_mgr is not None and state.ops_scheduler is not None:
+        # Refresh local store telemetry in registry automatically
+        hb = state.ops_scheduler.build_heartbeat_payload()
+        hb["tunnel_url"] = state.tunnel_mgr.public_url if (state.tunnel_mgr and state.tunnel_mgr.running) else ""
+        state.fleet_mgr.ingest_heartbeat(hb["hwid"], hb, is_local=True)
+    return {"ok": True, "stores": state.fleet_mgr.list_stores() if state.fleet_mgr else []}
+
+
+@router.post("/api/admin/fleet/stores")
+async def api_admin_fleet_register(payload: RegisterStorePayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.fleet_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    res = state.fleet_mgr.register_store(payload.store_id, payload.store_name, payload.location)
+    if res.get("ok"):
+        state.rbac.record_audit(sess["username"], "admin", "fleet.register", target=payload.store_id, summary=f"Magaza eklendi: {payload.store_name}")
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@router.post("/api/admin/fleet/stores/{store_id}/config")
+async def api_admin_fleet_push_config(store_id: str, payload: StoreConfigPushPayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.fleet_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    res = state.fleet_mgr.push_store_config(store_id, payload.patch)
+    if res.get("ok"):
+        # If target is THIS local store, apply immediately too!
+        if store_id == get_hardware_id() and state.config_store and state.detector:
+            merged = state.config_store.merge_partial(res["desired_config"])
+            state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+            state.fleet_mgr.ingest_heartbeat(store_id, {"applied_config_rev": res["desired_config_rev"]}, is_local=True)
+        state.rbac.record_audit(sess["username"], "admin", "fleet.push_config", target=store_id, summary=f"Magaza ayari gonderildi (rev={res['desired_config_rev']})")
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@router.delete("/api/admin/fleet/stores/{store_id}")
+async def api_admin_fleet_remove(store_id: str, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    ok = state.fleet_mgr.remove_store(store_id) if state.fleet_mgr else False
+    if ok:
+        state.rbac.record_audit(sess["username"], "admin", "fleet.remove", target=store_id, summary="Magaza kaydi silindi")
+    return {"ok": ok}
+
+
+@router.post("/api/admin/fleet/heartbeat")
+async def api_fleet_ingest_heartbeat(payload: FleetHeartbeatPayload):
+    """Lightweight text-only heartbeat intake from remote store PCs (never receives video)."""
+    if state.fleet_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    return state.fleet_mgr.ingest_heartbeat(payload.store_id, payload.payload, is_local=False)

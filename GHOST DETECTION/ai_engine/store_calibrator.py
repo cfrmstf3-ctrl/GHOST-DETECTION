@@ -75,7 +75,7 @@ class StoreAutoCalibrator:
             raw = json.loads(self.cal_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 default.update(raw)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             pass
         return default
 
@@ -100,8 +100,9 @@ class StoreAutoCalibrator:
         alert_id: str,
         verdict: str,
         alert_record: Optional[Dict[str, Any]] = None,
+        auto_apply: bool = False,
     ) -> Dict[str, Any]:
-        """Log verdict, archive hard-negative media locally, and auto-recalibrate when ready."""
+        """Log verdict, archive hard-negative media locally, and prepare calibration proposal."""
         v_norm = str(verdict or "").strip().lower()
         is_confirmed = v_norm in ("confirmed", "caught", "hirsizlik")
         label = 1 if is_confirmed else 0
@@ -135,9 +136,8 @@ class StoreAutoCalibrator:
         if alert_record:
             self._archive_hard_negative_media(alert_id, entry["verdict"], alert_record, entry)
 
-        # Auto-recalibrate locally when enough samples exist
         samples = self._load_samples()
-        if len(samples) >= 6:
+        if auto_apply and len(samples) >= 6:
             return self.recalibrate()
         with self._lock:
             self._calibration["total_samples"] = len(samples)
@@ -169,7 +169,7 @@ class StoreAutoCalibrator:
                 json.dumps(meta, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-        except Exception:
+        except OSError:
             pass
 
     def _load_samples(self) -> List[Dict[str, Any]]:
@@ -185,7 +185,7 @@ class StoreAutoCalibrator:
                 if isinstance(obj, dict) and "id" in obj and "label" in obj:
                     # Latest verdict for an alert_id wins
                     by_id[str(obj["id"])] = obj
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             return []
         return list(by_id.values())
 

@@ -1,0 +1,33 @@
+{
+  "utc": "2026-12-11T11:41:01Z",
+  "version": "2.3.0",
+  "checks": {
+    "shipping_binaries": {
+      "ok": true,
+      "missing": []
+    },
+    "service_boot": {
+      "ok": true,
+      "boot_sec": 2.02
+    },
+    "camera_attach": {
+      "ok": true
+    },
+    "alert_and_kvkk": {
+      "ok": true,
+      "alert_id": "225382d3"
+    },
+    "admin_backup_and_diagnostics": {
+      "ok": true,
+      "backup_bytes": 5671
+    },
+    "graceful_shutdown": {
+      "ok": true,
+      "exit_code": 0
+    },
+    "clean_uninstall": {
+      "ok": true
+    }
+  },
+  "ok": true
+}

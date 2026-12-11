@@ -1,4 +1,4 @@
-"""Ghost Detection v2.1.0 - Persistent Local Storage, Windows DPAPI, Rotating Logs & Telegram.
+"""Ghost Detection Pro - Persistent Local Storage, Windows DPAPI, Rotating Logs & Telegram.
 
 All persistent data lives outside the installation directory under:
   %ProgramData%\\Ghost Detection\\
@@ -25,7 +25,7 @@ import secrets
 import threading
 from typing import Any, Dict, Optional
 
-APP_VERSION = "2.1.0"
+from version import APP_VERSION, CONFIG_SCHEMA_VERSION
 
 _RTSP_CRED_RE = re.compile(r"(rtsp[s]?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
 _TG_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{25,}\b")
@@ -150,7 +150,7 @@ def get_data_root() -> Path:
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
         return prog_data
-    except Exception:
+    except OSError:
         fallback = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Ghost Detection"
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
@@ -178,7 +178,7 @@ class _RedactFilter(logging.Filter):
             msg = record.getMessage()
             record.msg = redact_secrets(msg)
             record.args = ()
-        except Exception:
+        except (TypeError, ValueError, AttributeError):
             pass
         return True
 
@@ -224,8 +224,8 @@ def load_or_create_api_token(data_root: Optional[Path] = None) -> str:
             tok = dpapi_unprotect(token_file.read_text(encoding="utf-8").strip())
             if len(tok) >= 32:
                 return tok
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError):
+            get_engine_logger(data_root).warning("Kayitli API token cozulemedi; yeni token uretiliyor.")
     tok = secrets.token_hex(32)  # 32 random bytes -> 64 hex chars
     token_file.write_text(dpapi_protect(tok), encoding="utf-8")
     return tok
@@ -256,6 +256,7 @@ def tier_from_sensitivity(val: float) -> str:
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "version": APP_VERSION,
+    "config_schema_version": CONFIG_SCHEMA_VERSION,
     "first_run_done": True,
     "cameras_discovered": False,
     "source": "0",
@@ -289,7 +290,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "retention_hours": 48,              # KVKK nightly auto-purge for unconfirmed clips (24-72h)
     "heartbeat_url": "",                # Optional remote fleet health endpoint (text-only every 5 min)
     "update_manifest_url": "",          # Optional off-hours silent model update manifest URL
-    "cloudflare_tunnel_enabled": False, # Free zero-port Cloudflare Tunnel for 4G/5G mobile clip streaming
+    "cloudflare_tunnel_enabled": True,  # Free zero-port Cloudflare Tunnel for 4G/5G mobile access (no same-Wi-Fi needed)
     "cloudflare_tunnel_token": "",      # Optional free named tunnel token (leave blank for trycloudflare.com)
     "cloudflare_custom_url": "",        # Optional custom domain if using named tunnel
     "performance_profile": "balanced",  # "eco" (eski PC) | "balanced" | "pro"
@@ -323,7 +324,8 @@ class ConfigStore:
             return cfg
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError) as exc:
+            get_engine_logger(self.dirs["root"]).warning("settings.json okunamadi, varsayilan yukleniyor: %s", exc)
             return cfg
         if not isinstance(raw, dict):
             return cfg
@@ -334,7 +336,8 @@ class ConfigStore:
                 if base_k in DEFAULT_SETTINGS and isinstance(v, str) and v:
                     try:
                         cfg[base_k] = dpapi_unprotect(v)
-                    except Exception:
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        get_engine_logger(self.dirs["root"]).warning("DPAPI alani cozulemedi (%s): %s", base_k, exc)
                         cfg[base_k] = DEFAULT_SETTINGS[base_k]
             elif k in DEFAULT_SETTINGS and k not in _SECRET_FIELDS:
                 cfg[k] = v
@@ -445,7 +448,7 @@ def send_telegram_alert_async(
                 resp = requests.post(url, json={"chat_id": cid, "text": caption}, timeout=6.0)
             if resp.status_code >= 400 and logger is not None:
                 logger.warning("Telegram bildirimi reddedildi (HTTP %s)", resp.status_code)
-        except Exception as exc:
+        except (OSError, ValueError, ImportError) as exc:
             if logger is not None:
                 logger.warning("Telegram bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
 

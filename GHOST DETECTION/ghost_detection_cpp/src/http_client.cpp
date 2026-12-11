@@ -105,7 +105,7 @@ static HttpResponse do_request(
     HttpResponse res;
 
     HINTERNET hSession = WinHttpOpen(
-        L"GhostDetectionCpp/2.1.0",
+        L"GhostDetectionCpp/2.3.0",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -194,7 +194,7 @@ bool stream_mjpeg(
     const std::function<void(std::vector<uint8_t>&&)>& on_frame
 ) {
     HINTERNET hSession = WinHttpOpen(
-        L"GhostDetectionCpp/2.1.0",
+        L"GhostDetectionCpp/2.3.0",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -298,7 +298,7 @@ bool ws_listen(
     const std::function<void(const std::string&)>& on_message
 ) {
     HINTERNET hSession = WinHttpOpen(
-        L"GhostDetectionCpp/2.1.0",
+        L"GhostDetectionCpp/2.3.0",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,

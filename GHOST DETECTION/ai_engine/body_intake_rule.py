@@ -250,10 +250,13 @@ class _WristTrack:
 
     # Own-item origin tracking (non-sticky: clears cleanly when episode ends!)
     in_own_ready: bool = False
+    in_own_frames: int = 0
     just_returned_own: bool = False
     kendinden_start_ts: float = -1.0
     kendinden_drop_start_ts: float = -1.0
     kendinden_drop_xy: Optional[Tuple[float, float]] = None
+    kendinden_shelf_start_ts: float = -1.0
+    kendinden_shelf_item_checked: bool = False
 
     # Slow outside grasp tracking (BOS -> DISARDAN)
     grasp_start_ts: float = -1.0
@@ -269,10 +272,13 @@ class _WristTrack:
     def reset_to_bos(self, just_returned_own: bool = False) -> None:
         self.state = "BOS"
         self.in_own_ready = False
+        self.in_own_frames = 0
         self.just_returned_own = just_returned_own
         self.kendinden_start_ts = -1.0
         self.kendinden_drop_start_ts = -1.0
         self.kendinden_drop_xy = None
+        self.kendinden_shelf_start_ts = -1.0
+        self.kendinden_shelf_item_checked = False
         self.grasp_start_ts = -1.0
         self.grasp_dwell = 0.0
         self.inside_window.clear()
@@ -288,11 +294,13 @@ class BodyIntakeState:
     left: _WristTrack = field(default_factory=lambda: _WristTrack(side="L"))
     right: _WristTrack = field(default_factory=lambda: _WristTrack(side="R"))
 
-    # Episode-scoped bag box (detected ONCE when DISARDAN starts, shifted along anchor)
+    # Episode-scoped bag box, searched at grasp and retried during a later hand-to-bag reach.
     candidate_bag_box: Optional[Tuple[int, int, int, int]] = None
     _bag_anchor_mode: str = "body"  # "body" | "L" | "R"
     _bag_anchor_ref: Optional[Tuple[float, float]] = None
     candidate_checked: bool = False
+    candidate_check_attempts: int = 0
+    last_candidate_check_ts: float = -1e9
     candidate_phone_found: bool = False
     phone_suppress_until: float = -1e9
 
@@ -310,13 +318,15 @@ class BodyIntakeState:
         self.candidate_bag_box = None
         self._bag_anchor_ref = None
         self.candidate_checked = False
+        self.candidate_check_attempts = 0
+        self.last_candidate_check_ts = -1e9
         self.candidate_phone_found = False
         self.source = ""
         self.outside_duration = 0.0
         self.last_zone_label = "BOS"
 
     def suppress_phone(self, now: float, duration: float = 4.0) -> None:
-        """Called when the one-shot 160px crop detects a phone: silence episode & hold 4s."""
+        """Silence the current episode when a candidate crop identifies a phone."""
         self.candidate_phone_found = True
         self.phone_suppress_until = max(self.phone_suppress_until, float(now) + float(duration))
         self.reset_episode()
@@ -420,6 +430,28 @@ class BodyIntakeState:
                 wt.reset_to_bos(just_returned_own=True)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False, "own_returned": True}
 
+            # A hand that began at the body may then reach a shelf, fridge, or display and take a store item.
+            # Trigger an item/object check once the hand slows outside body (even when no shelf polygon is drawn).
+            if (in_shelf or not has_shelf) and outside_far and is_slow:
+                if wt.kendinden_shelf_start_ts < 0.0:
+                    wt.kendinden_shelf_start_ts = now
+                needs_item_check = (
+                    (now - wt.kendinden_shelf_start_ts) >= grasp_min_sec
+                    and not wt.kendinden_shelf_item_checked
+                )
+                if needs_item_check:
+                    wt.kendinden_shelf_item_checked = True
+                    return {
+                        "state": "KENDINDEN",
+                        "needs_bag_check": False,
+                        "needs_item_check": True,
+                        "alert": False,
+                        "cashier_reset": False,
+                    }
+            else:
+                wt.kendinden_shelf_start_ts = -1.0
+                wt.kendinden_shelf_item_checked = False
+
             # Placing own item outside and separating from drop spot -> back to BOS!
             if outside_far and is_slow:
                 if wt.kendinden_drop_start_ts < 0.0:
@@ -446,8 +478,12 @@ class BodyIntakeState:
                 wt.grasp_start_ts = -1.0
                 wt.grasp_dwell = 0.0
                 if not wt.just_returned_own:
-                    wt.in_own_ready = True
+                    wt.in_own_frames += 1
+                    # Require >= 2 consecutive own-zone frames (or inside bag) so brief arm grazing before reaching a fridge never blocks detection
+                    if in_bag or wt.in_own_frames >= 2:
+                        wt.in_own_ready = True
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+            wt.in_own_frames = 0
 
             # Hand is NOT inside own zone now:
             if wt.just_returned_own and outside_far:
@@ -527,6 +563,22 @@ class BodyIntakeState:
         wt.reset_to_bos(just_returned_own=False)
         return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
+    def mark_external_source(self, side: str, now: float) -> None:
+        """Reclassify an own-origin hand as carrying only after an item is seen at a shelf."""
+        track = self.left if side == "L" else self.right
+        if track.state != "KENDINDEN":
+            return
+        track.state = "DISARDAN"
+        track.disardan_start_ts = float(now)
+        track.inside_window.clear()
+        track.touched_cashier = False
+        track.in_own_ready = False
+        track.kendinden_shelf_start_ts = -1.0
+        track.kendinden_shelf_item_checked = False
+        track.bag_checked = True
+        self.source = "DISARDAN"
+        self.last_zone_label = "DISARDAN"
+
     def update(
         self,
         now: float,
@@ -579,8 +631,10 @@ class BodyIntakeState:
                 "display_label": self._label_for_state(self.last_zone_label),
                 "needs_bag_check": False,
                 "needs_candidate_check": False,
+                "needs_item_check": False,
                 "bag_crop_center": crop_center,
                 "candidate_wrist_xy": crop_center,
+                "active_item_side": "",
                 "active_bag_side": "",
                 "alert": False,
                 "cashier_reset": False,
@@ -591,6 +645,7 @@ class BodyIntakeState:
         any_cashier = any(o["cashier_reset"] for _, o in outputs)
         any_own_returned = any(o.get("own_returned", False) for _, o in outputs)
         bag_req = next(((s, o) for s, o in outputs if o["needs_bag_check"]), None)
+        item_req = next(((s, o) for s, o in outputs if o.get("needs_item_check", False)), None)
 
         # Priority summary state for screen label: GIZLI > DISARDAN ("Elinde") > KENDINDEN ("Kendi esyasi") > BOS
         if any_alert:
@@ -611,9 +666,29 @@ class BodyIntakeState:
             self.candidate_bag_box = None
             self._bag_anchor_ref = None
             self.candidate_checked = False
+            self.candidate_check_attempts = 0
+            self.last_candidate_check_ts = -1e9
 
-        needs_bag = (bag_req is not None) and (not self.candidate_checked)
         active_bag_side = bag_req[0] if bag_req is not None else ""
+        retry_due = False
+        if bag_req is None and self.candidate_bag_box is None and 0 < self.candidate_check_attempts < 3:
+            retry_options = []
+            for side, wrist_track in (("L", self.left), ("R", self.right)):
+                if wrist_track.state != "DISARDAN" or wrist_track.prev_xy is None:
+                    continue
+                wx, wy = wrist_track.prev_xy
+                distance = _dist_to_rect(wx, wy, geom.pocket_rect)
+                if distance <= max(32.0, 0.9 * geom.torso_w):
+                    retry_options.append((distance, side))
+            if retry_options and (now - self.last_candidate_check_ts) >= 0.65:
+                active_bag_side = min(retry_options)[1]
+                retry_due = True
+
+        needs_bag = ((bag_req is not None) and (not self.candidate_checked)) or retry_due
+        active_wrist = self.left if active_bag_side == "L" else self.right
+        candidate_wrist = active_wrist.prev_xy if active_bag_side else None
+        item_side = item_req[0] if item_req is not None else ""
+        item_wrist = self.left if item_side == "L" else self.right
 
         return {
             "state": dom_state,
@@ -622,9 +697,12 @@ class BodyIntakeState:
             "display_label": self._label_for_state(dom_state),
             "needs_bag_check": needs_bag,
             "needs_candidate_check": needs_bag,
-            "bag_crop_center": crop_center,
-            "candidate_wrist_xy": crop_center,
+            "needs_item_check": item_req is not None,
+            "bag_crop_center": candidate_wrist or crop_center,
+            "candidate_wrist_xy": candidate_wrist or crop_center,
             "active_bag_side": active_bag_side,
+            "active_item_side": item_side,
+            "item_crop_center": item_wrist.prev_xy if item_side and item_wrist.prev_xy else crop_center,
             "alert": any_alert,
             "cashier_reset": any_cashier,
             "own_returned": any_own_returned,

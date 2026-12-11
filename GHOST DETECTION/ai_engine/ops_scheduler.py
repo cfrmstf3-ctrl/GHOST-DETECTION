@@ -15,7 +15,10 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
+import urllib.error
 import urllib.request
+
+from version import APP_VERSION
 
 
 class EdgeOpsScheduler:
@@ -78,8 +81,9 @@ class EdgeOpsScheduler:
         if not self._stop.wait(10.0):
             try:
                 self.run_kvkk_cleanup()
-            except Exception:
-                pass
+            except (OSError, ValueError) as exc:
+                if self._logger:
+                    self._logger.warning("Baslangic KVKK temizligi hatasi: %s", exc)
         while not self._stop.is_set():
             now = time.time()
             # 1) 5-minute text-only health heartbeat
@@ -87,15 +91,17 @@ class EdgeOpsScheduler:
                 self._last_heartbeat_ts = now
                 try:
                     self.send_heartbeat()
-                except Exception:
-                    pass
+                except (OSError, urllib.error.URLError, ValueError) as exc:
+                    if self._logger:
+                        self._logger.warning("Periyodik heartbeat hatasi: %s", exc)
             # 2) KVKK cleanup every 4 hours (and at 03:00 night window)
             if now - self._last_cleanup_ts >= 14400.0:
                 self._last_cleanup_ts = now
                 try:
                     self.run_kvkk_cleanup()
-                except Exception:
-                    pass
+                except (OSError, ValueError) as exc:
+                    if self._logger:
+                        self._logger.warning("Periyodik KVKK temizligi hatasi: %s", exc)
             # 3) Silent off-hours model update check around 03:30 local time
             lt = datetime.now()
             day_key = lt.strftime("%Y-%m-%d")
@@ -103,8 +109,9 @@ class EdgeOpsScheduler:
                 self._last_update_day = day_key
                 try:
                     self.check_silent_update()
-                except Exception:
-                    pass
+                except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
+                    if self._logger:
+                        self._logger.warning("Gece guncelleme kontrol hatasi: %s", exc)
             self._stop.wait(30.0)
 
     # ------------------------------------------------------------------
@@ -125,8 +132,9 @@ class EdgeOpsScheduler:
                     if pv:
                         try:
                             protected_paths.add(str(Path(pv).resolve()))
-                        except Exception:
-                            pass
+                        except OSError as exc:
+                            if self._logger:
+                                self._logger.debug("Korunmus dosya yolu cozulemedi (%s): %s", pv, exc)
 
         if self._alerts_dir.is_dir():
             for p in self._alerts_dir.iterdir():
@@ -140,8 +148,9 @@ class EdgeOpsScheduler:
                     if p.stat().st_mtime < cutoff:
                         p.unlink(missing_ok=True)
                         deleted_files += 1
-                except Exception:
-                    pass
+                except OSError as exc:
+                    if self._logger:
+                        self._logger.warning("KVKK dosyasi silinemedi (%s): %s", p.name, exc)
 
         utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._lock:
@@ -177,7 +186,7 @@ class EdgeOpsScheduler:
                     hr = int(ts[11:13])
                     if 0 <= hr < 24:
                         hourly[hr] += 1
-                except Exception:
+                except ValueError:
                     pass
             fr = str(a.get("false_alarm_reason", "") or "").strip()
             if fr:
@@ -223,12 +232,12 @@ class EdgeOpsScheduler:
         try:
             import psutil
             ram_gb = round(psutil.Process().memory_info().rss / (1024.0 ** 3), 2)
-        except Exception:
+        except (ImportError, OSError):
             pass
         return {
             "hwid": self._get_hwid(),
             "store_name": str(cfg.get("store_name", "Mağaza 1")),
-            "version": str(st.get("version", "2.2.0")),
+            "version": str(st.get("version", APP_VERSION)),
             "profile": str(st.get("performance_profile", "balanced")),
             "cpu_pct": float(hw.get("cpu_pct", 0.0)),
             "ram_pct": float(hw.get("ram_pct", 0.0)),
@@ -252,18 +261,22 @@ class EdgeOpsScheduler:
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "User-Agent": "GhostDetection-Heartbeat/2.2"},
+                    headers={"Content-Type": "application/json", "User-Agent": f"GhostDetection-Heartbeat/{APP_VERSION}"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=4.0) as resp:
                     ok = 200 <= resp.status < 300
-            except Exception:
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 ok = False
+                if self._logger:
+                    self._logger.warning("Heartbeat gonderimi basarisiz: %s", exc)
         if self._on_heartbeat is not None:
             try:
                 fb_ok = self._on_heartbeat(payload)
-            except Exception:
+            except (OSError, urllib.error.URLError, ValueError, RuntimeError) as exc:
                 fb_ok = False
+                if self._logger:
+                    self._logger.warning("Firebase heartbeat callback hatasi: %s", exc)
         combined_ok = ok if ok is not None else fb_ok
         with self._lock:
             self.status["last_heartbeat_utc"] = payload["utc"]
@@ -317,8 +330,10 @@ class EdgeOpsScheduler:
             msg = f"{len(updated)} model sessizce güncellendi: {', '.join(updated)}" if updated else "Tüm modeller güncel."
             if updated and self._on_model_updated:
                 self._on_model_updated()
-        except Exception as exc:
+        except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError, TimeoutError) as exc:
             msg = f"Güncelleme kontrolü başarısız: {exc}"
+            if self._logger:
+                self._logger.warning("%s", msg)
         with self._lock:
             self.status["last_update_check_utc"] = utc_now
             self.status["last_update_result"] = msg

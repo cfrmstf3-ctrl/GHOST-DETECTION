@@ -47,6 +47,19 @@ GHOST DETECTION/ghost_detection_cpp/build/
 *.obj
 *.o
 
+# Flutter / Dart build artifacts
+GHOST DETECTION/ghost_mobile_app/build/
+GHOST DETECTION/ghost_mobile_app/.dart_tool/
+GHOST DETECTION/ghost_mobile_app/.flutter-plugins-dependencies
+GHOST DETECTION/ghost_mobile_app/pubspec.lock
+GHOST DETECTION/ghost_mobile_app/android/local.properties
+GHOST DETECTION/ghost_mobile_app/android/gradlew
+GHOST DETECTION/ghost_mobile_app/android/gradlew.bat
+GHOST DETECTION/ghost_mobile_app/android/gradle/
+GHOST DETECTION/ghost_mobile_app/ios/Flutter/
+GHOST DETECTION/ghost_mobile_app/ios/Runner/GeneratedPluginRegistrant.h
+GHOST DETECTION/ghost_mobile_app/ios/Runner/GeneratedPluginRegistrant.m
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

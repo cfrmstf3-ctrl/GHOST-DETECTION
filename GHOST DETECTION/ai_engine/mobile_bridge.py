@@ -16,7 +16,10 @@ import subprocess
 import threading
 import time
 from typing import Any, Dict, List, Optional
+import urllib.error
 import urllib.request
+
+from version import APP_VERSION
 
 
 # ---------------------------------------------------------------------------
@@ -27,9 +30,10 @@ class CloudflareTunnelManager:
 
     _TRY_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
 
-    def __init__(self, app_dir: Optional[Path] = None, logger: Any = None) -> None:
+    def __init__(self, app_dir: Optional[Path] = None, logger: Any = None, on_url_ready: Any = None) -> None:
         self._app_dir = Path(app_dir) if app_dir else Path(__file__).resolve().parent.parent
         self._logger = logger
+        self._on_url_ready = on_url_ready
         self._proc: Optional[subprocess.Popen] = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -84,8 +88,10 @@ class CloudflareTunnelManager:
             threading.Thread(target=self._watch_output, daemon=True, name="ghost-cloudflared").start()
             if self._logger:
                 self._logger.info("Cloudflare Tunnel baslatildi (mod=%s).", self._mode)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             self.error = f"Cloudflare Tunnel baslatilamadi: {exc}"
+            if self._logger:
+                self._logger.error("Cloudflare Tunnel baslatma hatasi: %s", exc)
             self.running = False
         return self.status()
 
@@ -99,12 +105,20 @@ class CloudflareTunnelManager:
                     break
                 m = self._TRY_RE.search(line)
                 if m:
+                    url_found = m.group(1).rstrip("/")
                     with self._lock:
-                        self.public_url = m.group(1).rstrip("/")
+                        self.public_url = url_found
                     if self._logger:
-                        self._logger.info("Cloudflare Tunnel hazir: %s", self.public_url)
-        except Exception:
-            pass
+                        self._logger.info("Cloudflare Tunnel hazir: %s", url_found)
+                    if self._on_url_ready is not None:
+                        try:
+                            self._on_url_ready(url_found)
+                        except (OSError, ValueError, RuntimeError) as cb_exc:
+                            if self._logger:
+                                self._logger.warning("Tunnel URL bildirim callback hatasi: %s", cb_exc)
+        except (OSError, ValueError) as exc:
+            if self._logger:
+                self._logger.warning("Cloudflare Tunnel cikti okuyucu durdu: %s", exc)
         finally:
             with self._lock:
                 self.running = False
@@ -117,15 +131,39 @@ class CloudflareTunnelManager:
             try:
                 proc.terminate()
                 proc.wait(timeout=2.0)
-            except Exception:
+            except (OSError, subprocess.TimeoutExpired):
                 try:
                     proc.kill()
-                except Exception:
+                except OSError:
                     pass
         with self._lock:
             self.running = False
             self.public_url = ""
             self._mode = "off"
+
+    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
+        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
+        if not self.configured or not store_id or not tunnel_url:
+            return
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            if not oauth:
+                return
+            fields = {
+                "tunnel_url": str(tunnel_url).rstrip("/"),
+                "tunnel_updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            if store_name:
+                fields["store_name"] = store_name
+            self._write_firestore_doc(
+                oauth,
+                f"stores/{store_id}",
+                fields,
+                update_mask=tuple(fields.keys()),
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
@@ -220,8 +258,10 @@ class FirebasePushBridge:
                     self._sa = data
                     self._project_id = str(data["project_id"])
                     return True
-            except Exception as exc:
+            except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
                 self.last_error = str(exc)
+                if self._logger:
+                    self._logger.warning("Firebase service account okunamadi: %s", exc)
             return False
 
     def save_service_account_json(self, raw_json: str) -> Dict[str, Any]:
@@ -233,7 +273,7 @@ class FirebasePushBridge:
             self.sa_path.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
             self.reload()
             return {"ok": True, "project_id": self._project_id}
-        except Exception as exc:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
             return {"ok": False, "error": f"JSON ayristirma hatasi: {exc}"}
 
     @property
@@ -265,8 +305,9 @@ class FirebasePushBridge:
                 self._access_token = str(creds.token)
                 self._token_exp = time.time() + 3300.0
                 return self._access_token
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            if self._logger:
+                self._logger.warning("Cloudflare Tunnel cikti okuyucu durdu: %s", exc)
 
         try:
             import base64
@@ -388,8 +429,10 @@ class FirebasePushBridge:
                     with urllib.request.urlopen(req, timeout=5.0):
                         pass
                     self.last_push_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                except Exception as exc:
+                except (urllib.error.URLError, OSError, TimeoutError) as exc:
                     self.last_error = str(exc)
+                    if self._logger:
+                        self._logger.warning("FCM bildirim gonderimi basarisiz: %s", exc)
 
             # 2) Sync text-only document to Cloud Firestore Spark (0 bytes of video uploaded!)
             if store_id and aid:
@@ -440,7 +483,7 @@ class FirebasePushBridge:
         fields = {
             "hwid": str(payload.get("hwid", store_id)),
             "store_name": str(payload.get("store_name", "Mağaza 1")),
-            "version": str(payload.get("version", "2.2.0")),
+            "version": str(payload.get("version", APP_VERSION)),
             "profile": str(payload.get("profile", "balanced")),
             "cpu_pct": str(payload.get("cpu_pct", 0.0)),
             "ram_pct": str(payload.get("ram_pct", 0.0)),
@@ -469,6 +512,7 @@ class FirebasePushBridge:
                 "ram_pct": fields["ram_pct"],
                 "license_status": fields["license_status"],
                 "version": fields["version"],
+                "tunnel_url": str(payload.get("tunnel_url", "")),
             },
         )
         ok_store = self.last_error == ""
@@ -497,8 +541,34 @@ class FirebasePushBridge:
             )
             with urllib.request.urlopen(req, timeout=5.0):
                 pass
-        except Exception as exc:
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
             self.last_error = str(exc)
+            if self._logger:
+                self._logger.warning("Firestore yazma hatasi (%s): %s", doc_path, exc)
+
+    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
+        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
+        if not self.configured or not store_id or not tunnel_url:
+            return
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            if not oauth:
+                return
+            fields = {
+                "tunnel_url": str(tunnel_url).rstrip("/"),
+                "tunnel_updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            if store_name:
+                fields["store_name"] = store_name
+            self._write_firestore_doc(
+                oauth,
+                f"stores/{store_id}",
+                fields,
+                update_mask=tuple(fields.keys()),
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def status(self) -> Dict[str, Any]:
         return {

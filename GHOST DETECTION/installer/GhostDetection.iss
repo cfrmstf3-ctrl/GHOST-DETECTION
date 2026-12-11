@@ -1,5 +1,5 @@
 #define MyAppName "Ghost Detection Pro"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.3.0"
 #define MyAppPublisher "Ghost Detection Security"
 #define MyServiceName "GhostDetectionService"
 
@@ -19,6 +19,9 @@ OutputBaseFilename=GhostDetection_Setup
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\ghost_logo.ico
+CloseApplications=force
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -40,12 +43,14 @@ Source: "..\ghost_detection_cpp\build\GhostDetection.exe"; DestDir: "{app}"; Fla
 ; Optional zero-cost Cloudflare Tunnel binary (place cloudflared.exe next to installer before compiling to auto-bundle)
 Source: "..\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\ghost_logo.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\ghost_logo.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\KURULUM.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Standalone Embedded CPython 3.12 Runtime (Zero system Python dependency)
-Source: "..\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\runtime\*"; DestDir: "{app}\runtime"; Excludes: "*.whl"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Native C++17 AVX2 Core Runtime DLL (auto-falls back to SSE2 Python path on older CPUs)
 Source: "..\ai_engine\ghost_native_core.dll"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -54,7 +59,22 @@ Source: "..\ai_engine\ghost_native_core.dll"; DestDir: "{app}\ai_engine"; Flags:
 Source: "..\ai_engine\web_ui\*"; DestDir: "{app}\ai_engine\web_ui"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Shipping Python AI Engine Modules ONLY
+Source: "..\VERSION"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ai_engine\version.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\app_storage.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\auth_rbac.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\license_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\backup_restore.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\update_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\health_monitor.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\calibration_advisor.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\video_lab.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\fleet_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\camera_adapter.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\detector_models.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\evidence_pipeline.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\server_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\routers\*.py"; DestDir: "{app}\ai_engine\routers"; Flags: ignoreversion
 Source: "..\ai_engine\body_intake_rule.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\camera_discovery.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\detector.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -101,8 +121,8 @@ Source: "..\ai_engine\yolov8n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\
 Source: "..\ai_engine\yolov8n_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; IconFilename: "{app}\ghost_logo.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; IconFilename: "{app}\ghost_logo.ico"; Tasks: desktopicon
 
 [Run]
 ; 1) Register Windows Background Service (starts automatically even before user login)
@@ -124,3 +144,65 @@ Filename: "{app}\updater_service.exe"; Parameters: "--open-setup"; Description: 
 Filename: "sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopGhostSvc"
 Filename: "sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden; RunOnceId: "DelGhostSvc"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ghost Detection Pro LAN (8080)"""; Flags: runhidden; RunOnceId: "DelGhostFw"
+
+[Code]
+procedure StopGhostProcessesAndService();
+var
+  ResultCode: Integer;
+  SysDir: String;
+  AppDir: String;
+  PsCmd: String;
+begin
+  SysDir := ExpandConstant('{sys}');
+  AppDir := ExpandConstant('{app}');
+
+  { 1) Disable service start & auto-recovery BEFORE stopping so SCM never respawns core_engine.exe }
+  Exec(SysDir + '\sc.exe', 'config {#MyServiceName} start= disabled', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\sc.exe', 'failureflag {#MyServiceName} 0', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\sc.exe', 'failure {#MyServiceName} reset= 86400 actions= ""', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  { 2) Synchronously stop service }
+  Exec(SysDir + '\net.exe', 'stop {#MyServiceName} /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\sc.exe', 'stop {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  { 3) Kill UI/watchdogs FIRST so nothing respawns core_engine.exe, then kill engine & tunnel trees }
+  Exec(SysDir + '\taskkill.exe', '/F /T /IM GhostDetection.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\taskkill.exe', '/F /T /IM updater_service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\taskkill.exe', '/F /T /IM core_engine.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\taskkill.exe', '/F /T /IM cloudflared.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  { 4) Remove old service registration }
+  Exec(SysDir + '\sc.exe', 'delete {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  { 5) Poll up to 10s until all target-folder processes exit and core_engine.exe handle is fully released }
+  PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command "' +
+    '$dir = ''' + AppDir + '''; ' +
+    'for ($i = 0; $i -lt 30; $i++) { ' +
+      'Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+      '$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $PID }); ' +
+      'foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+      '$alive = @(Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared -ErrorAction SilentlyContinue); ' +
+      'if ($alive.Count -eq 0 -and $procs.Count -eq 0) { ' +
+        '$ce = Join-Path $dir ''core_engine.exe''; ' +
+        'if (-not (Test-Path $ce)) { break }; ' +
+        'try { Remove-Item -LiteralPath $ce -Force -ErrorAction Stop; break } catch {} ' +
+      '}; ' +
+      'Start-Sleep -Milliseconds 300 ' +
+    '}"';
+  Exec(SysDir + '\WindowsPowerShell\v1.0\powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  StopGhostProcessesAndService();
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    StopGhostProcessesAndService();
+  end;
+end;

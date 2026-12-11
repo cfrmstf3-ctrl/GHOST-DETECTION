@@ -1,0 +1,44 @@
+[project]
+name = "ghost-detection-pro"
+version = "2.3.0"
+description = "Local-first AI retail shoplifting warning engine, Win32 desktop shell, and remote-ready staff mobile companion."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["ai_engine"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-q --tb=short"
+
+[tool.ruff]
+line-length = 140
+target-version = "py312"
+src = ["ai_engine", "scripts"]
+exclude = [
+    ".venv",
+    "runtime",
+    "dist",
+    "build",
+    "ghost_mobile_app",
+    "HAZIR_YOLO_DATASET",
+    "test_videolar",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "BLE"]
+ignore = ["E501", "B008"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+files = [
+    "ai_engine/version.py",
+    "ai_engine/auth_rbac.py",
+    "ai_engine/license_manager.py",
+    "ai_engine/backup_restore.py",
+    "ai_engine/update_manager.py",
+    "ai_engine/health_monitor.py",
+    "ai_engine/calibration_advisor.py",
+    "ai_engine/fleet_manager.py",
+]

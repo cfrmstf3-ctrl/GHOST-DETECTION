@@ -1,7 +1,7 @@
 name: ghost_mobile_app
 description: Ghost Detection Pro — Sıfır maliyetli (FCM + Firestore + Yerel PC / Cloudflare Tunnel) mağaza personeli mobil uyarı uygulaması.
 publish_to: "none"
-version: 2.2.0+1
+version: 2.3.0+2
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -28,3 +28,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png

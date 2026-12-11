@@ -1,5 +1,5 @@
-/* Self-contained offline QR Code SVG encoder (ISO/IEC 18004 Byte Mode, EC Level M, Versions 1..6)
-   Zero external CDN or internet required. */
+/* Self-contained offline QR Code encoder (ISO/IEC 18004 Byte Mode, EC Level M, Versions 1..15)
+   Zero external CDN or internet required. Supports Canvas & SVG/div targets. */
 (function (root) {
   const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
   for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 285; }
@@ -31,31 +31,58 @@
     return res;
   }
 
-  // Version tables (EC Level M): [dataBytes, ecPerBlock, blocks, alignPositions]
+  function bchVersionInfo(ver) {
+    let d = ver << 12;
+    const g = 0x1f25;
+    for (let i = 17; i >= 12; i--) {
+      if ((d >> i) & 1) d ^= g << (i - 12);
+    }
+    return (ver << 12) | d;
+  }
+
+  // ISO/IEC 18004 EC Level M tables (Versions 1..15, up to 415 data bytes)
+  // g1/g2: [blockCount, dataBytesPerBlock]
   const VERSIONS = [
     null,
-    { cap: 16, ec: 10, blocks: 1, align: [] },
-    { cap: 28, ec: 16, blocks: 1, align: [6, 18] },
-    { cap: 44, ec: 26, blocks: 1, align: [6, 22] },
-    { cap: 64, ec: 18, blocks: 2, align: [6, 26] },
-    { cap: 86, ec: 24, blocks: 2, align: [6, 30] },
-    { cap: 108, ec: 16, blocks: 4, align: [6, 34] },
+    { cap: 16,  ec: 10, g1: [1, 16], g2: [0, 0],  align: [] },
+    { cap: 28,  ec: 16, g1: [1, 28], g2: [0, 0],  align: [6, 18] },
+    { cap: 44,  ec: 26, g1: [1, 44], g2: [0, 0],  align: [6, 22] },
+    { cap: 64,  ec: 18, g1: [2, 32], g2: [0, 0],  align: [6, 26] },
+    { cap: 86,  ec: 24, g1: [2, 43], g2: [0, 0],  align: [6, 30] },
+    { cap: 108, ec: 16, g1: [4, 27], g2: [0, 0],  align: [6, 34] },
+    { cap: 124, ec: 18, g1: [4, 31], g2: [0, 0],  align: [6, 22, 38] },
+    { cap: 154, ec: 22, g1: [2, 38], g2: [2, 39], align: [6, 24, 42] },
+    { cap: 182, ec: 22, g1: [3, 36], g2: [2, 37], align: [6, 26, 46] },
+    { cap: 216, ec: 26, g1: [4, 43], g2: [1, 44], align: [6, 28, 50] },
+    { cap: 254, ec: 30, g1: [1, 50], g2: [4, 51], align: [6, 30, 54] },
+    { cap: 290, ec: 22, g1: [6, 36], g2: [2, 37], align: [6, 32, 58] },
+    { cap: 334, ec: 22, g1: [8, 37], g2: [1, 38], align: [6, 34, 62] },
+    { cap: 365, ec: 24, g1: [4, 40], g2: [5, 41], align: [6, 26, 46, 66] },
+    { cap: 415, ec: 24, g1: [5, 41], g2: [5, 42], align: [6, 26, 48, 70] },
   ];
 
   function encodeQR(text) {
-    const bytes = new TextEncoder().encode(text);
+    const bytes = new TextEncoder().encode(String(text || ""));
     let ver = 1;
-    while (ver < VERSIONS.length && bytes.length + 2 > VERSIONS[ver].cap) ver++;
+    while (ver < VERSIONS.length) {
+      const cBits = ver >= 10 ? 16 : 8;
+      const overheadBits = 4 + cBits;
+      const maxPayloadBytes = Math.floor((VERSIONS[ver].cap * 8 - overheadBits) / 8);
+      if (bytes.length <= maxPayloadBytes) break;
+      ver++;
+    }
     if (ver >= VERSIONS.length) ver = VERSIONS.length - 1;
     const info = VERSIONS[ver];
     const size = ver * 4 + 17;
+    const cBits = ver >= 10 ? 16 : 8;
+    const maxPayloadBytes = Math.floor((info.cap * 8 - 4 - cBits) / 8);
 
-    // Bit buffer: Mode 0100 (Byte), 8-bit length, payload, terminator, pad bytes
+    // Bit buffer: Mode 0100 (Byte), 8/16-bit length, payload, terminator, pad bytes
     const bits = [];
     const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
     pushBits(0b0100, 4);
-    const take = Math.min(bytes.length, info.cap - 2);
-    pushBits(take, 8);
+    const take = Math.min(bytes.length, maxPayloadBytes);
+    pushBits(take, cBits);
     for (let i = 0; i < take; i++) pushBits(bytes[i], 8);
     const maxBits = info.cap * 8;
     for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
@@ -66,23 +93,35 @@
     const data = new Uint8Array(info.cap);
     for (let i = 0; i < info.cap; i++) {
       let b = 0;
-      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i * 8 + j];
+      for (let j = 0; j < 8; j++) b = (b << 1) | (bits[i * 8 + j] || 0);
       data[i] = b;
     }
 
-    // Split into blocks + RS error correction + interleave
-    const blkSize = Math.floor(info.cap / info.blocks);
+    // Split into Group 1 & Group 2 blocks + RS ECC + strict ISO/IEC 18004 interleaving
     const dataBlocks = [], ecBlocks = [];
-    for (let b = 0; b < info.blocks; b++) {
-      const slice = data.slice(b * blkSize, (b + 1) * blkSize);
-      dataBlocks.push(slice);
-      ecBlocks.push(rsRemainder(slice, info.ec));
+    let offset = 0;
+    for (const [cnt, sz] of [info.g1, info.g2]) {
+      for (let b = 0; b < cnt; b++) {
+        const slice = data.slice(offset, offset + sz);
+        offset += sz;
+        dataBlocks.push(slice);
+        ecBlocks.push(rsRemainder(slice, info.ec));
+      }
     }
+    const maxDataLen = Math.max(info.g1[1], info.g2[1] || 0);
     const codewords = [];
-    for (let i = 0; i < blkSize; i++) for (let b = 0; b < info.blocks; b++) codewords.push(dataBlocks[b][i]);
-    for (let i = 0; i < info.ec; i++) for (let b = 0; b < info.blocks; b++) codewords.push(ecBlocks[b][i]);
+    for (let i = 0; i < maxDataLen; i++) {
+      for (let b = 0; b < dataBlocks.length; b++) {
+        if (i < dataBlocks[b].length) codewords.push(dataBlocks[b][i]);
+      }
+    }
+    for (let i = 0; i < info.ec; i++) {
+      for (let b = 0; b < ecBlocks.length; b++) {
+        codewords.push(ecBlocks[b][i]);
+      }
+    }
 
-    const mat = Array.from({ length: size }, () => new Int8Array(size)); // 0 empty, 1 dark, -1 light
+    const mat = Array.from({ length: size }, () => new Int8Array(size));
     const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
     const setF = (r, c, dark) => {
       if (r < 0 || c < 0 || r >= size || c >= size) return;
@@ -107,10 +146,10 @@
 
     // Timing patterns
     for (let i = 8; i < size - 8; i++) { setF(6, i, (i & 1) === 0); setF(i, 6, (i & 1) === 0); }
-    // Alignment patterns
+    // Alignment patterns (skip ONLY the 3 finder-pattern corners, NEVER timing-line centers like (6, 24)!)
     for (const ar of info.align) {
       for (const ac of info.align) {
-        if (isFunc[ar][ac]) continue;
+        if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= size - 9) || (ar >= size - 9 && ac <= 8)) continue;
         for (let dr = -2; dr <= 2; dr++) {
           for (let dc = -2; dc <= 2; dc++) {
             setF(ar + dr, ac + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
@@ -128,6 +167,17 @@
       setF(8, size - 1 - i, false);
       setF(size - 1 - i, 8, false);
     }
+    // Version >= 7 BCH(18, 6) version info blocks
+    if (ver >= 7) {
+      const vbits = bchVersionInfo(ver);
+      for (let i = 0; i < 18; i++) {
+        const dark = ((vbits >> i) & 1) === 1;
+        const r = Math.floor(i / 3);
+        const c = size - 11 + (i % 3);
+        setF(r, c, dark);
+        setF(c, r, dark);
+      }
+    }
 
     // Place data bits in zig-zag columns, apply mask 0: (r + c) % 2 === 0
     let bitIdx = 0;
@@ -142,13 +192,13 @@
           let bit = 0;
           if (bitIdx < totalBits) bit = (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
           bitIdx++;
-          if (((r + c) & 1) === 0) bit ^= 1; // Mask pattern 0
+          if (((r + c) & 1) === 0) bit ^= 1;
           mat[r][c] = bit ? 1 : -1;
         }
       }
     }
 
-    // Format info for EC Level M (00) + Mask 0 (000) -> 5-bit data = 00000 -> BCH + mask 0x5412 = 0x5412
+    // Format info for EC Level M (00) + Mask 0 (000) -> 0x5412
     const fmt = 0x5412;
     for (let i = 0; i <= 5; i++) setF(8, i, ((fmt >> (14 - i)) & 1) === 1);
     setF(8, 7, ((fmt >> 8) & 1) === 1);
@@ -161,9 +211,33 @@
     return { size, mat };
   }
 
+  root.encodeGhostQRMatrix = encodeQR;
+
   root.renderGhostQR = function (container, text, pxSize) {
+    if (!container) return;
     const { size, mat } = encodeQR(text);
     const pad = 4, total = size + pad * 2;
+    if (container.tagName && container.tagName.toUpperCase() === "CANVAS") {
+      const sz = pxSize || container.width || 220;
+      const scale = Math.max(2, Math.floor(sz / total));
+      const realPx = total * scale;
+      container.width = realPx;
+      container.height = realPx;
+      container.style.width = sz + "px";
+      container.style.height = sz + "px";
+      const ctx = container.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, realPx, realPx);
+        ctx.fillStyle = "#090d16";
+        for (let r = 0; r < size; r++) {
+          for (let c = 0; c < size; c++) {
+            if (mat[r][c] === 1) ctx.fillRect((c + pad) * scale, (r + pad) * scale, scale, scale);
+          }
+        }
+      }
+      return;
+    }
     let d = "";
     for (let r = 0; r < size; r++) {
       for (let c = 0; c < size; c++) {
@@ -173,4 +247,7 @@
     const sz = pxSize || 220;
     container.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="${sz}" height="${sz}" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" style="border-radius:12px;background:#ffffff;display:block"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#090d16"/></svg>`;
   };
+
+  // Alias expected by app.js and setup.html
+  root.drawQrCode = root.renderGhostQR;
 })(window);

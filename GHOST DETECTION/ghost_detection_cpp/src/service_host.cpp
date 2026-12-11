@@ -35,6 +35,8 @@ static SERVICE_STATUS g_svc_status = {};
 static std::atomic<bool> g_stop_req{false};
 static HANDLE g_stop_event = nullptr;
 static HANDLE g_child_proc = nullptr;
+static HANDLE g_job_obj = nullptr;
+static HANDLE g_singleton_mutex = nullptr;
 
 static std::wstring get_exe_dir() {
     wchar_t buf[MAX_PATH] = {};
@@ -75,20 +77,34 @@ static void report_status(DWORD state, DWORD win32_exit = NO_ERROR, DWORD wait_h
     SetServiceStatus(g_svc_handle, &g_svc_status);
 }
 
+static void ensure_job_object() {
+    if (g_job_obj) return;
+    g_job_obj = CreateJobObjectW(nullptr, nullptr);
+    if (!g_job_obj) return;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(g_job_obj, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+}
+
 static void stop_child_gracefully(int port) {
     std::wstring tok = ghost::read_dpapi_token_file(get_data_root() + L"\\config\\api_token.dpapi");
     if (!tok.empty()) {
         ghost::set_api_token(tok);
-        ghost::http_post_json(L"127.0.0.1", port, L"/shutdown", "{}", 1800);
+        ghost::http_post_json(L"127.0.0.1", port, L"/shutdown", "{}", 1200);
     }
     if (g_child_proc) {
-        if (WaitForSingleObject(g_child_proc, 4000) != WAIT_OBJECT_0) {
-            svc_log("Motor 4 sn icinde durmadi; TerminateProcess uygulaniyor.");
+        if (WaitForSingleObject(g_child_proc, 2200) != WAIT_OBJECT_0) {
+            svc_log("Motor 2.2 sn icinde durmadi; TerminateProcess/Job uygulaniyor.");
             TerminateProcess(g_child_proc, 0);
+            if (g_job_obj) TerminateJobObject(g_job_obj, 0);
             WaitForSingleObject(g_child_proc, 1000);
         }
         CloseHandle(g_child_proc);
         g_child_proc = nullptr;
+    }
+    if (g_job_obj) {
+        CloseHandle(g_job_obj);
+        g_job_obj = nullptr;
     }
 }
 
@@ -130,6 +146,8 @@ static bool launch_engine_child(int port) {
         svc_log("HATA: CreateProcessW basarisiz.");
         return false;
     }
+    ensure_job_object();
+    if (g_job_obj) AssignProcessToJobObject(g_job_obj, pi.hProcess);
     g_child_proc = pi.hProcess;
     CloseHandle(pi.hThread);
     svc_log("AI motoru baslatildi (port=" + std::to_string(port) + ").");
@@ -187,9 +205,21 @@ int wmain(int argc, wchar_t** argv) {
         else if (wcscmp(argv[i], L"--port") == 0 && i + 1 < argc) port = _wtoi(argv[++i]);
     }
     if (console_mode) {
+        g_singleton_mutex = CreateMutexW(nullptr, TRUE, L"Global\\GhostDetectionCoreSupervisor");
+        if (!g_singleton_mutex) g_singleton_mutex = CreateMutexW(nullptr, TRUE, L"Local\\GhostDetectionCoreSupervisor");
+        if (g_singleton_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(g_singleton_mutex);
+            return 0;
+        }
+        auto h = ghost::http_get(L"127.0.0.1", port, L"/health", 400);
+        if (h.ok) {
+            if (g_singleton_mutex) CloseHandle(g_singleton_mutex);
+            return 0;
+        }
         g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         supervisor_loop(port);
         if (g_stop_event) CloseHandle(g_stop_event);
+        if (g_singleton_mutex) CloseHandle(g_singleton_mutex);
         return 0;
     }
 

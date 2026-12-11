@@ -257,28 +257,10 @@ def get_hardware_id() -> str:
 
 
 def validate_license_key(key: str, hwid: str) -> Dict[str, Any]:
-    """Validate offline enterprise license key or 14-day trial activation."""
-    cleaned = re.sub(r"\s+", "", str(key or "")).upper()
-    if not cleaned or cleaned in ("TRIAL", "DENEME", "DEMO"):
-        return {
-            "ok": True,
-            "edition": "14 Günlük Mağaza Deneme Lisansı",
-            "key_masked": "TRIAL-14D",
-            "hwid": hwid,
-            "activated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-    # Accept standard enterprise format GP-XXXX-XXXX-XXXX or GHOST-XXXX-XXXX-XXXX (min 12 alnum)
-    alnum = re.sub(r"[^A-Z0-9]", "", cleaned)
-    if len(alnum) < 12:
-        return {"ok": False, "error": "Lisans anahtarı en az 12 karakter olmalıdır (veya deneme için boş bırakın)."}
-    masked = f"{cleaned[:5]}••••{cleaned[-4:]}"
-    return {
-        "ok": True,
-        "edition": "Ghost Detection Pro — Mağaza Lisansı",
-        "key_masked": masked,
-        "hwid": hwid,
-        "activated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+    """Validate cryptographically signed offline customer license key or 14-day trial activation."""
+    from license_manager import verify_signed_license_key
+
+    return verify_signed_license_key(key, hwid=hwid)
 
 
 # ---------------------------------------------------------------------------
@@ -587,15 +569,18 @@ class PairedDeviceManager:
                 dc["has_fcm"] = bool(dc.get("fcm_token"))
                 dc.pop("fcm_token", None)
                 devs.append(dc)
-        mob_url = f"{lan_base}/mobile?pair={quote(code, safe='')}"
-        if tunnel_url:
-            mob_url += f"&tunnel={quote(tunnel_url, safe='')}"
+        # Prefer public HTTPS tunnel URL as primary QR base when active so phones work on 4G/5G (no same-Wi-Fi needed!)
+        primary_base = tunnel_url.rstrip("/") if tunnel_url else lan_base
+        mob_url = f"{primary_base}/mobile?pair={quote(code, safe='')}&lan={quote(lan_base, safe='')}"
+        if tunnel_url and primary_base != tunnel_url.rstrip("/"):
+            mob_url += f"&tunnel={quote(tunnel_url.rstrip('/'), safe='')}"
         if store_id:
             mob_url += f"&store={quote(store_id, safe='')}"
         return {
             "lan_ip": lan_ip,
             "lan_url": lan_base,
             "tunnel_url": tunnel_url,
+            "remote_ready": bool(tunnel_url),
             "store_id": store_id,
             "port": int(port),
             "pair_code": code,

@@ -139,7 +139,12 @@ class AlertStore:
         else:
             return None
 
-        fb_user = os.environ.get("USERNAME") or getpass.getuser() or "unknown"
+        fb_user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+        if not fb_user:
+            try:
+                fb_user = getpass.getuser()
+            except (ImportError, OSError, KeyError):
+                fb_user = "GhostService"
         fb_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         with self._lock, closing(self._connect()) as conn:

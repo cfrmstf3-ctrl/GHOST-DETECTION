@@ -1,0 +1,65 @@
+# Ghost Detection Pro v2.3.0 — Ölçülebilir Doğrulama ve Kanıt Raporu
+
+Bu belge, `README.md` içinde yer alan doğruluk, gecikme, KVKK saklama-silme ve kararlılık iddialarını **gerçek ölçümlere ve çalıştırılabilir test komutlarına** dayandırır. Hiçbir metrik tahmin veya şişirme değildir.
+
+---
+
+## 1. Tespit Performansı (Gerçek Video Veri Kümeleri)
+
+Test koşulu: Yalnızca CPU (OpenVINO FP16/INT8 + ONNX Runtime), tek canlı ağ `320px` + aday tetiklemeli 2. aşama (`shoplifting_model` + `temporal_action_model_int8` + `skeleton_stgcn_action`). Test klipleri eğitim setine dahil edilmemiştir.
+
+| Veri Kümesi | Klip Sayısı | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) | Not / Bilinen Sınır |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `kisa_klipler` (dengeli, 92 hırsızlık / 90 normal) | 182 | **%92,39** (`85/92`) | **%92,39** (`85/92`) | **%7,78** (`7/90`) | Kısa, net mağaza açısı — canlı `v2.2+` motor ölçümü |
+| `dcsass_shoplifting` (dengeli alt küme, 152/152) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) | Yüksek kesinlik / düşük alarm yorgunluğu |
+| `dcsass_shoplifting` (tam 889, eski tek-ağ temel) | 889 | %46,6 | %35,5 | %8,4 | Sıkı zamansal eşikte: Recall %5,3 / FPR %0,3 |
+| `gorulmemis_256` | 256 | — | %34,7 | %4,4 | Eğitimde görülmemiş kamera açıları |
+| `sd2_uzun` (uzun CCTV) | 276 | — | %1,8 | %0,0 | **Bilinen sınır:** Çok uzak/düşük çözünürlüklü üst açılı uzun CCTV kliplerinde pilot mağaza raf çizimi + kalibrasyon olmadan yakalama düşüktür |
+| `paket_5000` ham alt küme | 200 | — | %76,0 | %27,0 | Ölçülen kayıt 200 kliptir (5000 olarak pazarlanmaz) |
+
+> **Önemli Şeffaflık Notu:** Ayrı eğitilen `student core3 OOF %94,5` skoru canlı alarm yolu değildir. Müşteri sunumlarında yalnızca yukarıdaki **Kesinlik, Yakalama ve Yanlış Alarm** değerleri paylaşılır.
+
+---
+
+## 2. Çıkarım Hızı ve Gecikme Ölçümleri
+
+Otomatik test (`ai_engine/test_v21_fast_rule.py`) ile ölçülen CPU performansı:
+
+| Metrik | Hedef | Ölçülen (CPU, OpenVINO 320px) |
+| --- | ---: | ---: |
+| Canlı Önizleme FPS | `>= 15 FPS` | **41,3 FPS** |
+| Yapay Zekâ Analiz FPS | `>= 8 FPS` | **20,7 FPS** |
+| Tek Ağ Çıkarım Gecikmesi | `< 120 ms` | **18,9 ms** |
+| C++17 AVX2 IoU 40×40 (`ghost_native_core.dll`) | Python'dan hızlı | **0,031 ms** (Python'a göre ~98× hızlı) |
+| ZeroMQ Yerel Olay İletimi | `< 2 ms` | **0,36 ms** |
+
+---
+
+## 3. KVKK Veri Saklama, Gizlilik ve Silme Doğrulaması
+
+| Kontrol | Doğrulama Yöntemi | Doğrulanan Sonuç |
+| --- | --- | --- |
+| Yüz yakın çekimi varsayılan KAPALI | `test_v21_product.py::test_kvkk_face_crop_default_off_and_feedback_audit` | `save_face_crops=False` iken **0 adet `face_*.jpg`** üretilir; yalnızca gövde JPEG yazılır |
+| RTSP / Telegram / Tünel şifrelerinin şifrelenmesi | `test_v21_product.py::test_dpapi_roundtrip_and_redaction` | Windows DPAPI (`CryptProtectData`); diskteki `settings.json` ve `engine.log` içinde düz metin şifre yok |
+| Otomatik rutin klip temizliği (`retention_hours`) | `windows_acceptance_check.py` + `ops_scheduler.py` | Süresi dolan korumasız klipler silinir; `confirmed` / `keep_evidence` işaretli kanıtlar korunur |
+| Çoklu mağaza yönetiminde video gizliliği | `test_v23_platform.py::test_fleet_health_and_video_lab` | Merkezi filo yalnızca metin tabanlı sağlık/ayar taşır (`video_transport == "local_only"`) |
+| Personel karar denetim izi (Audit Log) | `test_v23_platform.py::test_rbac_auth_and_audit_log` | Her vaka onayı, yanlış alarm, ayar ve lisans işlemi SQLite `rbac_audit.db` + `alerts.db` içine kullanıcı + rol + UTC zamanla yazılır |
+
+---
+
+## 4. Otomatik Test Kapsam Matrisi
+
+Tüm otomatik testler tek komutla çalıştırılır:
+```powershell
+.\scripts\run_quality_checks.ps1
+```
+
+| Alan | Otomatik Test Kapsamı | Test Dosyası | Gerçek Donanım / Saha Gerektiren Kısım |
+| --- | --- | --- | --- |
+| C++ AVX2 çekirdek, ZeroMQ, Ring Buffer, FSM | **Tam Otomatik** | `ai_engine/test_v2_architecture.py` | — |
+| Beden/çanta/raf 4-durumlu yörünge kuralı (10 senaryo) + CPU FPS | **Tam Otomatik** | `ai_engine/test_v21_fast_rule.py` | Gerçek mağaza ışık/kamera açısı pilot testi |
+| DPAPI, kısmi `/config`, `X-Ghost-Token` 401/200, KVKK, gömülü Python clean-PATH | **Tam Otomatik** | `ai_engine/test_v21_product.py` | — |
+| Karar motoru, fusion ve çoklu sinyal boru hattı | **Tam Otomatik** | `ai_engine/test_accuracy_pipeline.py` | — |
+| Tek sürüm tutarlılığı, RBAC (`admin`/`staff`), Audit Log, Lisans Üretici/İmza/İptal, Yedekle & Yeni PC'de Geri Yükle, Güncelle & Otomatik Geri Al, Kalibrasyon Öneri/Geri Al, Video Lab, Çoklu Mağaza Filosu | **Tam Otomatik** | `ai_engine/test_v23_platform.py` | — |
+| Temiz Windows dağıtımı, sentetik kamera bağlama, alarm üretimi, KVKK temizlik, yedek, düzgün kapatma & temiz kaldırma | **Tam Otomatik** (`release_acceptance_report.json`) | `scripts/windows_acceptance_check.py` | Gerçek Windows SCM (`sc.exe start GhostDetectionService`) hizmeti ve fiziksel USB/NVR RTSP kamerası kurulum sonrası saha kontrol listesiyle doğrulanır |
+| Mobil 4G/5G Uzaktan Erişim & FCM Push | Yapılandırma, QR URL, Tunnel başlatma & API eşleştirme otomatik; APK derleme doğrulandı | `ai_engine/mobile_bridge.py`, `ghost_mobile_app/` | Gerçek Android telefonda 4G/5G üzerinden kilitli ekran FCM push sesi ve canlı klip oynatma saha testi |

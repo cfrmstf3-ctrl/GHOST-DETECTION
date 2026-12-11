@@ -3,1013 +3,584 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Ghost Detection Pro — Yerel Güvenlik Paneli</title>
+  <title>Ghost Detection Pro — Mağaza Güvenlik Paneli</title>
+  <link rel="icon" type="image/png" href="/web_assets/favicon.png">
   <link rel="stylesheet" href="/web_assets/style.css">
 </head>
 <body>
-<div class="shell">
-  <!-- LEFT NAVIGATION RAIL -->
-  <aside class="rail">
-    <div class="brand">
-      <div class="brand-logo">G</div>
-      <div>
-        <h1>GHOST DETECTION</h1>
-        <p id="brandStore">Pro 2.2 • Yerel Edge</p>
-      </div>
-    </div>
+  <a class="skip-link" href="#mainContent">Ana içeriğe geç</a>
 
-    <div class="nav-sec">YÖNETİM PANELİ</div>
-    <button class="nav-btn active" data-page="live">Canlı İzleme</button>
-    <button class="nav-btn" data-page="events">Olaylar & Kanıtlar <span class="nav-badge" id="navPending" style="display:none">0</span></button>
-    <button class="nav-btn" data-page="cases">Vakalar & Günlük Rapor</button>
-    <button class="nav-btn" data-page="cameras">Kameralar & Video</button>
-    <button class="nav-btn" data-page="zones">Bölgeler & Maskeleme</button>
-    <button class="nav-btn" data-page="devices">Çalışan Telefonları (QR)</button>
-    <button class="nav-btn" data-page="settings">Ayarlar & Kalibrasyon</button>
-    <button class="nav-btn" data-page="system">Sistem Sağlığı</button>
-
-    <div class="engine-card">
-      <div style="display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:6px">
-        <span id="engDot" style="width:9px;height:9px;border-radius:50%;background:var(--amber)"></span>
-        <span id="engLabel">Bağlanıyor…</span>
-      </div>
-      <div id="engMeta" style="color:var(--muted);font-size:11.5px;margin-bottom:4px">OpenVINO • Yerel</div>
-      <div id="engKvkk" style="color:var(--green);font-weight:700;font-size:11px">KVKK: Yüz kaydı kapalı</div>
-    </div>
-  </aside>
-
-  <!-- MAIN AREA -->
-  <div class="main">
-    <header class="topbar">
-      <div class="topbar-title">
-        <h2 id="pageTitle">Canlı İzleme</h2>
-        <p id="pageSub">Kameralar, otomatik yüksek çözünürlüklü kişi yakınlaştırma ve anlık uyarılar</p>
-      </div>
-      <div class="topbar-right">
-        <span class="pill pill-green" id="topCamPill"><span class="dot"></span>0/0 kamera</span>
-        <span class="pill pill-sky" id="topDevPill"><span class="dot"></span>0 telefon</span>
-        <span class="pill pill-red" id="topRecPill" style="display:none"><span class="dot"></span>Kayıt</span>
-        <a href="/setup" class="btn btn-ghost btn-sm">Kurulum Sihirbazı</a>
-        <div style="text-align:right;min-width:74px">
-          <div id="clockTime" style="font-weight:800;font-size:14.5px">00:00:00</div>
-          <div id="clockDate" style="font-size:11px;color:var(--muted)">--.--.----</div>
-        </div>
-      </div>
-    </header>
-
-    <main class="content">
-      <div class="alert-banner" id="alertBanner" style="display:none">
+  <div class="app-shell">
+    <!-- SIDEBAR -->
+    <aside class="sidebar" aria-label="Ana Menü">
+      <div class="brand">
+        <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro Logo" style="object-fit:cover;padding:0">
         <div>
-          <div style="font-weight:800;font-size:14.5px" id="bannerTitle">YENİ UYARI — Ürün bedene alındı. Çıkışta kontrol edin.</div>
-          <div style="font-size:12px;color:#ffe4e6" id="bannerSub"></div>
-        </div>
-        <div style="display:flex;gap:8px">
-          <button class="btn btn-sm" id="bannerInspect">İncele</button>
-          <button class="btn btn-ghost btn-sm" style="border-color:rgba(255,255,255,.35)" id="bannerClose">Kapat</button>
+          <div class="brand-title">Ghost Detection Pro</div>
+          <div class="brand-sub" id="sbVersion">v2.3.0 • Yerel + 4G/5G</div>
         </div>
       </div>
 
-      <!-- PAGE 1: LIVE -->
-      <section class="page active" id="page-live">
-        <div class="kpi-grid">
-          <div class="card"><div class="kpi-lbl">Sahnedeki Kişi</div><div class="kpi-val" id="kpiPersons">0</div><div style="font-size:12px;color:var(--violet)" id="kpiModeSub">Otomatik tam-çözünürlük takip</div></div>
-          <div class="card"><div class="kpi-lbl">Bekleyen Uyarı</div><div class="kpi-val" id="kpiPending">0</div><div style="font-size:12px;color:var(--rose)" id="kpiPendSub">Sistem hazır</div></div>
-          <div class="card"><div class="kpi-lbl">Doğrulanan Olay</div><div class="kpi-val" id="kpiCaught">0</div><div style="font-size:12px;color:var(--green)" id="kpiTotalSub">Toplam kayıt: 0</div></div>
-          <div class="card"><div class="kpi-lbl">Analiz Performansı</div><div class="kpi-val" id="kpiFps">0 fps</div><div style="font-size:12px;color:var(--sky)" id="kpiLatSub">0 ms gecikme</div></div>
+      <nav class="nav-list" role="navigation">
+        <button class="nav-btn active" data-sec="live" accesskey="1"><span>📹 Canlı İzleme</span><span class="nav-badge" id="nbPending" style="display:none">0</span></button>
+        <button class="nav-btn" data-sec="incidents" accesskey="2"><span>🎬 Olaylar &amp; İnceleme</span></button>
+        <button class="nav-btn" data-sec="health" accesskey="3"><span>🩺 Sağlık &amp; Tanılama</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
+        <button class="nav-btn" data-sec="reports" accesskey="4"><span>📊 Rapor &amp; Kalibrasyon</span></button>
+        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>📱 Mobil &amp; Kurulum</span></button>
+        <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>🔐 Yönetici Paneli</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="pill" id="authBadge"><span class="dot"></span>Yerel Konsol</div>
+        <button class="btn btn-ghost btn-sm" id="btnLargeText" aria-pressed="false">A+ Büyük Yazı Modu</button>
+        <a class="btn btn-ghost btn-sm" href="/setup">🧭 3 Adımlı Kurulum Sihirbazı</a>
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">Canlı İzleme</h1>
+          <span class="pill pill-green" id="enginePill"><span class="dot"></span>Motor Hazır</span>
+          <span class="pill pill-cyan" id="fpsPill">Önizleme: — FPS • Analiz: — FPS</span>
+          <span class="pill pill-amber" id="remotePill">4G/5G Tünel: Kontrol…</span>
         </div>
-
-        <div class="live-grid">
-          <div class="card" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span style="font-weight:700;font-size:14.5px">Canlı Görüntü</span>
-                <button class="btn btn-ghost btn-sm" id="btnHeatmap">Isı Haritası</button>
-                <button class="btn btn-sm" id="btnHeatmapReset" style="display:none">Sıfırla</button>
-                <span class="pill pill-green" id="pillFocus" style="display:none">Yeşil Odak Aktif</span>
-                <span class="pill pill-amber" id="pillFall" style="display:none">Düşme Koruması</span>
-              </div>
-              <div id="liveCamChips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
-            </div>
-            <div class="video-stage">
-              <img id="liveStream" alt="Canlı Kamera Akışı">
-              <div class="hud-tl">
-                <span class="hud-tag"><span style="width:7px;height:7px;border-radius:50%;background:#ef4444"></span>CANLI</span>
-                <span class="hud-tag" id="hudCamName">Tüm Kameralar</span>
-              </div>
-              <div class="hud-br"><span class="hud-tag" id="hudPerf" style="color:var(--sky)">—</span></div>
-            </div>
-          </div>
-
-          <div class="card" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-              <div><div class="card-title">Son Olaylar</div><div class="card-sub">Anlık çıkış kontrol uyarıları</div></div>
-              <button class="btn btn-ghost btn-sm" onclick="goPage('events')">Tümü →</button>
-            </div>
-            <div id="liveRecentList" style="max-height:470px;overflow-y:auto"></div>
-          </div>
+        <div class="topbar-right">
+          <span class="pill" id="storeNamePill">Mağaza 1</span>
+          <button class="btn btn-ghost btn-sm" id="btnQuickTest">🔔 Test Uyarısı</button>
         </div>
-      </section>
+      </header>
 
-      <!-- PAGE 2: EVENTS & IN-PANEL VIDEO EVIDENCE -->
-      <section class="page" id="page-events">
-        <div class="events-grid">
-          <div class="card" style="padding:14px">
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px" id="evFilterBar">
-              <button class="btn btn-ghost btn-sm active" data-f="all">Tümü</button>
-              <button class="btn btn-ghost btn-sm" data-f="pending">Bekleyen</button>
-              <button class="btn btn-ghost btn-sm" data-f="caught">Doğrulanan</button>
-              <button class="btn btn-ghost btn-sm" data-f="false_alarm">Yanlış</button>
-            </div>
-            <div id="evList" style="max-height:calc(100vh - 200px);overflow-y:auto"></div>
-          </div>
+      <main class="content" id="mainContent" tabindex="-1">
+        <div id="globalBanner" style="display:none"></div>
 
-          <div class="card" id="evDetail">
-            <div style="text-align:center;padding:60px 20px;color:var(--muted)">İncelemek için soldan bir olay seçin.</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- PAGE 2B: INCIDENT CASES & DAILY EXECUTIVE SUMMARY -->
-      <section class="page" id="page-cases">
-        <div class="card" style="margin-bottom:16px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-            <div>
-              <div class="card-title">Günlük Mağaza Özet Raporu</div>
-              <div id="dailyHeadline" style="font-size:14px;color:var(--sky);font-weight:700;margin-top:4px">Rapor yükleniyor…</div>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center">
-              <span class="pill pill-green" id="dailyPeak">En yoğun: —</span>
-              <button class="btn btn-ghost btn-sm" id="btnRefreshCases">Yenile</button>
-            </div>
-          </div>
-          <div id="dailyHourlyChart" style="display:grid;grid-template-columns:repeat(24,1fr);gap:4px;align-items:end;height:86px;margin-top:16px;padding-top:8px"></div>
-          <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);margin-top:4px"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">Vaka Dosyaları (Mükerrer Kişi / Oturum Gruplama)</div>
-          <div class="card-sub" style="margin-bottom:14px">Aynı müşterinin farklı reyonlardaki hareketleri KVKK uyumlu kıyafet eşleştirmesiyle tek dosya altında gruplanır; tek tıkla tutanak ZIP arşivi indirilir.</div>
-          <div id="casesListBox" style="display:flex;flex-direction:column;gap:10px"></div>
-        </div>
-      </section>
-
-      <!-- PAGE 3: CAMERAS, NVR & VIDEO FILE ANALYSIS -->
-      <section class="page" id="page-cameras">
-        <div class="two-col">
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-              <div><div class="card-title">Bağlı Kameralar</div><div class="card-sub">Çoklu kamera sırayla (round-robin) analiz</div></div>
-              <button class="btn btn-ghost btn-sm" id="btnAutoScanCams">Otomatik Tara (USB/Ağ)</button>
-            </div>
-            <div id="camListBox" style="display:flex;flex-direction:column;gap:10px"></div>
-          </div>
-
-          <div style="display:flex;flex-direction:column;gap:16px">
+        <!-- ==================== 1. CANLI İZLEME ==================== -->
+        <section class="section active" id="sec-live">
+          <div class="live-grid">
             <div class="card">
-              <div class="card-title">Yeni Kamera / RTSP Ekle</div>
-              <div class="card-sub" style="margin-bottom:12px">Kaydedilmeden önce 3 sn canlı görüntü testi yapılır; mevcut akış bozulmaz.</div>
-              <div class="field"><label>Kamera Adresi (0, rtsp://... veya dosya yolu)</label><input class="input" id="addCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/Streaming/Channels/102"></div>
-              <div class="field"><label>Kamera Adı (İsteğe Bağlı)</label><input class="input" id="addCamName" placeholder="Örn: Reyon 2 - İçecek"></div>
-              <button class="btn btn-primary" id="btnAddCam">Test Et ve Ekle</button>
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Canlı Kamera Akışı</h2>
+                  <div class="card-sub">Kişi tespiti ve yarı otomatik beden/çanta giriş kuralı yerel olarak çalışır (buluta görüntü gönderilmez).</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap" id="camButtons"></div>
+              </div>
+
+              <div class="video-stage" id="liveStage">
+                <img id="liveImg" alt="Canlı güvenlik kamerası görüntüsü" src="/video_feed">
+                <canvas id="roiCanvas" style="display:none"></canvas>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                  <span style="font-size:0.84rem;color:var(--muted);font-weight:700">Bölge Çizimi:</span>
+                  <button class="btn btn-sm" id="btnDrawShelf">🟦 Raf Çiz</button>
+                  <button class="btn btn-sm" id="btnDrawCashier">🟩 Kasa Çiz</button>
+                  <button class="btn btn-sm" id="btnDrawExclude">🟥 Hariç Tut (Personel)</button>
+                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none">✅ Çizimi Kaydet</button>
+                  <button class="btn btn-ghost btn-sm" id="btnCancelRoi" style="display:none">İptal</button>
+                  <button class="btn btn-ghost btn-sm" id="btnClearShelf">Temizle</button>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <label style="font-size:0.84rem;color:var(--muted);font-weight:700">Hassasiyet:</label>
+                  <select id="liveSensitivity" style="width:auto;padding:6px 10px" aria-label="Hassasiyet seviyesi">
+                    <option value="low">Düşük (Az Uyarı)</option>
+                    <option value="medium" selected>Orta (Önerilen)</option>
+                    <option value="high">Yüksek (Hassas)</option>
+                  </select>
+                  <button class="btn btn-sm" id="btnToggleHeatmap">🔥 Isı Haritası</button>
+                </div>
+              </div>
+              <div id="roiHint" style="font-size:0.82rem;color:var(--cyan);margin-top:6px;display:none">
+                Görüntü üzerine en az 3 köşe noktası tıklayın, ardından "Çizimi Kaydet" butonuna basın. Raf çizilirse sadece rafa uzanan el sayılır.
+              </div>
             </div>
 
+            <!-- Live Alerts Side Panel -->
             <div class="card">
-              <div class="card-title">Kayıtlı Video Dosyası Analizi</div>
-              <div class="card-sub" style="margin-bottom:12px">Bilgisayarınızdan MP4/AVI klip yükleyin; canlı motorla aynı 4 katmanlı yapay zekâ hattında analiz edilsin.</div>
-              <div class="field"><label>Video Dosyası Seçin</label><input class="input" type="file" id="vidFile" accept="video/*"></div>
-              <div class="field"><label>Analiz Adı</label><input class="input" id="vidName" placeholder="Örn: Test Klip 1"></div>
-              <button class="btn btn-success" id="btnUploadVid">Yükle ve Analizi Başlat</button>
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Son Uyarılar</h2>
+                  <div class="card-sub">Tek tıkla üstlenin veya inceleyin.</div>
+                </div>
+                <button class="btn btn-ghost btn-sm" onclick="switchSection('incidents')">Tümünü Gör →</button>
+              </div>
+              <div id="liveAlertsList" style="max-height:560px;overflow-y:auto"></div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PAGE 4: ROI ZONES & MASKING -->
-      <section class="page" id="page-zones">
-        <div class="zones-grid">
-          <div class="card" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
-              <span style="font-weight:700" id="zTitle">Bölge Düzenleyici</span>
-              <div id="zCamChips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+        <!-- ==================== 2. OLAYLAR & İNCELEME ==================== -->
+        <section class="section" id="sec-incidents">
+          <div class="grid-2" style="grid-template-columns:minmax(320px,1fr) minmax(0,1.4fr);align-items:start">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Olay ve Vaka Listesi</h2>
+                  <div class="card-sub">İncelemek istediğiniz uyarıya tıklayın; klibi ve sinyal zaman çizelgesini görün.</div>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">↻ Yenile</button>
+              </div>
+              <div id="incidentsList" style="max-height:680px;overflow-y:auto"></div>
             </div>
-            <div class="video-stage">
-              <img id="zImg" alt="Bölge Önizleme">
-              <canvas id="zCanvas" class="roi-canvas"></canvas>
-            </div>
-            <div id="zHint" style="font-size:12px;color:var(--sky);margin-top:8px">Sağdan bir bölge aracı seçip görüntüye köşe noktaları tıklayın.</div>
-          </div>
 
-          <div class="card">
-            <div class="card-title">Bölge Araçları</div>
-            <div class="card-sub" style="margin-bottom:12px">Bölgeler kamera başına kalıcı kaydedilir.</div>
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <button class="btn btn-warn" id="zBtnShelf">+ Raf / Reyon Poligonu Çiz</button>
-              <button class="btn btn-success" id="zBtnCash">+ Kasa Bölgesi (Sessiz) Çiz</button>
-              <button class="btn btn-danger" id="zBtnExcl">+ Maskeleme (Personel / Hariç)</button>
-              <button class="btn btn-primary" id="zBtnSave" style="display:none">Poligonu Kaydet</button>
-              <button class="btn btn-ghost btn-sm" id="zBtnCancel" style="display:none">İptal Et</button>
-            </div>
-            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:12px">
-              <button class="btn btn-ghost btn-sm" id="zClrShelf">Raf Sil</button>
-              <button class="btn btn-ghost btn-sm" id="zClrCash">Kasa Sil</button>
-              <button class="btn btn-ghost btn-sm" id="zClrExcl">Maske Sil</button>
-            </div>
-            <div style="margin-top:16px;font-size:12px;color:var(--muted);line-height:1.6">
-              <p>• <b>Maskeleme (Hariç Tut):</b> Kasa arkası, personel odası ve kör duvarları devre dışı bırakarak CPU tasarrufu sağlar.</p>
-              <p>• <b>Kasa Bölgesi:</b> Kasaya bırakılan ürünler için asla uyarı üretilmez.</p>
-              <p>• <b>Raf (İsteğe Bağlı):</b> Çizilmezse sistem tüm mağazayı otomatik full-res yakınlaştırmayla izler.</p>
+            <div class="card" id="incidentInspector">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Olay İnceleme Aracı</h2>
+                  <div class="card-sub">Soldan bir olay seçin; kanıt videosu, sinyal zaman çizelgesi ve personel kararı burada açılır.</div>
+                </div>
+              </div>
+              <div id="inspectorBody" style="color:var(--muted)">Henüz bir olay seçilmedi.</div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PAGE 5: STAFF MOBILE DEVICES (QR) -->
-      <section class="page" id="page-devices">
-        <div class="two-col">
-          <div class="card" style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px">
-            <div class="card-title">Personel Telefon Eşleştirme (QR Kod)</div>
-            <div class="card-sub">Mağaza Wi-Fi ağına bağlı telefonlar bu QR kodu okutarak anlık bildirim ve 30 sn kanıt videosu alır.</div>
-            <div id="panelQrBox" style="padding:10px;background:var(--field);border-radius:14px;border:1px solid var(--border)"></div>
-            <div id="panelQrUrl" style="font-size:12px;color:var(--sky);word-break:break-all"></div>
-            <div style="display:flex;gap:8px">
-              <button class="btn btn-ghost btn-sm" id="panelRotateQr">QR Kodu Yenile</button>
-              <a id="panelOpenMob" href="/mobile" target="_blank" class="btn btn-primary btn-sm">Mobil Ekranı Aç</a>
+        <!-- ==================== 3. SAĞLIK & TANILAMA ==================== -->
+        <section class="section" id="sec-health">
+          <div class="grid-4" id="healthKpis"></div>
+          <div id="healthWarnings" style="margin-top:16px"></div>
+
+          <div class="card" style="margin-top:16px">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Kamera Sağlığı ve Akış Durumu</h2>
+                <div class="card-sub">Her kameranın canlı bağlantısı, son kare zamanı, işlem hızı ve kesinti süresi.</div>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btnRefreshHealth">↻ Durumu Yenile</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Kamera</th><th>Durum</th><th>Son Kare</th><th>Ölçülen FPS</th><th>Kopma</th><th>Toplam Kesinti</th><th>İşlem</th></tr>
+                </thead>
+                <tbody id="healthCamRows"></tbody>
+              </table>
             </div>
           </div>
 
           <div class="card">
-            <div class="card-title">Bağlı Cihazlar & Telegram</div>
-            <div class="card-sub" style="margin-bottom:12px">Eşleştirilen telefonlar yalnızca uyarıları görür; ayarlara veya kameralara erişemez.</div>
-            <div id="panelDevList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px"></div>
-            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <div style="font-weight:700;font-size:13.5px">Cloudflare Tunnel (0 TL — Mağaza Dışından 4G/5G Video İzleme)</div>
-              <span class="pill" id="tunBadge">Kapalı</span>
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Adım Adım Bağlantı Tanılama Ekranı</h2>
+                <div class="card-sub">Kamera, disk, yerel ağ veya 4G/5G telefon bağlantısında sorun varsa tek tıkla sebebi görün.</div>
+              </div>
+              <button class="btn btn-success btn-sm" id="btnRunDiag">🩺 Bağlantıyı Tanıla</button>
             </div>
-            <div id="tunUrlText" style="font-size:12px;color:var(--sky);margin-bottom:8px;word-break:break-all"></div>
-            <div style="display:flex;gap:8px;margin-bottom:14px">
-              <button class="btn btn-success btn-sm" id="btnTunStart">Ücretsiz Tüneli Başlat</button>
-              <button class="btn btn-ghost btn-sm" id="btnTunStop">Durdur</button>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <div style="font-weight:700;font-size:13.5px">Firebase FCM + Firestore (0 TL Kilitli Ekran Push Bildirimi)</div>
-              <span class="pill" id="fbBadge">Opsiyonel</span>
-            </div>
-            <div class="field" style="margin-bottom:8px"><input class="input" type="file" id="fbJsonFile" accept=".json"></div>
-            <button class="btn btn-ghost btn-sm" id="btnUploadFb">Firebase Service Account JSON Yükle</button>
-            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
-            <div style="font-weight:700;font-size:13.5px;margin-bottom:8px">Telegram Bildirimi (İsteğe Bağlı — Yalnız Gövde Fotoğrafı)</div>
-            <div class="two-col" style="gap:10px">
-              <div class="field"><label>Bot Token</label><input class="input" id="cfgTgTok" type="password" placeholder="Değiştirmek için yeni token girin"></div>
-              <div class="field"><label>Sohbet ID</label><input class="input" id="cfgTgChat" placeholder="-100..."></div>
-            </div>
-            <button class="btn btn-primary btn-sm" id="btnSaveTgPanel">Telegram'ı Kaydet</button>
+            <div id="diagSteps"></div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PAGE 6: SETTINGS & SERVERLESS STORE AUTO-CALIBRATION -->
-      <section class="page" id="page-settings">
-        <div class="two-col">
-          <div style="display:flex;flex-direction:column;gap:16px">
+        <!-- ==================== 4. RAPORLAR & KALİBRASYON ==================== -->
+        <section class="section" id="sec-reports">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Mağaza ve Kamera Bazında Performans Raporu</h2>
+                <div class="card-sub">Yanlış alarm, kaçırılan olay, kamera kesintisi ve ortalama tespit gecikmesi ayrı ayrı ölçülür.</div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btnRefreshReports">↻ Raporu Yenile</button>
+            </div>
+            <div class="grid-4" id="perfStoreKpis" style="margin-bottom:14px"></div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Kamera</th><th>Toplam Uyarı</th><th>Onaylı</th><th>Yanlış Alarm</th><th>Kaçırılan Olay</th><th>Kesinlik</th><th>Kesinti (sn)</th><th>Ort. Gecikme</th></tr>
+                </thead>
+                <tbody id="perfCamRows"></tbody>
+              </table>
+            </div>
+
+            <div class="card" style="background:#0c1428;margin-top:16px">
+              <div class="card-title" style="font-size:0.94rem;margin-bottom:8px">Kaçırılan Olay Bildir (Doğruluk Takibi İçin)</div>
+              <div class="grid-3">
+                <input class="input" id="missCam" placeholder="Kamera Adı (Örn: Kamera 1)">
+                <input class="input" id="missNote" placeholder="Kısa açıklama (Örn: 14:20 kozmetik reyonu)">
+                <button class="btn btn-warn" id="btnLogMissed">+ Kaçırılan Olay Kaydet</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Calibration Proposal (Reviewable & Reversible) -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Kalibrasyon Önerisi (İzlenebilir &amp; Geri Alınabilir)</h2>
+                <div class="card-sub">Personel geri bildirimlerine göre eşik değişikliği önce öneri olarak gösterilir; siz onaylamadan otomatik değişmez.</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-primary btn-sm" id="btnApplyCalib">✅ Öneriyi Uygula</button>
+                <button class="btn btn-warn btn-sm" id="btnRollbackCalib">↩️ Önceki Kalibrasyona Geri Al</button>
+              </div>
+            </div>
+            <div id="calibProposalBox"></div>
+            <div class="table-wrap" style="margin-top:12px">
+              <table>
+                <thead><tr><th>Revizyon</th><th>Tarih (UTC)</th><th>Yapan</th><th>İşlem</th><th>Açıklama</th><th>Geri Al</th></tr></thead>
+                <tbody id="calibHistoryRows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 5. MOBİL & KURULUM ==================== -->
+        <section class="section" id="sec-mobile">
+          <div class="grid-2">
             <div class="card">
-              <div class="card-title">Hassasiyet ve Eski PC Performans Profili</div>
-              <div class="card-sub" style="margin-bottom:14px">Donanımınıza uygun profili seçin; değişiklikler anında uygulanır.</div>
-              <div class="field">
-                <label>Tespit Hassasiyeti</label>
-                <div class="seg" id="setTierSeg">
-                  <button data-v="low">Düşük</button><button data-v="medium">Orta</button><button data-v="high">Yüksek</button>
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Uzaktan Telefon Bağlantısı (Aynı Wi-Fi Şart Değil!)</h2>
+                  <div class="card-sub">Cloudflare Tüneli açıkken telefonunuz farklı Wi-Fi veya 4G/5G mobil veri üzerinden anında bağlanır.</div>
+                </div>
+                <span class="pill pill-amber" id="mobTunnelPill">Kontrol ediliyor…</span>
+              </div>
+
+              <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+                <div class="qr-box"><canvas id="mobQrCanvas" width="200" height="200"></canvas></div>
+                <div style="flex:1;min-width:220px">
+                  <div class="field">
+                    <label>Uzaktan Bağlantı / QR Adresi</label>
+                    <div class="code-box" id="mobLinkBox" style="font-size:0.8rem">—</div>
+                  </div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" id="btnMobCopyLink">📋 Linki Kopyala (WhatsApp)</button>
+                    <button class="btn btn-success btn-sm" id="btnMobStartTunnel">🌐 4G/5G Tüneli Başlat</button>
+                    <button class="btn btn-ghost btn-sm" id="btnMobStopTunnel">Tüneli Durdur</button>
+                    <button class="btn btn-ghost btn-sm" id="btnMobRotate">🔄 Kodu Yenile</button>
+                  </div>
                 </div>
               </div>
-              <div class="field">
-                <label>Bilgisayar / Eski PC Profili</label>
-                <div class="seg" id="setProfSeg">
-                  <button data-v="eco">Eski PC (Eco)</button><button data-v="balanced">Standart</button><button data-v="pro">Güçlü (Pro)</button>
-                </div>
+
+              <div style="margin-top:16px">
+                <div style="font-weight:700;margin-bottom:8px">Eşleşmiş Personel Telefonları</div>
+                <div id="pairedDevicesList"></div>
               </div>
             </div>
 
             <div class="card">
-              <div class="card-title">Oxania Akıllı Özellikler & KVKK</div>
-              <div id="setToggles" style="margin-top:8px"></div>
-            </div>
-          </div>
-
-          <div style="display:flex;flex-direction:column;gap:16px">
-            <div class="card">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <div><div class="card-title">Mağaza İçi Otomatik Kalibrasyon (Sunucusuz)</div><div class="card-sub">Personel geri bildirimleriyle kameraya özel yanlış alarm azaltma</div></div>
-                <span class="pill" id="calBadge">Öğreniyor</span>
-              </div>
-              <div class="three-col" style="margin-top:14px;gap:10px">
-                <div style="background:var(--field);padding:11px;border-radius:10px;border:1px solid var(--border)"><div class="kpi-lbl">Toplam Geri Bildirim</div><div style="font-size:20px;font-weight:800" id="calTotal">0</div></div>
-                <div style="background:var(--field);padding:11px;border-radius:10px;border:1px solid var(--border)"><div class="kpi-lbl">Doğrulanan</div><div style="font-size:20px;font-weight:800;color:var(--green)" id="calPos">0</div></div>
-                <div style="background:var(--field);padding:11px;border-radius:10px;border:1px solid var(--border)"><div class="kpi-lbl">Yanlış Alarm (Zor Neg.)</div><div style="font-size:20px;font-weight:800;color:var(--amber)" id="calNeg">0</div></div>
-              </div>
-              <div id="calDetail" style="font-size:12px;color:var(--muted);margin:12px 0">6+ geri bildirimde kamera eşikleri otomatik ayarlanır; 12+ örnekte yerel kalibrasyon katmanı devreye girer.</div>
-              <div style="display:flex;gap:8px">
-                <button class="btn btn-primary btn-sm" id="btnRunCal">Şimdi Kalibre Et</button>
-                <button class="btn btn-ghost btn-sm" id="btnResetCal">Kalibrasyonu Sıfırla</button>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-title">KVKK Otomatik Temizlik, Heartbeat & Sessiz Güncelleme</div>
-              <div class="card-sub" style="margin-bottom:12px">Onaylanmayan rutin klipler gece otomatik silinir; Doğrulanan / Kanıt Olarak Sakla dosyalarına dokunulmaz.</div>
-              <div class="field">
-                <label>Rutin Kanıt Saklama Süresi (KVKK Gece Temizliği)</label>
-                <div class="seg" id="setRetSeg">
-                  <button data-v="24">24 Saat</button><button data-v="48">48 Saat</button><button data-v="72">72 Saat</button>
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Hızlı Kamera &amp; Sistem Ayarları</h2>
+                  <div class="card-sub">Yeni kamera ekleyin veya temel gizlilik/KVKK ayarlarını düzenleyin.</div>
                 </div>
               </div>
-              <div class="field"><label>Merkez Sağlık Sinyali (Heartbeat — 5 dk, Yalnız Metin, İsteğe Bağlı)</label><input class="input" id="cfgHbUrl" placeholder="https://merkez.sirketiniz.com/api/heartbeat"></div>
-              <div class="field"><label>Sessiz Gece Model Güncelleme Manifest URL (İsteğe Bağlı)</label><input class="input" id="cfgUpdUrl" placeholder="https://merkez.sirketiniz.com/models/manifest.json"></div>
-              <div id="storeMetaBox" style="margin-top:8px;font-size:12px;line-height:1.7;color:var(--muted)"></div>
-              <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <div style="display:flex;gap:6px">
-                  <button class="btn btn-ghost btn-sm" id="btnCleanupNow">KVKK Temizliği Çalıştır</button>
-                  <button class="btn btn-ghost btn-sm" id="btnCheckUpd">Güncelleme Kontrol</button>
+              <div class="field"><label>Yeni Kamera Kaynağı (0, rtsp://... veya video yolu)</label><input class="input" id="cfgNewCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/stream1"></div>
+              <div class="field"><label>Kamera Adı</label><input class="input" id="cfgNewCamName" placeholder="Örn: Kasa Yanı"></div>
+              <button class="btn btn-primary btn-sm" id="btnCfgAddCam">+ Test Et ve Kamera Ekle</button>
+              <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
+              <div class="grid-2">
+                <div class="field">
+                  <label>Performans Profili</label>
+                  <select id="cfgProfile">
+                    <option value="eco">Eco (Eski PC / Düşük CPU)</option>
+                    <option value="balanced">Dengeli (Önerilen)</option>
+                    <option value="pro">Pro (Güçlü PC)</option>
+                  </select>
                 </div>
-                <button class="btn btn-primary" id="btnSaveSettings">Ayarları Kaydet ve Uygula</button>
+                <div class="field">
+                  <label>KVKK Otomatik Silme (Saat)</label>
+                  <input class="input" type="number" id="cfgRetention" min="24" max="168" value="48">
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
+                <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini kaydet (KVKK varsayılan: KAPALI)
+              </label>
+              <button class="btn btn-success" id="btnSaveBasicCfg">💾 Ayarları Kaydet</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. YÖNETİCİ PANELİ (Sm107138uu) ==================== -->
+        <section class="section" id="sec-admin">
+          <!-- Login Gate -->
+          <div class="card" id="adminLoginCard" style="max-width:460px;margin:30px auto">
+            <div style="text-align:center;margin-bottom:16px">
+              <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro" style="margin:0 auto 10px;width:62px;height:62px;object-fit:cover">
+              <h2 style="margin:0">Yönetici Paneli Girişi</h2>
+              <div class="card-sub">Canlı Video Hırsızlık Testi, Müşteri Lisans Üretici, Yedekleme, Güncelleme ve Çoklu Mağaza araçları için giriş yapın.</div>
+            </div>
+            <div class="field">
+              <label for="loginUser">Kullanıcı Adı</label>
+              <input class="input" id="loginUser" value="admin" autocomplete="username">
+            </div>
+            <div class="field">
+              <label for="loginPass">Şifre</label>
+              <input class="input" id="loginPass" type="password" placeholder="Yönetici şifresini girin" autocomplete="current-password">
+            </div>
+            <div id="loginErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
+            <button class="btn btn-primary btn-lg" style="width:100%" id="btnAdminLogin">🔓 Giriş Yap</button>
+          </div>
+
+          <!-- Authenticated Admin Workspace -->
+          <div id="adminWorkspace" style="display:none">
+            <div class="card-head" style="margin-bottom:14px">
+              <div>
+                <h2 style="margin:0">🔐 Yönetici Kontrol Merkezi</h2>
+                <div class="card-sub" id="adminWelcome">Oturum açık</div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btnAdminLogout">🚪 Çıkış Yap</button>
+            </div>
+
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-atab="videolab">🎬 Canlı Video Hırsızlık Testi</button>
+              <button class="tab-btn" data-atab="licenses">🔑 Müşteri Lisans Üretici</button>
+              <button class="tab-btn" data-atab="backup">💾 Yedekleme &amp; Geri Yükleme</button>
+              <button class="tab-btn" data-atab="updates">🔄 Güncelleme &amp; Geri Alma</button>
+              <button class="tab-btn" data-atab="fleet">🏪 Çoklu Mağaza Filosu</button>
+              <button class="tab-btn" data-atab="rbac">👥 Roller &amp; İşlem Kaydı</button>
+            </div>
+
+            <!-- ADMIN TAB 1: CANLI VİDEO HIRSIZLIK TEST LABORATUVARI -->
+            <div class="admin-tab" id="atab-videolab">
+              <div class="live-grid">
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">🎬 Canlı Video Hırsızlık Test Laboratuvarı</h3>
+                      <div class="card-sub">Herhangi bir hırsızlık videosu yükleyin; yapay zekânın kare kare tespitini gözünüzün önünde canlı izleyin!</div>
+                    </div>
+                    <span class="pill" id="vlabBadge">Hazır</span>
+                  </div>
+
+                  <div class="video-stage" id="vlabStage" style="margin-bottom:12px">
+                    <img id="vlabImg" alt="Canlı video testi görüntüsü" style="display:none">
+                    <div id="vlabEmpty" style="text-align:center;color:var(--muted);padding:24px">
+                      Sağ taraftan bir video yükleyin (veya örnek seçin) ve <b>"Canlı Tespiti Başlat"</b> butonuna basın.
+                    </div>
+                  </div>
+
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+                    <div id="vlabProgressText" style="font-size:0.86rem;font-weight:700">İlerleme: %0</div>
+                    <button class="btn btn-danger btn-sm" id="btnVlabStop" style="display:none">⏹ Testi Durdur</button>
+                  </div>
+                  <div class="timeline-bar"><div id="vlabProgressBar" style="width:0%"></div></div>
+
+                  <div id="vlabResultBanner" style="margin-top:12px"></div>
+                  <div id="vlabAlertsGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:12px"></div>
+                </div>
+
+                <div class="card">
+                  <h3 class="card-title" style="margin-bottom:10px">Video Yükle ve Başlat</h3>
+                  <div class="field">
+                    <label for="vlabFile">Bilgisayardan Video Seç (.mp4, .avi, .mov)</label>
+                    <input class="input" type="file" id="vlabFile" accept="video/*">
+                  </div>
+                  <div class="field">
+                    <label for="vlabSample">veya Hazır Test Videosu Seç</label>
+                    <select id="vlabSample"><option value="">— Hazır örnek seçin (isteğe bağlı) —</option></select>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="vlabSpeed">Oynatma Hızı</label>
+                      <select id="vlabSpeed">
+                        <option value="0.5">0.5x (Yavaş / Detaylı)</option>
+                        <option value="1.0" selected>1.0x (Gerçek Zamanlı)</option>
+                        <option value="2.0">2.0x (Hızlı)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="vlabSens">Hassasiyet</label>
+                      <select id="vlabSens">
+                        <option value="0.50">Düşük</option>
+                        <option value="0.65" selected>Orta</option>
+                        <option value="0.78">Yüksek</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnVlabStart">▶️ Canlı Tespiti Başlat</button>
+
+                  <div style="margin-top:16px">
+                    <div style="font-weight:700;margin-bottom:6px">Canlı Sinyal Akışı</div>
+                    <div id="vlabTimelineLog" style="max-height:240px;overflow-y:auto;font-size:0.82rem"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 2: MÜŞTERİ LİSANS ANAHTARI ÜRETİCİ -->
+            <div class="admin-tab" id="atab-licenses" style="display:none">
+              <div class="grid-2">
+                <div class="card">
+                  <h3 class="card-title" style="margin-bottom:4px">🔑 Müşteri İçin Lisans Anahtarı Üret</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Üretilen anahtar kriptografik (HMAC-SHA256) imzalıdır; müşterinin bilgisayarında internet olmadan bile doğrulanır.</div>
+
+                  <div class="grid-2">
+                    <div class="field"><label>Müşteri Adı / Firma</label><input class="input" id="licCust" placeholder="Örn: Yılmaz Market A.Ş."></div>
+                    <div class="field"><label>Mağaza / Şube Adı</label><input class="input" id="licStore" placeholder="Örn: Kadıköy Şube"></div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label>Lisans Paketi</label>
+                      <select id="licTier">
+                        <option value="TRL">Deneme (14 Gün)</option>
+                        <option value="STD">Standart (4 Kam)</option>
+                        <option value="PRO" selected>Pro (8 Kamera)</option>
+                        <option value="ENT">Kurumsal (32 Kam)</option>
+                        <option value="LFT">Ömür Boyu</option>
+                      </select>
+                    </div>
+                    <div class="field"><label>Geçerlilik (Gün)</label><input class="input" type="number" id="licDays" value="365" min="1" max="36500"></div>
+                    <div class="field"><label>Kamera Limiti</label><input class="input" type="number" id="licCams" value="8" min="1" max="99"></div>
+                  </div>
+                  <div class="field"><label>İsteğe Bağlı Cihaz Kilidi (Müşterinin HWID kodu — boş bırakılırsa esnek)</label><input class="input" id="licHwid" placeholder="Örn: GHOST-A1B2-C3D4-E5F6 (opsiyonel)"></div>
+                  <div class="field"><label>Not</label><input class="input" id="licNotes" placeholder="Örn: Yıllık sözleşme ödendi"></div>
+                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnIssueLic">✨ Lisans Anahtarı Üret</button>
+
+                  <div id="issuedLicBox" style="display:none;margin-top:16px">
+                    <div class="banner banner-ok"><span>Lisans üretildi ve kaydedildi! Müşteriye kopyalayıp verebilirsiniz:</span></div>
+                    <div class="code-box" id="issuedLicKey" style="margin-bottom:10px"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button class="btn btn-primary btn-sm" id="btnCopyLicKey">📋 Sadece Anahtarı Kopyala</button>
+                      <button class="btn btn-success btn-sm" id="btnCopyHandover">💬 Müşteri Kurulum Mesajını Kopyala (WhatsApp)</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">Üretilen Müşteri Lisansları</h3>
+                      <div class="card-sub">Kime hangi lisansın verildiğini takip edin, gerekirse tek tıkla iptal edin.</div>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshLics">↻ Yenile</button>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Müşteri / Mağaza</th><th>Anahtar</th><th>Paket</th><th>Bitiş</th><th>Durum</th><th>İşlem</th></tr></thead>
+                      <tbody id="licTableRows"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 3: YEDEKLEME & GERİ YÜKLEME -->
+            <div class="admin-tab" id="atab-backup" style="display:none">
+              <div class="grid-2">
+                <div class="card">
+                  <h3 class="card-title">💾 Tam Yedek Al (.ZIP)</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Tüm ayarlar, raf/kasa çizimleri, vakalar, kalibrasyonlar, kullanıcılar ve lisans defteri SHA-256 doğrulamalı tek .ZIP olarak indirilir. Yeni bilgisayara taşındığında şifreler otomatik o bilgisayarın DPAPI'si ile yeniden şifrelenir.</div>
+                  <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer">
+                    <input type="checkbox" id="bakIncludeMedia"> Uyarı fotoğraflarını da ekle (maks. 64 MB)
+                  </label>
+                  <button class="btn btn-primary btn-lg" id="btnCreateBackup">⬇️ Doğrulanmış Yedek İndir (.ZIP)</button>
+                  <div style="margin-top:16px">
+                    <div style="font-weight:700;margin-bottom:8px">Son Yerel Yedekler</div>
+                    <div id="backupListBox"></div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <h3 class="card-title">♻️ Yeni Bilgisayarda / Mevcut PC'de Geri Yükle</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Geri yüklemeden önce tüm dosyaların SHA-256 bütünlüğü doğrulanır ve mevcut verilerin otomatik güvenlik yedeği alınır.</div>
+                  <div class="field"><label>Yedek Dosyası (.zip)</label><input class="input" type="file" id="restoreFile" accept=".zip"></div>
+                  <button class="btn btn-warn btn-lg" id="btnRestoreBackup">♻️ Doğrula ve Geri Yükle</button>
+                  <div id="restoreResultBox" style="margin-top:14px"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 4: GÜNCELLEME & GERİ ALMA -->
+            <div class="admin-tab" id="atab-updates" style="display:none">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h3 class="card-title">🔄 Sürüm, Model ve Ayar Güncelleme + Geri Alma</h3>
+                    <div class="card-sub">Her güncelleme öncesi otomatik anlık görüntü alınır; doğrulama başarısız olursa sistem otomatik olarak önceki çalışan sürüme döner.</div>
+                  </div>
+                  <button class="btn btn-primary btn-sm" id="btnTakeSnap">📸 Çalışan Anlık Görüntü Al</button>
+                </div>
+                <div class="grid-3" id="updKpis" style="margin-bottom:14px"></div>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Anlık Görüntü</th><th>Tarih (UTC)</th><th>Sürüm</th><th>Şema</th><th>Dosya</th><th>İşlem</th></tr></thead>
+                    <tbody id="updSnapRows"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 5: ÇOKLU MAĞAZA YÖNETİMİ -->
+            <div class="admin-tab" id="atab-fleet" style="display:none">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h3 class="card-title">🏪 Çoklu Mağaza Merkezi Yönetimi</h3>
+                    <div class="card-sub">Tüm şubelerin sağlık, sürüm ve ayar durumunu tek ekrandan izleyin — <b>ham video akışı asla merkeze taşınmaz (KVKK uyumlu)</b>.</div>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" id="btnRefreshFleet">↻ Filoyu Yenile</button>
+                </div>
+
+                <div class="grid-4" style="margin-bottom:14px">
+                  <input class="input" id="flStoreId" placeholder="Mağaza HWID (Örn: GHOST-1122-...)">
+                  <input class="input" id="flStoreName" placeholder="Şube Adı (Örn: Beşiktaş Şube)">
+                  <input class="input" id="flLocation" placeholder="İl / İlçe">
+                  <button class="btn btn-primary" id="btnAddFleetStore">+ Mağaza Ekle</button>
+                </div>
+
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Mağaza / ID</th><th>Durum</th><th>Sürüm</th><th>Kamera</th><th>FPS</th><th>Video Taşıma</th><th>Mağazaya Özel Ayar Gönder</th></tr></thead>
+                    <tbody id="fleetRows"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 6: ROLLER & İŞLEM KAYDI -->
+            <div class="admin-tab" id="atab-rbac" style="display:none">
+              <div class="grid-2">
+                <div class="card">
+                  <h3 class="card-title" style="margin-bottom:10px">👥 Kullanıcı ve Rol Yönetimi</h3>
+                  <div class="grid-2">
+                    <div class="field"><label>Kullanıcı Adı</label><input class="input" id="uName" placeholder="Örn: ahmet_kasa"></div>
+                    <div class="field"><label>Görünen Ad</label><input class="input" id="uDisplay" placeholder="Örn: Ahmet Yılmaz"></div>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>Rol</label>
+                      <select id="uRole">
+                        <option value="staff">Mağaza Personeli (staff)</option>
+                        <option value="admin">Yönetici (admin)</option>
+                      </select>
+                    </div>
+                    <div class="field"><label>Şifre (en az 6 karakter)</label><input class="input" type="password" id="uPass" placeholder="Yeni/güncel şifre"></div>
+                  </div>
+                  <button class="btn btn-primary btn-sm" id="btnSaveUser">💾 Kullanıcıyı Kaydet</button>
+                  <div class="table-wrap" style="margin-top:14px">
+                    <table>
+                      <thead><tr><th>Kullanıcı</th><th>Ad</th><th>Rol</th><th>Durum</th><th>İşlem</th></tr></thead>
+                      <tbody id="usersRows"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">📜 İşlem Kaydı (Audit Log)</h3>
+                      <div class="card-sub">Ayar değişikliği, vaka onayı, yanlış alarm ve lisans işlemlerini kim ne zaman yaptı.</div>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshAudit">↻ Yenile</button>
+                  </div>
+                  <div class="table-wrap" style="max-height:460px;overflow-y:auto">
+                    <table>
+                      <thead><tr><th>Zaman (UTC)</th><th>Kişi / Rol</th><th>İşlem</th><th>Özet</th></tr></thead>
+                      <tbody id="auditRows"></tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- PAGE 7: SYSTEM HEALTH -->
-      <section class="page" id="page-system">
-        <div class="kpi-grid">
-          <div class="card"><div class="kpi-lbl">Önizleme Akışı</div><div class="kpi-val" id="sysFps">0 fps</div><div style="font-size:12px;color:var(--sky)">MJPEG yerel akış</div></div>
-          <div class="card"><div class="kpi-lbl">AI Analiz Hızı</div><div class="kpi-val" id="sysAnFps">0 fps</div><div style="font-size:12px;color:var(--violet)">OpenVINO çıkarım</div></div>
-          <div class="card"><div class="kpi-lbl">Kare Gecikmesi</div><div class="kpi-val" id="sysLat">0 ms</div><div style="font-size:12px;color:var(--green)">Gerçek ölçüm</div></div>
-          <div class="card"><div class="kpi-lbl">Atlanan Kare</div><div class="kpi-val" id="sysDrop">0</div><div style="font-size:12px;color:var(--rose)" id="sysReconn">Yeniden bağlanma: 0</div></div>
-        </div>
-        <div class="three-col">
-          <div class="card"><div class="card-title">Aşama Süreleri (ms)</div><div id="sysStages" style="margin-top:12px"></div></div>
-          <div class="card"><div class="card-title">Donanım Yükü</div><div id="sysHw" style="margin-top:12px"></div></div>
-          <div class="card"><div class="card-title">4 Katmanlı AI Motoru</div><div id="sysEngineInfo" style="margin-top:12px;font-size:12.5px;line-height:1.9"></div></div>
-        </div>
-        <div class="card" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-          <div>
-            <div class="card-title">Bakım, Sağlık Sinyali (Heartbeat) & Güncelleme</div>
-            <div class="card-sub" id="opsStatusLine">RTSP kopma koruması: 10 sn otomatik yeniden bağlanma • Heartbeat: 5 dk</div>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-ghost btn-sm" id="btnHeartbeatNow">Sağlık Sinyali Gönder</button>
-            <button class="btn btn-warn btn-sm" id="btnSysTest">Test Uyarısı Gönder</button>
-            <a href="/setup" class="btn btn-ghost btn-sm">Kurulum Sihirbazı</a>
-          </div>
-        </div>
-      </section>
-    </main>
+        </section>
+      </main>
+    </div>
   </div>
-</div>
 
-<div class="toast-stack" id="toasts"></div>
-<script src="/web_assets/qr.js"></script>
-<script>
-const PAGE_META = {
-  live: ['Canlı İzleme', 'ROI uyku/uyanma motoru, otomatik tam-çözünürlük yakınlaştırma ve anlık uyarılar'],
-  events: ['Olaylar & Kanıtlar', '10 sn yeşil odak klibi, ekip sahiplenme (Ben İlgileniyorum) ve geri bildirim'],
-  cases: ['Vaka Dosyaları & Günlük Rapor', 'Mükerrer kişi gruplama, tek tık tutanak ZIP ve gün sonu özeti'],
-  cameras: ['Kameralar & Video Analizi', 'USB / NVR kameralar ve kayıtlı video dosyası analizi'],
-  zones: ['Bölgeler & Maskeleme (ROI)', 'Kasa, personel maskesi ve isteğe bağlı raf poligonları'],
-  devices: ['Çalışan Telefonları (QR)', 'Mağaza içi sunucusuz Wi-Fi PWA bildirim eşleştirmesi'],
-  settings: ['Ayarlar, KVKK & Kalibrasyon', 'Eski PC profili, gece temizliği, heartbeat ve yerel kalibrasyon'],
-  system: ['Sistem Sağlığı', 'Gerçek zamanlı FPS, aşama süreleri, donanım ve 4 katmanlı AI durumu'],
-};
-const FA_REASONS = [
-  'Müşteri kendi telefonunu/eşyasını koydu',
-  'Ürünü rafa geri bıraktı',
-  'Alışveriş sepetine/poşetine koydu',
-  'Personel / kasiyer hareketi',
-  'Diğer'
-];
-
-let curPage = 'live', stats = {}, cfg = {}, sysProf = {}, alerts = [], selAlertId = '', evFilter = 'all';
-let selCam = '', zCam = '', zMode = '', zPts = [], zShelves = {}, zZones = {};
-let draft = {};
-
-function toast(msg, kind='') {
-  const el = document.createElement('div');
-  el.className = 'toast ' + kind; el.textContent = msg;
-  document.getElementById('toasts').appendChild(el);
-  setTimeout(() => el.remove(), 3600);
-}
-async function api(url, opts={}) {
-  const res = await fetch(url, { headers: {'Content-Type': 'application/json', ...(opts.headers||{})}, ...opts });
-  return res.json();
-}
-
-function goPage(p) {
-  curPage = p;
-  document.querySelectorAll('.page').forEach(s => s.classList.toggle('active', s.id === 'page-' + p));
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === p));
-  const [t, s] = PAGE_META[p] || ['', ''];
-  document.getElementById('pageTitle').textContent = t;
-  document.getElementById('pageSub').textContent = s;
-  if (p === 'events') renderEvents();
-  if (p === 'cases') loadCasesPage();
-  if (p === 'cameras') renderCamerasPage();
-  if (p === 'zones') loadZonesPage();
-  if (p === 'devices') loadDevicesPage();
-  if (p === 'settings') loadSettingsPage();
-  if (p === 'system') loadSystemPage();
-}
-document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => goPage(b.dataset.page));
-
-function updateClock() {
-  const d = new Date();
-  document.getElementById('clockTime').textContent = d.toTimeString().slice(0, 8);
-  document.getElementById('clockDate').textContent = d.toLocaleDateString('tr-TR');
-}
-setInterval(updateClock, 1000); updateClock();
-
-function setLiveCam(cam) {
-  selCam = cam;
-  document.getElementById('liveStream').src = '/video_feed' + (cam ? ('?camera=' + encodeURIComponent(cam)) : '') + (cam ? '&' : '?') + 't=' + Date.now();
-  document.getElementById('hudCamName').textContent = cam || `Tüm Kameralar (${(stats.camera_names || []).length || 1})`;
-  renderLiveChips();
-}
-
-function renderLiveChips() {
-  const names = stats.camera_names || [];
-  const chips = (names.length > 1 ? [['', 'Tümü']] : []).concat(names.map(n => [n, n]));
-  document.getElementById('liveCamChips').innerHTML = chips.map(([k, lbl]) =>
-    `<button class="btn btn-ghost btn-sm ${selCam === k ? 'active' : ''}" onclick="setLiveCam('${k.replace(/'/g,"\\'")}')">${lbl}</button>`
-  ).join('');
-}
-window.setLiveCam = setLiveCam;
-
-function applyStats(s) {
-  stats = s || {};
-  const pend = alerts.filter(a => a.status === 'pending').length;
-  const caught = alerts.filter(a => a.status === 'caught' || a.status === 'confirmed').length;
-  const cams = stats.camera_statuses || [];
-  const online = cams.filter(c => c.connected).length;
-
-  document.getElementById('navPending').style.display = pend ? 'inline' : 'none';
-  document.getElementById('navPending').textContent = pend;
-  document.getElementById('kpiPersons').textContent = stats.person_count || 0;
-  document.getElementById('kpiPending').textContent = pend;
-  document.getElementById('kpiPendSub').textContent = pend ? 'Çıkışta kontrol edin' : 'Sistem hazır';
-  document.getElementById('kpiCaught').textContent = caught;
-  document.getElementById('kpiTotalSub').textContent = `Toplam kayıt: ${alerts.length}`;
-  document.getElementById('kpiFps').textContent = `${(stats.analyze_fps || 0).toFixed(1)} fps`;
-  document.getElementById('kpiLatSub').textContent = `${Math.round(stats.latency_ms || 0)} ms • önizleme ${(stats.fps || 0).toFixed(1)} fps`;
-  document.getElementById('hudPerf').textContent = `Önizleme ${(stats.fps||0).toFixed(1)} fps • Analiz ${(stats.analyze_fps||0).toFixed(1)} fps / ${Math.round(stats.latency_ms||0)} ms`;
-
-  const cp = document.getElementById('topCamPill');
-  cp.className = 'pill ' + (online ? 'pill-green' : 'pill-red');
-  cp.innerHTML = `<span class="dot"></span>${online}/${cams.length} kamera`;
-  const devCnt = (stats.devices && stats.devices.device_count) || 0;
-  document.getElementById('topDevPill').innerHTML = `<span class="dot"></span>${devCnt} telefon`;
-  const rec = document.getElementById('topRecPill');
-  rec.style.display = stats.recording_clips > 0 ? 'inline-flex' : 'none';
-  rec.innerHTML = `<span class="dot"></span>Kanıt kaydı ${stats.recording_clips}`;
-
-  document.getElementById('engDot').style.background = stats.model_loaded ? 'var(--green)' : 'var(--amber)';
-  document.getElementById('engLabel').textContent = stats.model_loaded ? 'Motor Aktif' : 'Model Hazırlanıyor';
-  document.getElementById('engMeta').textContent = `${stats.infer_backend || 'openvino'} • ${stats.performance_profile || 'balanced'}`;
-  document.getElementById('engKvkk').textContent = stats.save_face_crops ? 'KVKK: Yüz kaydı AÇIK' : 'KVKK: Yüz kaydı kapalı';
-  document.getElementById('engKvkk').style.color = stats.save_face_crops ? 'var(--amber)' : 'var(--green)';
-
-  const hmOn = !!stats.heatmap_enabled;
-  const btnHm = document.getElementById('btnHeatmap');
-  btnHm.classList.toggle('active', hmOn);
-  btnHm.textContent = hmOn ? 'Isı Haritası ●' : 'Isı Haritası';
-  document.getElementById('btnHeatmapReset').style.display = hmOn ? 'inline-flex' : 'none';
-  document.getElementById('pillFocus').style.display = stats.focus_zoom_enabled ? 'inline-flex' : 'none';
-  document.getElementById('pillFall').style.display = stats.fall_detection_enabled ? 'inline-flex' : 'none';
-
-  renderLiveChips();
-  if (curPage === 'cameras') renderCamerasPage();
-  if (curPage === 'system') renderSystemLive();
-}
-
-document.getElementById('btnHeatmap').onclick = async () => {
-  const next = !stats.heatmap_enabled;
-  await api('/config', { method: 'POST', body: JSON.stringify({ heatmap_enabled: next }) });
-  toast(next ? 'Mağaza yoğunluk ısı haritası açıldı' : 'Isı haritası kapatıldı', 'ok');
-};
-document.getElementById('btnHeatmapReset').onclick = async () => {
-  await api('/heatmap/reset', { method: 'POST', body: JSON.stringify({ camera_name: selCam }) });
-  toast('Isı haritası sıfırlandı', 'ok');
-};
-
-function alertImgUrl(a) {
-  return a.suspect_image_base64 ? ('data:image/jpeg;base64,' + a.suspect_image_base64) : (`/media/alert/${a.id}/body.jpg`);
-}
-function statusBadge(st) {
-  if (st === 'caught' || st === 'confirmed') return '<span class="pill pill-green">Doğrulandı</span>';
-  if (st === 'keep_evidence') return '<span class="pill pill-sky">Kanıt Saklandı</span>';
-  if (st === 'false_alarm') return '<span class="pill">Yanlış Alarm</span>';
-  return '<span class="pill pill-amber">Bekliyor</span>';
-}
-
-function renderLiveRecent() {
-  const box = document.getElementById('liveRecentList');
-  if (!alerts.length) {
-    box.innerHTML = '<div style="text-align:center;padding:42px 12px;color:var(--muted)">Henüz uyarı yok.<br><span style="font-size:12px">Şüpheli hareket veya düşme algılandığında burada görünür.</span></div>';
-    return;
-  }
-  box.innerHTML = alerts.slice(0, 7).map(a => `
-    <div class="alert-item" onclick="inspectAlert('${a.id}')">
-      <img class="alert-thumb" src="${alertImgUrl(a)}" onerror="this.style.display='none'">
-      <div style="flex:1;min-width:0">
-        <div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a.camera_name || 'Kamera'}</span>
-          <span style="color:${a.confidence>=80?'var(--red)':'var(--amber)'}">%${Math.round(a.confidence||0)}</span>
-        </div>
-        <div style="font-size:11.5px;color:var(--muted);margin:2px 0 4px">${a.timestamp}</div>
-        <div style="display:flex;justify-content:space-between;align-items:center">${statusBadge(a.status)}<span style="font-size:11px;color:var(--dim)">${a.video_status==='ready'?'▶ Video hazır':''}</span></div>
-      </div>
-    </div>
-  `).join('');
-}
-
-window.inspectAlert = id => { selAlertId = id; goPage('events'); };
-
-// Events & In-Panel HTML5 Video Evidence
-document.querySelectorAll('#evFilterBar button').forEach(b => {
-  b.onclick = () => {
-    evFilter = b.dataset.f;
-    document.querySelectorAll('#evFilterBar button').forEach(x => x.classList.toggle('active', x === b));
-    renderEvents();
-  };
-});
-
-function renderEvents() {
-  const rows = alerts.filter(a => {
-    if (evFilter === 'all') return true;
-    if (evFilter === 'caught') return a.status === 'caught' || a.status === 'confirmed';
-    return a.status === evFilter;
-  });
-  if (!rows.some(a => a.id === selAlertId)) selAlertId = rows[0] ? rows[0].id : '';
-  document.getElementById('evList').innerHTML = rows.length ? rows.map(a => `
-    <div class="alert-item ${a.id === selAlertId ? 'selected' : ''}" onclick="selAlertId='${a.id}';renderEvents()">
-      <img class="alert-thumb" src="${alertImgUrl(a)}" onerror="this.style.display='none'">
-      <div style="flex:1;min-width:0">
-        <div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px">
-          <span>${a.camera_name || 'Kamera'}</span><span style="color:${a.confidence>=80?'var(--red)':'var(--amber)'}">%${Math.round(a.confidence||0)}</span>
-        </div>
-        <div style="font-size:11.5px;color:var(--muted)">${a.timestamp}</div>
-        <div style="margin-top:4px">${statusBadge(a.status)}</div>
-      </div>
-    </div>
-  `).join('') : '<div style="text-align:center;padding:30px;color:var(--muted)">Bu filtrede kayıt yok.</div>';
-
-  const al = rows.find(a => a.id === selAlertId);
-  const det = document.getElementById('evDetail');
-  if (!al) { det.innerHTML = '<div style="text-align:center;padding:60px 20px;color:var(--muted)">Kayıtlı olay bulunmuyor.</div>'; return; }
-  det.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:10px;flex-wrap:wrap">
-      <div><div style="font-size:18px;font-weight:800">${al.reason || 'Ürün bedene alındı. Çıkışta kontrol edin.'}</div>
-      <div style="font-size:12.5px;color:var(--muted)">${al.camera_name} • ${al.timestamp} • Takip #${al.track_id} • Güven %${(al.confidence||0).toFixed(1)}</div></div>
-      <div style="display:flex;gap:6px;align-items:center">
-        ${al.case_id ? `<span class="pill pill-violet">${al.case_id}${al.case_alert_count>1?' ('+al.case_alert_count+' olay)':''}</span>` : ''}
-        ${statusBadge(al.status)}
-      </div>
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-radius:10px;margin-bottom:12px;background:${al.claimed_by?'rgba(34,197,94,.14)':'rgba(56,189,248,.1)'};border:1px solid ${al.claimed_by?'rgba(34,197,94,.4)':'rgba(56,189,248,.3)'}">
-      <span style="font-weight:700;font-size:13px;color:${al.claimed_by?'var(--green)':'var(--sky)'}">${al.claimed_by ? `✓ ${al.claimed_by} ilgileniyor (${al.claimed_at || ''})` : 'Ekip koordinasyonu: Henüz üstlenen personel yok'}</span>
-      ${al.claimed_by ? '' : `<button class="btn btn-primary btn-sm" onclick="claimAlertPanel('${al.id}')">Ben İlgileniyorum</button>`}
-    </div>
-    <div class="two-col" style="margin-bottom:14px">
-      <div style="background:var(--field);border:1px solid var(--border);border-radius:12px;padding:10px;text-align:center">
-        <div style="font-size:11px;font-weight:700;color:var(--oxania);margin-bottom:6px">GÖVDE FOTOĞRAFI (YEŞİL ODAK)</div>
-        <img src="${alertImgUrl(al)}" style="max-height:300px;max-width:100%;border-radius:8px">
-      </div>
-      <div style="background:var(--field);border:1px solid var(--border);border-radius:12px;padding:10px;display:flex;flex-direction:column;justify-content:center;align-items:center">
-        <div style="font-size:11px;font-weight:700;color:var(--sky);margin-bottom:6px">10 SN YEŞİL ODAK KANIT VİDEOSU (5+5 SN)</div>
-        ${al.video_status === 'ready'
-          ? `<video controls playsinline style="width:100%;max-height:300px;border-radius:8px;background:#000" src="/media/alert/${al.id}/video.mp4"></video>`
-          : `<div style="padding:40px 14px;color:var(--muted);text-align:center">10 sn (5 sn önce + 5 sn sonra) yeşil odak klibi hazırlanıyor…</div>`}
-      </div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <button class="btn btn-success" onclick="submitVerdict('${al.id}','confirmed')" ${al.status==='caught'?'disabled':''}>Hırsızlık Doğrulandı</button>
-      <button class="btn btn-primary" onclick="submitVerdict('${al.id}','keep_evidence')" ${al.keep_evidence?'disabled':''}>Kanıt Olarak Sakla (Silinmez)</button>
-      <select class="select" id="panelFaReason" style="width:auto;min-width:220px;padding:9px 11px">${FA_REASONS.map(r => `<option>${r}</option>`).join('')}</select>
-      <button class="btn btn-ghost" onclick="submitVerdict('${al.id}','false_alarm',document.getElementById('panelFaReason').value)" ${al.status==='false_alarm'?'disabled':''}>Yanlış Alarm İşaretle</button>
-      ${al.case_id ? `<a class="btn btn-ghost btn-sm" href="/api/cases/${encodeURIComponent(al.case_id)}/export.zip">Vaka ZIP İndir</a>` : ''}
-    </div>`;
-}
-
-window.claimAlertPanel = async id => {
-  const r = await api(`/alerts/${id}/claim`, { method: 'POST', body: JSON.stringify({ staff_name: 'Kasa / Mağaza Paneli' }) });
-  if (r.ok) toast('Olay üstlenildi — tüm telefonlara bildirildi', 'ok');
-};
-
-window.submitVerdict = async (id, verdict, reason='') => {
-  const r = await api(`/alerts/${id}/feedback`, { method: 'POST', body: JSON.stringify({ verdict, reason }) });
-  if (r.ok) {
-    const a = alerts.find(x => x.id === id);
-    if (a) {
-      a.status = verdict === 'keep_evidence' ? 'keep_evidence' : (verdict === 'confirmed' ? 'caught' : 'false_alarm');
-      if (verdict !== 'false_alarm') a.keep_evidence = true;
-      if (reason) a.false_alarm_reason = reason;
-    }
-    toast(verdict === 'false_alarm' ? 'Yanlış alarm sebebiyle kaydedildi (kalibrasyona işlendi)' : (verdict === 'keep_evidence' ? 'Kanıt korumaya alındı (gece temizliğinden muaf)' : 'Hırsızlık doğrulandı'), 'ok');
-    renderEvents(); renderLiveRecent(); applyStats(stats);
-  }
-};
-
-// Cases & Daily Executive Summary Page
-async function loadCasesPage() {
-  const [rep, cr] = await Promise.all([api('/api/reports/daily'), api('/api/cases')]);
-  document.getElementById('dailyHeadline').textContent = rep.headline || 'Bugün kayıtlı olay yok.';
-  document.getElementById('dailyPeak').textContent = 'En yoğun: ' + (rep.peak_window || '—');
-  const hrs = rep.hourly_counts || new Array(24).fill(0);
-  const mx = Math.max(1, ...hrs);
-  document.getElementById('dailyHourlyChart').innerHTML = hrs.map((c, h) =>
-    `<div title="${String(h).padStart(2,'0')}:00 — ${c} olay" style="height:${Math.max(6, Math.round(c / mx * 76))}px;border-radius:4px 4px 0 0;background:${c ? 'var(--accent)' : 'var(--border)'}"></div>`
-  ).join('');
-
-  const cases = cr.cases || [];
-  document.getElementById('casesListBox').innerHTML = cases.length ? cases.map(c => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:13px 15px;background:var(--card2);border:1px solid var(--border);border-radius:12px;gap:12px;flex-wrap:wrap">
-      <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <b style="font-size:14.5px">${c.case_id}</b>
-          <span class="pill pill-violet">${c.alert_count} olay</span>
-          ${c.claimed_by ? `<span class="pill pill-green">${c.claimed_by}</span>` : ''}
-          ${c.keep_evidence ? '<span class="pill pill-sky">Kanıt Korumalı</span>' : ''}
-        </div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">${c.created_str} → ${c.last_str} • Kameralar: ${(c.cameras||[]).join(', ')}</div>
-      </div>
-      <div style="display:flex;gap:8px">
-        ${c.alert_ids && c.alert_ids[0] ? `<button class="btn btn-ghost btn-sm" onclick="inspectAlert('${c.alert_ids[0]}')">Olayları Gör</button>` : ''}
-        <a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(c.case_id)}/export.zip">Tutanak ZIP İndir</a>
-      </div>
-    </div>
-  `).join('') : '<div style="color:var(--muted);padding:18px 0">Henüz gruplanmış vaka dosyası yok.</div>';
-}
-document.getElementById('btnRefreshCases').onclick = loadCasesPage;
-
-// Cameras & Video Upload
-function renderCamerasPage() {
-  const cams = stats.camera_statuses || [];
-  document.getElementById('camListBox').innerHTML = cams.length ? cams.map(c => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--card2);border:1px solid var(--border);border-radius:11px;gap:10px">
-      <div style="min-width:0">
-        <div style="font-weight:700">${c.name}</div>
-        <div style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.source}</div>
-        <div style="margin-top:4px"><span class="pill ${c.connected?'pill-green':'pill-red'}"><span class="dot"></span>${c.connected?'Bağlı':'Gelmiyor'}</span></div>
-      </div>
-      <div style="display:flex;gap:6px;flex-shrink:0">
-        <button class="btn btn-primary btn-sm" onclick="setLiveCam('${c.name.replace(/'/g,"\\'")}');goPage('live')">İzle</button>
-        <button class="btn btn-ghost btn-sm" onclick="retryCam('${c.name.replace(/'/g,"\\'")}')">Tekrar</button>
-        <button class="btn btn-ghost btn-sm" onclick="removeCam('${c.name.replace(/'/g,"\\'")}')">Kaldır</button>
-      </div>
-    </div>
-  `).join('') : '<div style="color:var(--muted)">Kayıtlı kamera yok.</div>';
-}
-window.retryCam = async n => { await api('/cameras/retry', { method: 'POST', body: JSON.stringify({ camera_name: n }) }); toast('Yeniden bağlanılıyor: ' + n); };
-window.removeCam = async n => {
-  const r = await api('/cameras/remove', { method: 'POST', body: JSON.stringify({ camera_name: n }) });
-  toast(r.ok ? ('Kaldırıldı: ' + n) : (r.error || 'Kaldırılamadı'), r.ok ? 'ok' : 'err');
-};
-document.getElementById('btnAutoScanCams').onclick = async () => {
-  toast('USB kameralar taranıyor…');
-  const r = await api('/cameras/discover', { method: 'POST' });
-  toast(`Tarama tamamlandı (${(r.found||[]).length} kamera)`, 'ok');
-};
-document.getElementById('btnAddCam').onclick = async () => {
-  const src = document.getElementById('addCamSrc').value.trim();
-  const nm = document.getElementById('addCamName').value.trim();
-  if (!src) { toast('Adres girin', 'err'); return; }
-  toast('3 sn canlı test yapılıyor…');
-  const r = await api('/cameras/probe', { method: 'POST', body: JSON.stringify({ source: src, camera_name: nm, save_if_ok: true }) });
-  if (r.ok) { document.getElementById('addCamSrc').value = ''; document.getElementById('addCamName').value = ''; toast('Kamera eklendi', 'ok'); }
-  else toast('Görüntü gelmedi', 'err');
-};
-document.getElementById('btnUploadVid').onclick = async () => {
-  const f = document.getElementById('vidFile').files[0];
-  if (!f) { toast('Önce bir video dosyası seçin', 'err'); return; }
-  const nm = document.getElementById('vidName').value.trim();
-  const fd = new FormData(); fd.append('file', f);
-  toast('Video yükleniyor ve AI analizine alınıyor…');
-  const res = await fetch('/api/video/upload?camera_name=' + encodeURIComponent(nm), { method: 'POST', body: fd });
-  const j = await res.json();
-  if (j.ok) { toast('Video analizi başladı: ' + j.camera_name, 'ok'); setLiveCam(j.camera_name); goPage('live'); }
-  else toast(j.error || 'Video yüklenemedi', 'err');
-};
-
-// Zones Page
-async function loadZonesPage() {
-  const [cr, sr, zr] = await Promise.all([api('/cameras'), api('/shelf'), api('/zones')]);
-  const cams = cr.cameras || [];
-  zShelves = sr.cameras || {}; zZones = zr.cameras || {};
-  if (!zCam && cams.length) zCam = cams[0].name;
-  document.getElementById('zTitle').textContent = 'Bölge Düzenleyici — ' + (zCam || 'Kamera');
-  document.getElementById('zCamChips').innerHTML = cams.map(c =>
-    `<button class="btn btn-ghost btn-sm ${c.name===zCam?'active':''}" onclick="zCam='${c.name.replace(/'/g,"\\'")}';zPts=[];zMode='';loadZonesPage()">${c.name}</button>`
-  ).join('');
-  document.getElementById('zImg').src = '/video_feed?camera=' + encodeURIComponent(zCam) + '&t=' + Date.now();
-  drawZCanvas();
-}
-function setZTool(m) {
-  zMode = zMode === m ? '' : m; zPts = [];
-  document.getElementById('zBtnSave').style.display = 'none';
-  document.getElementById('zBtnCancel').style.display = zMode ? 'inline-flex' : 'none';
-  drawZCanvas();
-}
-document.getElementById('zBtnShelf').onclick = () => setZTool('shelf');
-document.getElementById('zBtnCash').onclick = () => setZTool('cashier');
-document.getElementById('zBtnExcl').onclick = () => setZTool('exclude');
-document.getElementById('zBtnCancel').onclick = () => setZTool('');
-const zCanvas = document.getElementById('zCanvas');
-zCanvas.onclick = e => {
-  if (!zMode) return;
-  const r = zCanvas.getBoundingClientRect();
-  zPts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
-  document.getElementById('zBtnSave').style.display = zPts.length >= 3 ? 'inline-flex' : 'none';
-  drawZCanvas();
-};
-document.getElementById('zBtnSave').onclick = async () => {
-  if (zPts.length < 3) return;
-  if (zMode === 'shelf') await api('/shelf', { method: 'POST', body: JSON.stringify({ camera_name: zCam, points: zPts }) });
-  else await api('/zones', { method: 'POST', body: JSON.stringify({ camera_name: zCam, kind: zMode, polygons: [zPts] }) });
-  toast('Bölge kaydedildi', 'ok'); setZTool(''); loadZonesPage();
-};
-document.getElementById('zClrShelf').onclick = async () => { await api('/shelf/clear', { method: 'POST', body: JSON.stringify({ camera_name: zCam }) }); loadZonesPage(); };
-document.getElementById('zClrCash').onclick = async () => { await api('/zones', { method: 'POST', body: JSON.stringify({ camera_name: zCam, kind: 'cashier', polygons: [] }) }); loadZonesPage(); };
-document.getElementById('zClrExcl').onclick = async () => { await api('/zones', { method: 'POST', body: JSON.stringify({ camera_name: zCam, kind: 'exclude', polygons: [] }) }); loadZonesPage(); };
-function drawZCanvas() {
-  const r = zCanvas.getBoundingClientRect(); if (r.width < 10) return;
-  zCanvas.width = r.width; zCanvas.height = r.height;
-  const ctx = zCanvas.getContext('2d'); ctx.clearRect(0, 0, r.width, r.height);
-  const dp = (pts, col, lbl) => {
-    if (!pts || pts.length < 3) return;
-    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0]*r.width, p[1]*r.height) : ctx.moveTo(p[0]*r.width, p[1]*r.height));
-    ctx.closePath(); ctx.fillStyle = col + '33'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
-    ctx.fillStyle = col; ctx.fillRect(pts[0][0]*r.width, pts[0][1]*r.height - 20, 74, 18);
-    ctx.fillStyle = '#090d16'; ctx.font = 'bold 11px sans-serif'; ctx.fillText(lbl, pts[0][0]*r.width + 6, pts[0][1]*r.height - 7);
-  };
-  const sh = zShelves[zCam];
-  if (Array.isArray(sh) && Array.isArray(sh[0])) dp(sh, '#f59e0b', 'RAF');
-  else if (Array.isArray(sh) && sh.length === 4) dp([[sh[0],sh[1]],[sh[2],sh[1]],[sh[2],sh[3]],[sh[0],sh[3]]], '#f59e0b', 'RAF');
-  const zn = zZones[zCam] || {};
-  (zn.cashier || []).forEach(p => dp(p, '#22c55e', 'KASA'));
-  (zn.exclude || []).forEach(p => dp(p, '#e11d48', 'MASKE'));
-  if (zPts.length) {
-    const col = zMode === 'cashier' ? '#22c55e' : (zMode === 'exclude' ? '#e11d48' : '#f59e0b');
-    ctx.beginPath(); zPts.forEach((p, i) => i ? ctx.lineTo(p[0]*r.width, p[1]*r.height) : ctx.moveTo(p[0]*r.width, p[1]*r.height));
-    ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
-    zPts.forEach(p => { ctx.beginPath(); ctx.arc(p[0]*r.width, p[1]*r.height, 5, 0, Math.PI*2); ctx.fillStyle = '#38bdf8'; ctx.fill(); });
-  }
-}
-
-// Devices (QR) Page
-async function loadDevicesPage() {
-  const info = await api('/api/devices');
-  renderPanelDevices(info);
-  const c = await api('/config');
-  document.getElementById('cfgTgChat').value = c.telegram_chat_id || '';
-}
-function renderPanelDevices(info) {
-  if (!info || !info.mobile_url) return;
-  renderGhostQR(document.getElementById('panelQrBox'), info.mobile_url, 220);
-  document.getElementById('panelQrUrl').textContent = info.mobile_url;
-  document.getElementById('panelOpenMob').href = '/mobile?pair=' + encodeURIComponent(info.pair_code);
-  const devs = info.devices || [];
-  document.getElementById('panelDevList').innerHTML = devs.length ? devs.map(d => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;background:var(--card2);border:1px solid var(--border);border-radius:10px">
-      <div><b>${d.name}</b> <span style="font-size:11.5px;color:var(--muted)">(${d.ip})</span> ${d.has_fcm?'<span class="pill pill-sky" style="margin-left:6px">FCM</span>':''}</div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <span class="pill ${d.online?'pill-green':''}">${d.online?'Çevrimiçi':'Eşli'}</span>
-        <button class="btn btn-ghost btn-sm" onclick="delDev('${d.id}')">Kaldır</button>
-      </div>
-    </div>
-  `).join('') : '<div style="font-size:12.5px;color:var(--muted)">Henüz bağlı telefon yok.</div>';
-  if (info.tunnel) {
-    const tb = document.getElementById('tunBadge');
-    tb.className = 'pill ' + (info.tunnel.running ? 'pill-green' : '');
-    tb.textContent = info.tunnel.running ? 'Aktif' : 'Kapalı';
-    document.getElementById('tunUrlText').textContent = info.tunnel.public_url || info.tunnel.error || 'Port açmadan 4G/5G üzerinden 10 sn MP4 klipleri sunar.';
-  }
-  if (info.firebase) {
-    const fb = document.getElementById('fbBadge');
-    fb.className = 'pill ' + (info.firebase.configured ? 'pill-green' : '');
-    fb.textContent = info.firebase.configured ? ('Aktif (' + info.firebase.project_id + ')') : 'Kurulmadı (Opsiyonel)';
-  }
-}
-document.getElementById('btnTunStart').onclick = async () => {
-  const r = await api('/api/tunnel/start', { method: 'POST', body: JSON.stringify({}) });
-  toast(r.ok ? 'Cloudflare Tunnel başlatıldı' : ((r.tunnel && r.tunnel.error) || 'Başlatılamadı'), r.ok ? 'ok' : 'err');
-  setTimeout(loadDevicesPage, 2500);
-};
-document.getElementById('btnTunStop').onclick = async () => {
-  await api('/api/tunnel/stop', { method: 'POST' }); toast('Tünel durduruldu'); loadDevicesPage();
-};
-document.getElementById('btnUploadFb').onclick = async () => {
-  const f = document.getElementById('fbJsonFile').files[0];
-  if (!f) { toast('Firebase Service Account .json dosyasını seçin', 'err'); return; }
-  const txt = await f.text();
-  const r = await api('/api/firebase/upload', { method: 'POST', body: JSON.stringify({ service_account_json: txt }) });
-  toast(r.ok ? ('Firebase bağlandı: ' + r.project_id) : (r.error || 'Yüklenemedi'), r.ok ? 'ok' : 'err');
-  loadDevicesPage();
-};
-window.delDev = async id => { renderPanelDevices(await api('/api/devices/' + id, { method: 'DELETE' })); toast('Cihaz kaldırıldı'); };
-document.getElementById('panelRotateQr').onclick = async () => { renderPanelDevices(await api('/api/devices/rotate', { method: 'POST' })); toast('Yeni QR kod oluşturuldu', 'ok'); };
-document.getElementById('btnSaveTgPanel').onclick = async () => {
-  const tok = document.getElementById('cfgTgTok').value.trim(), chat = document.getElementById('cfgTgChat').value.trim();
-  const body = { telegram_chat_id: chat }; if (tok) body.telegram_bot_token = tok;
-  await api('/config', { method: 'POST', body: JSON.stringify(body) });
-  document.getElementById('cfgTgTok').value = '';
-  toast('Telegram ayarları kaydedildi', 'ok');
-};
-
-// Settings & Store Calibration
-async function loadSettingsPage() {
-  sysProf = await api('/api/system/profile');
-  cfg = sysProf.config || {};
-  draft = {
-    sensitivity_tier: cfg.sensitivity_tier || 'medium',
-    performance_profile: cfg.performance_profile || 'balanced',
-    focus_zoom_enabled: cfg.focus_zoom_enabled !== false,
-    fall_detection_enabled: cfg.fall_detection_enabled !== false,
-    heatmap_enabled: !!cfg.heatmap_enabled,
-    draw_skeleton: cfg.draw_skeleton !== false,
-    sound_enabled: cfg.sound_enabled !== false,
-    save_face_crops: !!cfg.save_face_crops,
-    retention_hours: cfg.retention_hours || 48,
-  };
-  document.getElementById('cfgHbUrl').value = cfg.heartbeat_url || '';
-  document.getElementById('cfgUpdUrl').value = cfg.update_manifest_url || '';
-  renderSettingsDraft();
-  renderCalibration(sysProf.calibration || {});
-  document.getElementById('storeMetaBox').innerHTML = `
-    <div><b>Mağaza:</b> ${cfg.store_name || 'Mağaza 1'} (${cfg.sector || 'market'})</div>
-    <div><b>Lisans:</b> ${cfg.license_edition || 'Yerel Lisans'} • <code>${sysProf.hwid || ''}</code></div>
-    <div><b>Katman A–D:</b> YOLOv8 OpenVINO + Auto Full-Res Zoom + ByteTrack + Skeleton Graph + R(2+1)D-18 INT8 + Multimodal Ensemble</div>
-    <div style="color:var(--amber);margin-top:6px">Yarı otomatik sistem: kimseyi hırsız ilan etmez; çıkış kontrol kararı güvenlik personeline aittir.</div>`;
-}
-function renderSettingsDraft() {
-  document.querySelectorAll('#setTierSeg button').forEach(b => {
-    b.classList.toggle('active', b.dataset.v === draft.sensitivity_tier);
-    b.onclick = () => { draft.sensitivity_tier = b.dataset.v; renderSettingsDraft(); };
-  });
-  document.querySelectorAll('#setProfSeg button').forEach(b => {
-    b.classList.toggle('active', b.dataset.v === draft.performance_profile);
-    b.onclick = () => { draft.performance_profile = b.dataset.v; renderSettingsDraft(); };
-  });
-  document.querySelectorAll('#setRetSeg button').forEach(b => {
-    b.classList.toggle('active', +b.dataset.v === +(draft.retention_hours || 48));
-    b.onclick = () => { draft.retention_hours = +b.dataset.v; renderSettingsDraft(); };
-  });
-  const items = [
-    ['focus_zoom_enabled', 'Yeşil odak dairesi ve dinamik yakınlaştırma', 'Uyarı anında el/çanta bölgesini otomatik kırpar ve büyütür'],
-    ['fall_detection_enabled', 'Düşme / bayılma tespiti', 'Ani yatay duruş + baş düşüşü + hareketsizlik kuralı'],
-    ['heatmap_enabled', 'Mağaza yoğunluk ısı haritası', 'Ayak tabanı yoğunluğunu canlı görüntüye bindirir'],
-    ['draw_skeleton', 'İskelet (pose) çizimi', 'KVKK uyumlu 17 eklem noktası gösterimi'],
-    ['sound_enabled', 'Sesli uyarı', 'Yeni olayda sesli uyarı çalar'],
-    ['save_face_crops', 'Yüz yakın çekimi (KVKK)', 'Varsayılan KAPALI — açmak işletmecinin sorumluluğundadır'],
-  ];
-  document.getElementById('setToggles').innerHTML = items.map(([k, t, s]) => `
-    <div class="toggle-row">
-      <div><div class="t-title">${t}</div><div class="t-sub">${s}</div></div>
-      <button class="switch ${draft[k]?'on':''}" onclick="draft['${k}']=!draft['${k}'];renderSettingsDraft()"></button>
-    </div>
-  `).join('');
-}
-function renderCalibration(cal) {
-  document.getElementById('calTotal').textContent = cal.total_samples || 0;
-  document.getElementById('calPos').textContent = cal.confirmed_count || 0;
-  document.getElementById('calNeg').textContent = cal.false_alarm_count || 0;
-  const b = document.getElementById('calBadge');
-  b.className = 'pill ' + (cal.active ? 'pill-green' : 'pill-sky');
-  b.textContent = cal.active ? (cal.has_local_model ? 'Aktif (Yerel Model)' : 'Aktif (Eşik Ayarlı)') : 'Öğreniyor';
-  if (cal.active) {
-    const off = ((cal.global_threshold_offset || 0) * 100).toFixed(1);
-    document.getElementById('calDetail').textContent = `Otomatik eşik düzeltmesi: ${off >= 0 ? '+' : ''}${off}% • Son güncelleme: ${cal.updated_utc || '—'}`;
-  }
-}
-document.getElementById('btnSaveSettings').onclick = async () => {
-  const payload = {
-    ...draft,
-    heartbeat_url: document.getElementById('cfgHbUrl').value.trim(),
-    update_manifest_url: document.getElementById('cfgUpdUrl').value.trim(),
-  };
-  const r = await api('/config', { method: 'POST', body: JSON.stringify(payload) });
-  toast(r.ok ? 'Ayarlar kaydedildi ve motora uygulandı' : 'Kaydedilemedi', r.ok ? 'ok' : 'err');
-};
-document.getElementById('btnCleanupNow').onclick = async () => {
-  const r = await api('/api/ops/cleanup-now', { method: 'POST' });
-  toast(`KVKK temizliği tamamlandı: ${r.deleted_files || 0} eski rutin dosya silindi`, 'ok');
-};
-document.getElementById('btnCheckUpd').onclick = async () => {
-  const r = await api('/api/ops/check-update', { method: 'POST' });
-  toast(r.message || 'Güncelleme kontrolü tamamlandı', 'ok');
-};
-document.getElementById('btnRunCal').onclick = async () => {
-  const r = await api('/api/calibration/run', { method: 'POST' });
-  if (r.ok) { renderCalibration(r.calibration); toast('Mağaza kalibrasyonu güncellendi', 'ok'); }
-};
-document.getElementById('btnResetCal').onclick = async () => {
-  const r = await api('/api/calibration/reset', { method: 'POST' });
-  if (r.ok) { renderCalibration(r.calibration); toast('Kalibrasyon sıfırlandı'); }
-};
-
-// System Health
-async function loadSystemPage() {
-  const [t, ops] = await Promise.all([api('/telemetry'), api('/api/ops/status')]);
-  renderSystemLive(t);
-  if (ops) {
-    document.getElementById('opsStatusLine').textContent =
-      `Son Heartbeat: ${ops.last_heartbeat_utc || 'Henüz yok'} • KVKK Temizlik: ${ops.last_cleanup_utc || 'Bekliyor'} (${ops.last_cleanup_deleted || 0} silindi) • Güncelleme: ${ops.last_update_result || 'Güncel'}`;
-  }
-}
-document.getElementById('btnHeartbeatNow').onclick = async () => {
-  const r = await api('/api/ops/heartbeat-now', { method: 'POST' });
-  toast(r.sent ? (r.ok ? 'Sağlık sinyali (Heartbeat) merkeze iletildi' : 'Heartbeat URL erişilemedi') : 'Yerel Heartbeat paketi oluşturuldu (URL boş)', r.ok === false ? 'err' : 'ok');
-  loadSystemPage();
-};
-function renderSystemLive(tel) {
-  document.getElementById('sysFps').textContent = `${(stats.fps || 0).toFixed(1)} fps`;
-  document.getElementById('sysAnFps').textContent = `${(stats.analyze_fps || 0).toFixed(1)} fps`;
-  document.getElementById('sysLat').textContent = `${Math.round(stats.latency_ms || 0)} ms`;
-  document.getElementById('sysDrop').textContent = stats.dropped_frames || 0;
-  document.getElementById('sysReconn').textContent = `Yeniden bağlanma: ${stats.watchdog_reconnects || 0}`;
-  const sm = stats.stage_ms || {};
-  const mx = Math.max(1, sm.oku || 0, sm.tek_ag || 0, sm.aday_ag || 0, sm.jpeg || 0);
-  const bars = [['Kare Okuma', sm.oku||0, 'var(--sky)'], ['Tek Ağ (YOLO-Pose)', sm.tek_ag||0, 'var(--violet)'], ['Aday Kontrolü', sm.aday_ag||0, 'var(--amber)'], ['JPEG Kodlama', sm.jpeg||0, 'var(--green)']];
-  document.getElementById('sysStages').innerHTML = bars.map(([l, v, c]) =>
-    `<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span>${l}</span><b style="color:${c}">${v.toFixed(1)} ms</b></div><div class="bar-track"><div class="bar-fill" style="width:${Math.min(100,v/mx*100)}%;background:${c}"></div></div></div>`
-  ).join('');
-  const hw = (tel && tel.hardware) || stats.hardware_telemetry || {};
-  document.getElementById('sysHw').innerHTML = [
-    ['İşlemci (CPU)', hw.cpu_pct || 0, 'var(--sky)'],
-    ['Bellek (RAM)', hw.ram_pct || 0, 'var(--violet)'],
-  ].map(([l, v, c]) => `<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span>${l}</span><b style="color:${c}">%${Math.round(v)}</b></div><div class="bar-track"><div class="bar-fill" style="width:${Math.min(100,v)}%;background:${c}"></div></div></div>`).join('')
-    + (hw.gpu_temp_c ? `<div style="font-size:12px;color:var(--muted)">GPU Sıcaklığı: <b>${Math.round(hw.gpu_temp_c)} °C</b></div>` : '');
-  document.getElementById('sysEngineInfo').innerHTML = `
-    <div><b>Profil:</b> ${stats.performance_profile || 'balanced'}</div>
-    <div><b>Takipçi (MOT):</b> ${stats.tracker || 'bytetrack'}</div>
-    <div><b>İskelet Zamansal:</b> <span style="color:var(--green)">${stats.stgcn_backend || 'graph-kinematics'}</span></div>
-    <div><b>R(2+1)D-18 INT8:</b> <span style="color:${stats.temporal_loaded?'var(--green)':'var(--muted)'}">${stats.temporal_loaded?'Aktif (aday doğrulama)':'Eco / Kapalı'}</span></div>
-    <div><b>Multimodal Ensemble:</b> <span style="color:${stats.multimodal_loaded?'var(--green)':'var(--muted)'}">${stats.multimodal_loaded?'Aktif (kalibreli)':'Eco / Kapalı'}</span></div>
-    <div><b>C++ AVX2 Çekirdek:</b> ${stats.native_cpp_dll?'Yüklü':'SSE2 / Python yolu'}</div>`;
-}
-document.getElementById('btnSysTest').onclick = async () => { await api('/test-alert', { method: 'POST' }); toast('Test uyarısı gönderildi', 'ok'); };
-
-document.getElementById('bannerClose').onclick = () => { document.getElementById('alertBanner').style.display = 'none'; };
-
-function connectWS() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws/alerts`);
-  ws.onmessage = e => {
-    try {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'init') {
-        alerts = msg.alerts || [];
-        if (msg.stats) applyStats(msg.stats);
-        renderLiveRecent();
-      } else if (msg.type === 'stats') {
-        applyStats(msg.data);
-      } else if (msg.type === 'devices') {
-        if (stats) stats.devices = msg.data;
-        if (curPage === 'devices') renderPanelDevices(msg.data);
-      } else if (msg.type === 'video_ready') {
-        const a = alerts.find(x => x.id === msg.id);
-        if (a) { a.video_status = msg.video_status; a.video_duration_sec = msg.video_duration_sec; }
-        renderLiveRecent();
-        if (curPage === 'events') renderEvents();
-      } else if (msg.type === 'claim') {
-        const d = msg.data || {};
-        alerts.forEach(a => {
-          if (a.id === d.id || (d.case_id && a.case_id === d.case_id)) { a.claimed_by = d.claimed_by; a.claimed_at = d.claimed_at; }
-        });
-        if (curPage === 'events') renderEvents();
-        if (curPage === 'cases') loadCasesPage();
-      } else if (msg.type === 'feedback') {
-        const a = alerts.find(x => x.id === msg.id);
-        if (a) { a.status = msg.status; if (msg.false_alarm_reason) a.false_alarm_reason = msg.false_alarm_reason; }
-        renderLiveRecent();
-        if (curPage === 'events') renderEvents();
-      } else if (msg.type === 'alert') {
-        alerts.unshift(msg.data);
-        renderLiveRecent();
-        if (curPage === 'events') renderEvents();
-        const a = msg.data;
-        document.getElementById('bannerTitle').textContent = 'YENİ UYARI — ' + (a.reason || 'Ürün bedene alındı. Çıkışta kontrol edin.');
-        document.getElementById('bannerSub').textContent = `${a.camera_name} • ${a.timestamp} • Güven %${Math.round(a.confidence||0)}`;
-        document.getElementById('alertBanner').style.display = 'flex';
-        document.getElementById('bannerInspect').onclick = () => { document.getElementById('alertBanner').style.display = 'none'; inspectAlert(a.id); };
-      }
-    } catch {}
-  };
-  ws.onclose = () => setTimeout(connectWS, 2000);
-}
-
-(async function boot() {
-  const p = await api('/api/system/profile');
-  if (p && p.config && p.config.store_name) document.getElementById('brandStore').textContent = p.config.store_name + ' • Pro 2.2';
-  setLiveCam('');
-  connectWS();
-})();
-</script>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/web_assets/qr.js"></script>
+  <script src="/web_assets/app.js"></script>
 </body>
 </html>

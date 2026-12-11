@@ -1,0 +1,254 @@
+"""Evidence, Shelf ROI, Preview Compositing & Signal Timeline Helpers.
+
+Extracted from `detector.py` so ROI geometry, face-crop extraction, preview
+rendering, and incident signal-timeline packaging remain clean and reusable.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from detector_models import KP_L_EAR, KP_L_EYE, KP_NOSE, KP_R_EAR, KP_R_EYE
+
+
+def load_shelves_file(path: Path, logger: Any = None) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        if logger is not None:
+            logger.warning("shelves.json okunamadi: %s", exc)
+        return {}
+    raw = data.get("cameras", {}) if isinstance(data, dict) else {}
+    out: Dict[str, Any] = {}
+    if isinstance(raw, dict):
+        for name, roi in raw.items():
+            if isinstance(roi, (list, tuple)) and len(roi) == 4 and all(isinstance(v, (int, float)) for v in roi):
+                out[str(name)] = [float(v) for v in roi]
+            elif isinstance(roi, (list, tuple)) and len(roi) >= 3 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in roi):
+                out[str(name)] = [[float(p[0]), float(p[1])] for p in roi]
+    return out
+
+
+def save_shelves_file(path: Path, shelves: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"cameras": shelves}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def shelf_polygon_pixels(shelves: Dict[str, Any], camera_name: str, fw: int, fh: int) -> Optional[np.ndarray]:
+    roi = shelves.get(camera_name)
+    if not roi:
+        return None
+    if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
+        return np.array([[int(p[0] * fw), int(p[1] * fh)] for p in roi], dtype=np.int32)
+    return None
+
+
+def shelf_pixels(shelves: Dict[str, Any], camera_name: str, fw: int, fh: int) -> Optional[Tuple[int, int, int, int]]:
+    roi = shelves.get(camera_name)
+    if not roi:
+        return None
+    if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
+        xs = [float(p[0]) for p in roi]
+        ys = [float(p[1]) for p in roi]
+        if max(xs) - min(xs) < 0.02 or max(ys) - min(ys) < 0.02:
+            return None
+        return (int(min(xs) * fw), int(min(ys) * fh), int(max(xs) * fw), int(max(ys) * fh))
+    x1, y1, x2, y2 = roi
+    if x2 - x1 < 0.02 or y2 - y1 < 0.02:
+        return None
+    return (int(x1 * fw), int(y1 * fh), int(x2 * fw), int(y2 * fh))
+
+
+def point_in_shelf(
+    shelves: Dict[str, Any],
+    camera_name: str,
+    fw: int,
+    fh: int,
+    x: float,
+    y: float,
+    shelf_roi: Tuple[int, int, int, int],
+) -> bool:
+    poly = shelf_polygon_pixels(shelves, camera_name, fw, fh)
+    if poly is not None:
+        return cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0
+    rx1, ry1, rx2, ry2 = shelf_roi
+    return rx1 <= x <= rx2 and ry1 <= y <= ry2
+
+
+def make_placeholder_frame(message: str) -> np.ndarray:
+    canvas = np.full((360, 640, 3), 18, dtype=np.uint8)
+    cv2.putText(canvas, "GHOST DETECTION AI", (20, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 212, 255), 2)
+    cv2.putText(canvas, message[:72], (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 220, 230), 1)
+    return canvas
+
+
+def cap_preview(frame: np.ndarray, max_w: int = 960) -> np.ndarray:
+    h, w = frame.shape[:2]
+    if w <= max_w:
+        return frame
+    nh = max(2, int(h * (float(max_w) / float(w))))
+    return cv2.resize(frame, (max_w, nh), interpolation=cv2.INTER_AREA)
+
+
+def compose_slot_views(slots: List[Any], placeholder_fn: Callable[[str], np.ndarray]) -> np.ndarray:
+    if not slots:
+        return placeholder_fn("Kamera bekleniyor...")
+    if len(slots) == 1:
+        v = slots[0].last_view
+        return v if v is not None else placeholder_fn(f"{slots[0].name} baglaniyor...")
+    cols = 2 if len(slots) <= 4 else 3
+    rows = int(math.ceil(len(slots) / cols))
+    tw, th = 480, 270
+    grid = np.full((rows * th, cols * tw, 3), 18, dtype=np.uint8)
+    for idx, slot in enumerate(slots):
+        r, c = divmod(idx, cols)
+        v = slot.last_view if slot.last_view is not None else placeholder_fn(f"{slot.name} baglaniyor...")
+        tile = cv2.resize(v, (tw, th))
+        cv2.rectangle(tile, (0, 0), (tw - 1, th - 1), (55, 65, 85), 1)
+        cv2.rectangle(tile, (6, 6), (220, 28), (15, 20, 30), -1)
+        col = (60, 230, 120) if slot.camera.connected else (70, 90, 255)
+        cv2.putText(tile, f"{slot.name} ({slot.person_count})", (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
+        grid[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = tile
+    return grid
+
+
+def load_yunet_detector(models_dir: Path, logger: Any = None) -> Any:
+    if not hasattr(cv2, "FaceDetectorYN"):
+        return None
+    path = models_dir / "face_detection_yunet_2023mar.onnx"
+    if not path.is_file():
+        return None
+    try:
+        return cv2.FaceDetectorYN.create(str(path), "", (320, 320), 0.6, 0.3, 5000)
+    except (cv2.error, OSError) as exc:
+        if logger is not None:
+            logger.warning("YuNet yuz tespit modeli yuklenemedi: %s", exc)
+        return None
+
+
+def extract_face_crop_safe(
+    body_crop: np.ndarray,
+    infer_pose_fn: Callable[[np.ndarray], Optional[Tuple[np.ndarray, np.ndarray]]],
+    kp_ok_fn: Callable[[np.ndarray, np.ndarray, int, float], bool],
+    yunet: Any = None,
+    face_cascade: Any = None,
+) -> np.ndarray:
+    bh, bw = body_crop.shape[:2]
+    got = infer_pose_fn(body_crop)
+    if got is not None:
+        kps, confs = got
+        pts = []
+        for idx in (KP_NOSE, KP_L_EYE, KP_R_EYE, KP_L_EAR, KP_R_EAR):
+            if kp_ok_fn(kps, confs, idx, 0.35):
+                pts.append((float(kps[idx][0]), float(kps[idx][1])))
+        if len(pts) >= 2:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            span_x = max(24.0, max(xs) - min(xs))
+            span_y = max(24.0, max(ys) - min(ys))
+            pad_x = span_x * 0.55
+            pad_y = span_y * 0.90
+            x1 = int(max(0, min(xs) - pad_x))
+            y1 = int(max(0, min(ys) - pad_y))
+            x2 = int(min(bw, max(xs) + pad_x))
+            y2 = int(min(bh, max(ys) + pad_y * 1.2))
+            crop = body_crop[y1:y2, x1:x2]
+            if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
+                return crop
+    upper_h = max(32, int(bh * 0.45))
+    upper = body_crop[0:upper_h, 0:bw]
+    if yunet is not None and bw >= 20 and bh >= 20:
+        try:
+            yunet.setInputSize((bw, bh))
+            _, faces = yunet.detect(body_crop)
+            if faces is not None and len(faces) > 0:
+                fx, fy, fw, fh = max(faces, key=lambda f: float(f[14]) if len(f) > 14 else float(f[2] * f[3]))[:4]
+                pad_x, pad_y = int(fw * 0.25), int(fh * 0.25)
+                x1, y1 = max(0, int(fx) - pad_x), max(0, int(fy) - pad_y)
+                x2, y2 = min(bw, int(fx + fw) + pad_x), min(bh, int(fy + fh) + pad_y)
+                crop = body_crop[y1:y2, x1:x2]
+                if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
+                    return crop
+        except (cv2.error, ValueError):
+            pass
+    try:
+        if face_cascade is not None and not face_cascade.empty():
+            gray = cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(28, 28))
+            if len(faces) > 0:
+                fx, fy, fw, fh = max(faces, key=lambda f: f[2] * f[3])
+                x1, y1 = max(0, fx - int(fw * 0.35)), max(0, fy - int(fh * 0.35))
+                x2, y2 = min(bw, fx + fw + int(fw * 0.35)), min(upper_h, fy + fh + int(fh * 0.35))
+                crop = upper[y1:y2, x1:x2]
+                if crop.size > 0:
+                    return crop
+    except (cv2.error, ValueError):
+        pass
+    cx1, cx2 = int(bw * 0.15), int(bw * 0.85)
+    head_h = max(32, int(bh * 0.38))
+    fb = body_crop[0:head_h, cx1:cx2]
+    return fb if fb.size > 0 else upper
+
+
+def build_signal_timeline(
+    confidence: float,
+    reason: str,
+    calib_features: Optional[Dict[str, float]] = None,
+    ts_str: str = "",
+) -> List[Dict[str, Any]]:
+    """Build structured human-readable signal breakdown for the Incident Inspector timeline."""
+    f = calib_features or {}
+    events: List[Dict[str, Any]] = []
+    if float(f.get("yolo_shop", 0.0)) > 0:
+        events.append({
+            "signal": "Hırsızlık Görsel Modeli",
+            "key": "yolo_shop",
+            "score": round(float(f["yolo_shop"]) * 100.0, 1),
+            "detail": "Kişi kırpıntısında şüpheli gizleme paterni saptandı.",
+        })
+    if float(f.get("t_shop", 0.0)) > 0:
+        events.append({
+            "signal": "Zamansal Video Doğrulayıcı (R(2+1)D)",
+            "key": "t_shop",
+            "score": round(float(f["t_shop"]) * 100.0, 1),
+            "detail": f"Ardışık kare hareket doğrulaması (rafa koyma: %{round(float(f.get('t_place', 0.0)) * 100.0, 1)}).",
+        })
+    if float(f.get("skel_prob", 0.0)) > 0:
+        events.append({
+            "signal": "İskelet Hareket Ağı (ST-GCN)",
+            "key": "skel_prob",
+            "score": round(float(f["skel_prob"]) * 100.0, 1),
+            "detail": "Bilek–dirsek–kalça hareket yörüngesi puanı.",
+        })
+    if float(f.get("mm_prob", 0.0)) > 0:
+        events.append({
+            "signal": "Çoklu-Sinyal Karar Motoru",
+            "key": "mm_prob",
+            "score": round(float(f["mm_prob"]) * 100.0, 1),
+            "detail": "Görsel + zamansal + iskelet sinyallerinin ortak skoru.",
+        })
+    if float(f.get("pocket_dwell", 0.0)) > 0:
+        events.append({
+            "signal": "Cep / Çanta Kalış Süresi",
+            "key": "pocket_dwell",
+            "score": round(float(f["pocket_dwell"]), 2),
+            "detail": "El dışarıdan geldikten sonra gizli bölgede kaldı.",
+        })
+    events.append({
+        "signal": "Uyarı Kararı",
+        "key": "final_decision",
+        "score": round(float(confidence) * 100.0, 1),
+        "detail": reason or "Ürün bedene alındı. Çıkışta kontrol edin.",
+        "timestamp": ts_str,
+    })
+    return events
