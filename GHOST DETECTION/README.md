@@ -14,7 +14,7 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 2. **Yönetici Paneli, Canlı Video Hırsızlık Test Laboratuvarı ve Müşteri Lisans Üretici:**
    - **Rol Tabanlı Yetkilendirme (RBAC) & İşlem Kaydı (Audit Log):** `admin` (Yönetici) ve `staff` (Mağaza Personeli) rolleri; PBKDF2-HMAC-SHA256 parola koruması ve SQLite işlem günlüğü (`rbac_audit.db`).
    - **Canlı Video Hırsızlık Test Laboratuvarı:** Yönetici panelinden herhangi bir `.mp4/.avi/.mov` hırsızlık videosu yükleyip yapay zekânın kare kare tespitini MJPEG canlı yayın + sinyal zaman çizelgesiyle gözünüzün önünde izleyebilirsiniz.
-   - **Müşteri Lisans Anahtarı Üretici (`license_manager.py`):** Müşterilerinize tek tıkla kriptografik (HMAC-SHA256) imzalı, çevrimdışı doğrulanabilen (`GP-PRO-YYYYMMDD-08C-ID-SIG`) lisans anahtarı ve hazır WhatsApp kurulum mesajı üretin, takip edin veya iptal edin.
+   - **Müşteri Lisans Anahtarı (`vendor_tools/license_issuer.py`, yalnızca satıcıda):** Ed25519 imzalı, çevrimdışı doğrulanabilen (`GP2-PRO-YYYYMMDD-08C-ID-İMZA`) lisans anahtarı ve hazır WhatsApp kurulum mesajı üretin, takip edin veya iptal edin.
 3. **Modern, Kolay ve Erişilebilir Arayüz (`ai_engine/web_ui/`):**
    - 3 adımlı kolay kurulum sihirbazı (`/setup`), **A+ Büyük Yazı Modu**, klavye kısayolları (`Alt+1..6`), odak çerçeveleri ve **6 Adımlı Bağlantı Tanılama Ekranı**.
    - **Servis ve Kamera Sağlığı Ekranı:** Kamera bağlı/kopuk durumu, son kare yaşı, FPS, kopma sayısı, boş disk alanı ve model durumu.
@@ -30,25 +30,33 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 
 ## Müşteriye Lisans Anahtarı Nasıl Verilir?
 
-1. Tarayıcıdan `http://localhost:8080/` panelini açın ve sol menüden **🔐 Yönetici Paneli** sekmesine girin.
-2. Yönetici hesabınızla oturum açın (`admin`).
-3. **🔑 Müşteri Lisans Üretici** sekmesinde Müşteri Adı, Mağaza Adı, Paket (`Deneme`, `Standart`, `Pro`, `Kurumsal`, `Ömür Boyu`), Süre (Gün) ve Kamera Limitini seçin (isteğe bağlı olarak müşterinin HWID kodunu girip tek PC'ye kilitleyebilirsiniz).
-4. **✨ Lisans Anahtarı Üret** butonuna basın.
-5. **💬 Müşteri Kurulum Mesajını Kopyala (WhatsApp)** butonuyla hazır anahtar ve 3 adımlı kurulum talimatını müşterinize gönderin. Müşteri bu anahtarı kurulum sihirbazına girdiğinde internet olmasa bile kriptografik imza doğrulamasıyla aktive olur.
+Lisanslar **Ed25519** ile imzalanır. Özel imza anahtarı yalnızca satıcı bilgisayarında (`%USERPROFILE%\.ghost_vendor\license_signing_key.hex`) durur; müşteri kurulumunda yalnızca açık anahtar bulunur. Bu yüzden müşteri, kodu okusa bile lisans üretemez. Lisans üretici müşteri paneline **dahil değildir**.
+
+```powershell
+cd "GHOST DETECTION"
+python vendor_tools\license_issuer.py issue --customer "Yılmaz Market" --store "Kadıköy" --tier PRO --days 365 --cameras 8 [--hwid GHOST-XXXX-XXXX-XXXX]
+python vendor_tools\license_issuer.py list
+python vendor_tools\license_issuer.py revoke <LISANS_ID>
+```
+
+`issue` komutu `GP2-...` anahtarını ve WhatsApp'a yapıştırılacak kurulum mesajını yazdırır. Müşteri anahtarı kurulum sihirbazına girdiğinde internet olmadan doğrulanır. Özel anahtar dosyasını güvenli bir yere yedekleyin: kaybolursa yeni lisans üretilemez, sızarsa anahtar çifti değiştirilmelidir.
+
+## İlk Kurulumda Yönetici Şifresi
+
+Varsayılan şifre yoktur. İlk açılışta yönetici şifresi **yalnızca mağaza bilgisayarının kendisinden** (`http://localhost:8080` → Yönetici Paneli) belirlenir; LAN veya Cloudflare tüneli üzerinden belirlenemez. Eski sürümlerin herkese açık varsayılan şifreleri güncellemede otomatik olarak devre dışı bırakılır. Yöneticinin başkası için belirlediği şifreler ilk girişte değiştirilmek zorundadır. Hatalı girişlerde geçici kilit uygulanır.
 
 ---
 
-## Ölçülmüş Gerçek Doğruluk ve Performans
+## Tespit Nasıl Çalışır ve Nasıl En İyi Sonuç Alınır?
 
-Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam matrisi **[VERIFICATION_REPORT.md](VERIFICATION_REPORT.md)** dosyasında dokümante edilmiştir:
+- **El yörüngesi kuralı:** Raf, dolap veya buzdolabına uzanıp ürün alan el, ürünü çantaya, cebe, montun içine ya da diğer ele verip gizlerse uyarı verilir. El daha önce kendi cebinde ya da çantasında olsa bile, uzanıp mağaza ürünü aldığında **"Kendi eşyası" sayılmaz**.
+- **Raf ve dolapları çizin:** "Raf & Kasa Bölgeleri" ekranında raf, dolap ve buzdolaplarını çizdiğinizde oraya uzanan el en hızlı yakalanır. Çizilmeyen yerlere uzun uzanmalar da sayılır. Kasa bölgesine bırakılan ürün için uyarı verilmez.
+- **İki aşamalı karar (öğrenen alarm kapısı):** Kural, çanta/ürün ve görüntü modelleri geniş tutulur ve her şüpheli anı *aday* olarak işaretler. Aday 1 saniye bekletilir; ardından öğrenen bir model kişinin olaydan önceki 4 ve sonraki 1 saniyelik hareketine (uzanma, elin gövdeye/çantaya dönüşü, ürünün rafa geri bırakılması vb.) bakarak uyarıyı onaylar ya da eler. Model `ai_engine/models/alarm_gate.json` dosyasındadır; dosya yoksa (veya `GHOST_ALARM_GATE=0`) eski tek aşamalı davranış kullanılır.
+- **Hassasiyet:** Düşük / Orta / Yüksek ayarı, alarm kapısının onay eşiğini seçer. "Yüksek" daha fazla olayı yakalar; karşılığında daha fazla uyarı gelebilir.
+- **Uzaktaki kişiler:** Dengeli profil ağı `448px`, Pro profil `512px` çalıştırır. Görüntüde küçük kalan kişiler ayrıca yakınlaştırılmış kırpıntıda yeniden analiz edilir (Dengeli: kare başına en fazla 2 kişi, Pro: 3).
+- **Kamera açısı:** Kişinin elleri ve rafın önü görünmelidir. Kişi görüntüde çok küçük kalıyorsa (uzak, düşük çözünürlüklü kamera) el hareketi güvenilir izlenemez. Sırtı kameraya dönük gizleme hâlâ en zor durumdur.
 
-| Veri Kümesi | Klip | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) |
-| --- | ---: | ---: | ---: | ---: |
-| `kisa_klipler` (canlı v2.2+ motor) | 182 | **%92,39** | **%92,39** (`85/92`) | **%7,78** (`7/90`) |
-| `dcsass_shoplifting` (dengeli alt küme) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) |
-| `dcsass_shoplifting` (tam, eski temel) | 889 | %46,6 | %35,5 | %8,4 |
-| `gorulmemis_256` | 256 | — | %34,7 | %4,4 |
-| `sd2_uzun` (uzun uzak CCTV) | 276 | — | %1,8 | %0,0 |
+Ölçüm ayrıntıları ve test kapsam matrisi geliştirici belgesi **VERIFICATION_REPORT.md** dosyasındadır.
 
 - **Ölçülen CPU Hızı (`320px` OpenVINO):** Önizleme **41,3 FPS**, Analiz **20,7 FPS**, tek ağ gecikmesi **18,9 ms**.
 - **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.

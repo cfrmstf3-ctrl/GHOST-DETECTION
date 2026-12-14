@@ -55,6 +55,24 @@ class LegacyCameraAdapter:
             maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
         )
         self._last_buf_time = 0.0
+        self._file_period = 0.0
+        self._file_next_due = 0.0
+
+    def _is_file_source(self) -> bool:
+        s = self.source.lower()
+        return not self.source.isdigit() and not s.startswith(("rtsp://", "rtmp://", "http://", "https://", "udp://", "tcp://"))
+
+    def _pace_file(self) -> None:
+        """Sleep so a video file advances in real time; resync after a stall instead of racing to catch up."""
+        if self._file_period <= 0.0:
+            return
+        now = time.perf_counter()
+        if self._file_next_due <= 0.0 or (now - self._file_next_due) > 0.5:
+            self._file_next_due = now
+        self._file_next_due += self._file_period
+        wait = self._file_next_due - now
+        if wait > 0.0:
+            time.sleep(wait)
 
     def _mark_disconnected(self, err_msg: str, now_ts: Optional[float] = None) -> None:
         now = float(now_ts if now_ts is not None else time.time())
@@ -128,6 +146,12 @@ class LegacyCameraAdapter:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self.cap = cap
             self.backend_name = "FFMPEG"
+            # A video file is played at its own frame rate (a live stream paces itself).
+            self._file_period = 0.0
+            self._file_next_due = 0.0
+            if self._is_file_source():
+                fps_f = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                self._file_period = 1.0 / (fps_f if 1.0 <= fps_f <= 120.0 else 25.0)
             self._mark_connected()
             return True
         self._mark_disconnected(f"Akis/Video acilamadi: {redact_secrets(self.source)}")
@@ -186,6 +210,8 @@ class LegacyCameraAdapter:
                 continue
 
             backoff_sec = 0.5
+            self._pace_file()
+            now_r = time.time()
             last_ok_ts = now_r
             frame = self._normalize_frame(raw)
 

@@ -22,6 +22,8 @@ if ($hasRuff) {
     & $Py -m ruff check (Join-Path $AppRoot "ai_engine\version.py") `
         (Join-Path $AppRoot "ai_engine\auth_rbac.py") `
         (Join-Path $AppRoot "ai_engine\license_manager.py") `
+        (Join-Path $AppRoot "ai_engine\ed25519_pure.py") `
+        (Join-Path $AppRoot "vendor_tools\license_issuer.py") `
         (Join-Path $AppRoot "ai_engine\backup_restore.py") `
         (Join-Path $AppRoot "ai_engine\update_manager.py") `
         (Join-Path $AppRoot "ai_engine\health_monitor.py") `

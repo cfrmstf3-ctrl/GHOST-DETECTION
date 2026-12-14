@@ -40,26 +40,32 @@ PERFORMANCE_PROFILES: Dict[str, Dict[str, Any]] = {
         "dual_stream_hand_crop": False,
         "heatmap_stride": 4,
         "stgcn_enabled": False,
+        # Crowd scan: person detector on the full-resolution frame (long side in px, 0 = off). Finds
+        # people too small for the pose network (down to ~5% of frame height) for tracking/counting.
+        "crowd_scan_px": 960,
     },
     "balanced": {
         "label": "Standart (Onerilen)",
-        "imgsz": 320,
+        # 448 px: on wide-angle store cameras a person is found in ~2x more frames than at 320 px.
+        "imgsz": 448,
         "process_every_n": 2,
         "dynamic_frame_skip": True,
         "draw_masks": False,
         "dual_stream_hand_crop": False,
         "heatmap_stride": 2,
         "stgcn_enabled": True,
+        "crowd_scan_px": 1280,
     },
     "pro": {
         "label": "Yuksek Kalite (Guclu PC)",
-        "imgsz": 416,
+        "imgsz": 512,
         "process_every_n": 1,
         "dynamic_frame_skip": False,
         "draw_masks": False,
         "dual_stream_hand_crop": True,
         "heatmap_stride": 1,
         "stgcn_enabled": True,
+        "crowd_scan_px": 1280,
     },
 }
 
@@ -414,12 +420,14 @@ class StoreHeatmap:
         camera_name: str,
         bboxes: List[Tuple[int, int, int, int]],
         frame_shape: Tuple[int, int],
+        apply_decay: bool = True,
     ) -> None:
         fh, fw = frame_shape
         if fh <= 1 or fw <= 1:
             return
         grid = self._get_grid(camera_name)
-        grid *= self.decay
+        if apply_decay:
+            grid *= self.decay
         H = self._homographies.get(camera_name)
 
         for x1, _y1, x2, y2 in bboxes:

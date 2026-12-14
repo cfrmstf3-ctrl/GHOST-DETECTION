@@ -12,8 +12,9 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from license_manager import LICENSE_TIERS, verify_signed_license_key
-from server_state import state
+from auth_rbac import DEFAULT_ADMIN_USER
+from license_manager import verify_signed_license_key
+from server_state import client_ip_of, is_loopback_request, state
 from system_setup import get_hardware_id
 
 router = APIRouter()
@@ -30,16 +31,6 @@ class UpsertUserPayload(BaseModel):
     role: str = "staff"
     password: Optional[str] = None
     active: bool = True
-
-
-class IssueLicensePayload(BaseModel):
-    customer_name: str
-    store_name: str = "Mağaza 1"
-    tier: str = "PRO"
-    days: int = 365
-    max_cameras: Optional[int] = None
-    hwid_bind: str = ""
-    notes: str = ""
 
 
 class VerifyLicensePayload(BaseModel):
@@ -73,13 +64,7 @@ class FleetHeartbeatPayload(BaseModel):
 # ---------------------------------------------------------------------------
 # 1. Authentication & Role Sessions
 # ---------------------------------------------------------------------------
-@router.post("/api/auth/login")
-async def api_auth_login(payload: LoginPayload):
-    if state.rbac is None:
-        return JSONResponse({"ok": False, "error": "RBAC hazır değil"}, status_code=503)
-    sess = state.rbac.authenticate(payload.username, payload.password)
-    if sess is None:
-        return JSONResponse({"ok": False, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
+def _session_response(sess: Dict[str, Any]) -> JSONResponse:
     resp = JSONResponse({"ok": True, "session": sess})
     resp.set_cookie(
         key="ghost_rbac",
@@ -90,6 +75,81 @@ async def api_auth_login(payload: LoginPayload):
         path="/",
     )
     return resp
+
+
+def _locked_response(retry_after: float) -> JSONResponse:
+    mins = max(1, int(retry_after // 60) + 1)
+    return JSONResponse(
+        {"ok": False, "error": f"Çok fazla hatalı deneme. Lütfen yaklaşık {mins} dakika sonra tekrar deneyin."},
+        status_code=429,
+        headers={"Retry-After": str(int(retry_after) + 1)},
+    )
+
+
+@router.post("/api/auth/login")
+async def api_auth_login(payload: LoginPayload, request: Request):
+    if state.rbac is None:
+        return JSONResponse({"ok": False, "error": "RBAC hazır değil"}, status_code=503)
+    client_ip = client_ip_of(request)
+    wait = state.rbac.login_retry_after(payload.username, client_ip)
+    if wait > 0:
+        return _locked_response(wait)
+    if state.rbac.is_bootstrap_required() and str(payload.username or "").strip().lower() == DEFAULT_ADMIN_USER:
+        return JSONResponse(
+            {"ok": False, "bootstrap_required": True,
+             "error": "Yönetici şifresi henüz belirlenmemiş. Mağaza bilgisayarında http://localhost:8080 adresini açıp yeni şifre belirleyin."},
+            status_code=409,
+        )
+    sess = state.rbac.authenticate(payload.username, payload.password, client_ip=client_ip)
+    if sess is None:
+        wait = state.rbac.login_retry_after(payload.username, client_ip)
+        if wait > 0:
+            return _locked_response(wait)
+        return JSONResponse({"ok": False, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
+    return _session_response(sess)
+
+
+class BootstrapPayload(BaseModel):
+    password: str
+
+
+@router.post("/api/auth/bootstrap")
+async def api_auth_bootstrap(payload: BootstrapPayload, request: Request):
+    """First admin password. Allowed only from the store PC itself and only once."""
+    if state.rbac is None:
+        return JSONResponse({"ok": False, "error": "RBAC hazır değil"}, status_code=503)
+    if not is_loopback_request(request):
+        return JSONResponse(
+            {"ok": False, "error": "İlk yönetici şifresi yalnızca mağaza bilgisayarının kendisinden belirlenebilir."},
+            status_code=403,
+        )
+    res = state.rbac.bootstrap_admin(payload.password)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    sess = state.rbac.authenticate(DEFAULT_ADMIN_USER, payload.password, client_ip=client_ip_of(request))
+    return _session_response(sess) if sess else JSONResponse({"ok": True})
+
+
+class ChangePasswordPayload(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@router.post("/api/auth/change-password")
+async def api_auth_change_password(payload: ChangePasswordPayload, request: Request):
+    if state.rbac is None:
+        return JSONResponse({"ok": False, "error": "RBAC hazır değil"}, status_code=503)
+    sess = state.get_raw_rbac_session(request)
+    client_ip = client_ip_of(request)
+    if sess is not None:
+        wait = state.rbac.login_retry_after(sess["username"], client_ip)
+        if wait > 0:
+            return _locked_response(wait)
+    res = state.rbac.change_password(state.rbac_token_from(request), payload.old_password, payload.new_password)
+    status = int(res.pop("status", 200 if res.get("ok") else 400))
+    if not res.get("ok") and sess is not None and status == 400 and "Mevcut şifre" in str(res.get("error", "")):
+        state.rbac.throttle.record_failure(sess["username"], client_ip)
+    return JSONResponse(res, status_code=200 if res.get("ok") else status)
 
 
 @router.post("/api/auth/logout")
@@ -104,8 +164,15 @@ async def api_auth_logout(request: Request):
 
 @router.get("/api/auth/me")
 async def api_auth_me(request: Request):
-    sess = state.get_rbac_session(request)
-    return {"authenticated": sess is not None, "session": sess}
+    sess = state.get_raw_rbac_session(request)
+    pending_change = bool(sess and sess.get("must_change"))
+    return {
+        "authenticated": sess is not None and not pending_change,
+        "session": None if pending_change else sess,
+        "password_change_required": pending_change,
+        "bootstrap_required": bool(state.rbac and state.rbac.is_bootstrap_required()),
+        "is_local": is_loopback_request(request),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -166,12 +233,23 @@ async def api_video_lab_samples(request: Request):
     if err:
         return err
     samples = []
+    seen = set()
     app_root = Path(__file__).resolve().parent.parent.parent
-    for folder in (app_root / "test_videolar" / "kisa_klipler" / "hirsizlik", app_root / "test_videolar" / "kisa_klipler" / "normal"):
-        if folder.is_dir():
-            label = "Hırsızlık Örneği" if folder.name == "hirsizlik" else "Normal Örnek"
+    # Installed app: <app>/test_videolar/kisa_klipler/...; source checkout: test_videolar one level up.
+    bases = [app_root / "test_videolar" / "kisa_klipler", app_root.parent / "test_videolar" / "kisa_klipler",
+             app_root.parent / "test_videolar" / "paket_5000" / "kisa_klipler"]
+    for base in bases:
+        for sub in ("hirsizlik", "shoplifting", "normal"):
+            folder = base / sub
+            if not folder.is_dir():
+                continue
+            label = "Normal Örnek" if sub == "normal" else "Hırsızlık Örneği"
             for f in sorted(folder.glob("*.mp4"))[:10]:
-                samples.append({"name": f"{label} — {f.name}", "path": str(f.resolve()), "category": folder.name})
+                key = (sub, f.name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                samples.append({"name": f"{label} — {f.name}", "path": str(f.resolve()), "category": sub})
     return {"ok": True, "samples": samples}
 
 
@@ -227,6 +305,105 @@ async def api_video_lab_jobs(request: Request):
     if err:
         return err
     return {"ok": True, "jobs": state.video_lab.list_jobs() if state.video_lab else []}
+
+
+# --- Multi-camera test: up to 8 videos as 8 live cameras through one engine -------------------
+_VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv", ".webm")
+
+
+@router.post("/api/admin/video-lab/multi/start")
+async def api_video_lab_multi_start(request: Request):
+    """Form: count (1-8), sensitivity, and per window i either file_i (upload) or sample_i (path)."""
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.video_lab is None:
+        return JSONResponse({"ok": False, "error": "Video Test Laboratuvarı hazır değil"}, status_code=503)
+    from video_lab import MULTI_CAM_MAX
+
+    form = await request.form()
+    try:
+        count = int(form.get("count") or 0)
+        sensitivity = float(form.get("sensitivity") or 0.65)
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "Geçersiz pencere sayısı."}, status_code=400)
+    if not 1 <= count <= MULTI_CAM_MAX:
+        return JSONResponse({"ok": False, "error": f"Pencere sayısı 1-{MULTI_CAM_MAX} olmalı."}, status_code=400)
+
+    videos = []
+    for i in range(count):
+        up = form.get(f"file_{i}")
+        sp = str(form.get(f"sample_{i}") or "").strip()
+        if up is not None and getattr(up, "filename", ""):
+            raw = await up.read()
+            if not raw:
+                return JSONResponse({"ok": False, "error": f"Pencere {i + 1}: yüklenen video boş."}, status_code=400)
+            videos.append((state.video_lab.save_upload(raw, up.filename), Path(up.filename).name))
+        elif sp:
+            p = Path(sp)
+            if not p.is_file() or p.suffix.lower() not in _VIDEO_EXTS:
+                return JSONResponse({"ok": False, "error": f"Pencere {i + 1}: örnek video bulunamadı."}, status_code=404)
+            videos.append((p, p.name))
+        else:
+            return JSONResponse({"ok": False, "error": f"Pencere {i + 1} için video seçilmedi."}, status_code=400)
+
+    session = await asyncio.to_thread(state.video_lab.start_multi, videos, sensitivity)
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "video_lab.multi_start",
+        target=session.session_id,
+        summary=f"Coklu kamera testi baslatildi: {count} kamera",
+    )
+    return {"ok": True, "session": session.snapshot_status()}
+
+
+@router.get("/api/admin/video-lab/multi/status")
+async def api_video_lab_multi_status(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    session = state.video_lab.get_multi() if state.video_lab else None
+    return {"ok": True, "session": session.snapshot_status() if session else None}
+
+
+@router.post("/api/admin/video-lab/multi/stop")
+async def api_video_lab_multi_stop(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    ok = await asyncio.to_thread(state.video_lab.stop_multi) if state.video_lab else False
+    return {"ok": ok}
+
+
+@router.get("/api/admin/video-lab/multi/cam/{index}/frame.jpg")
+async def api_video_lab_multi_frame(index: int, request: Request):
+    """Latest drawn frame of one test camera. Windows fetch frames one after another instead of
+    holding an MJPEG stream each: a browser keeps at most 6 connections per server, so 8 open
+    streams would starve the last windows and every status request."""
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    session = state.video_lab.get_multi() if state.video_lab else None
+    if session is None:
+        return JSONResponse({"ok": False, "error": "Çoklu kamera testi yok"}, status_code=404)
+    try:
+        after = int(request.query_params.get("after", "-1"))
+    except ValueError:
+        after = -1
+    # Wait briefly for a newer frame than the one the window already shows (keeps ~12 fps, no busy loop).
+    jpg, seq = None, -1
+    for _ in range(25):
+        if session.status not in ("starting", "running"):
+            break
+        jpg, seq = await asyncio.to_thread(session.get_camera_jpeg, index)
+        if jpg and seq != after:
+            break
+        await asyncio.sleep(0.04)
+    if not jpg:
+        return Response(status_code=204)
+    return Response(content=jpg, media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq)})
 
 
 @router.get("/api/admin/video-lab/{job_id}/status")
@@ -291,66 +468,16 @@ async def api_video_lab_stream(job_id: str, request: Request):
 
 
 # ---------------------------------------------------------------------------
-# 4. Customer License Key Generator & Ledger (Admin Only)
+# 4. License Verification (Admin Only)
+#    Keys are issued only by the vendor tool (vendor_tools/license_issuer.py) with a private
+#    key that never ships; customer installs can verify but never create licenses.
 # ---------------------------------------------------------------------------
-@router.get("/api/admin/licenses")
-async def api_admin_list_licenses(request: Request):
-    _, err = state.require_admin_session(request)
-    if err:
-        return err
-    return {
-        "ok": True,
-        "tiers": LICENSE_TIERS,
-        "licenses": state.license_ledger.list_licenses() if state.license_ledger else [],
-    }
-
-
-@router.post("/api/admin/licenses/issue")
-async def api_admin_issue_license(payload: IssueLicensePayload, request: Request):
-    sess, err = state.require_admin_session(request)
-    if err:
-        return err
-    if state.license_ledger is None:
-        return JSONResponse({"ok": False}, status_code=503)
-    rec = state.license_ledger.issue_license(
-        customer_name=payload.customer_name,
-        store_name=payload.store_name,
-        tier=payload.tier,
-        days=payload.days,
-        max_cameras=payload.max_cameras,
-        hwid_bind=payload.hwid_bind,
-        notes=payload.notes,
-        created_by=sess["username"],
-    )
-    state.rbac.record_audit(
-        sess["username"],
-        "admin",
-        "license.issue",
-        target=rec["license_id"],
-        summary=f"Lisans uretildi: {rec['customer_name']} ({rec['tier']}, {rec['max_cameras']} cam)",
-    )
-    return {"ok": True, "license": rec}
-
-
-@router.post("/api/admin/licenses/{license_id}/revoke")
-async def api_admin_revoke_license(license_id: str, request: Request):
-    sess, err = state.require_admin_session(request)
-    if err:
-        return err
-    ok = state.license_ledger.revoke_license(license_id) if state.license_ledger else False
-    if ok:
-        state.rbac.record_audit(sess["username"], "admin", "license.revoke", target=license_id, summary="Lisans iptal edildi")
-    return {"ok": ok}
-
-
 @router.post("/api/admin/licenses/verify")
 async def api_admin_verify_license(payload: VerifyLicensePayload, request: Request):
     _, err = state.require_admin_session(request)
     if err:
         return err
-    if state.license_ledger and state.license_ledger.is_revoked(payload.license_key):
-        return {"ok": False, "error": "Lisans iptal edilmiş (revoked)."}
-    return verify_signed_license_key(payload.license_key, hwid=payload.hwid)
+    return verify_signed_license_key(payload.license_key, hwid=payload.hwid or get_hardware_id())
 
 
 # ---------------------------------------------------------------------------

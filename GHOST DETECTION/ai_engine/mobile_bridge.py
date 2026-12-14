@@ -141,30 +141,6 @@ class CloudflareTunnelManager:
             self.public_url = ""
             self._mode = "off"
 
-    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
-        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
-        if not self.configured or not store_id or not tunnel_url:
-            return
-
-        def _worker() -> None:
-            oauth = self._get_oauth_token()
-            if not oauth:
-                return
-            fields = {
-                "tunnel_url": str(tunnel_url).rstrip("/"),
-                "tunnel_updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-            if store_name:
-                fields["store_name"] = store_name
-            self._write_firestore_doc(
-                oauth,
-                f"stores/{store_id}",
-                fields,
-                update_mask=tuple(fields.keys()),
-            )
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -364,11 +340,12 @@ class FirebasePushBridge:
         alert: Dict[str, Any],
         lan_url: str,
         tunnel_url: str = "",
+        feed_key: str = "",
     ) -> None:
         if not self.configured:
             return
         tokens = [t.strip() for t in fcm_tokens if t and t.strip()]
-        if not tokens and not store_id:
+        if not tokens and not feed_key:
             return
 
         def _worker() -> None:
@@ -434,11 +411,12 @@ class FirebasePushBridge:
                     if self._logger:
                         self._logger.warning("FCM bildirim gonderimi basarisiz: %s", exc)
 
-            # 2) Sync text-only document to Cloud Firestore Spark (0 bytes of video uploaded!)
-            if store_id and aid:
+            # 2) Sync text-only document to Cloud Firestore Spark (0 bytes of video uploaded!).
+            #    Written under the secret feed key, never under the guessable HWID.
+            if feed_key and aid:
                 self._write_firestore_doc(
                     oauth,
-                    f"stores/{store_id}/alerts/{aid}",
+                    f"feeds/{feed_key}/alerts/{aid}",
                     {
                         "id": aid,
                         "case_id": case_id,
@@ -456,8 +434,8 @@ class FirebasePushBridge:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def sync_claim_async(self, store_id: str, alert_id: str, claimed_by: str, claimed_at: str) -> None:
-        if not self.configured or not store_id or not alert_id:
+    def sync_claim_async(self, feed_key: str, alert_id: str, claimed_by: str, claimed_at: str) -> None:
+        if not self.configured or not feed_key or not alert_id:
             return
 
         def _worker() -> None:
@@ -466,7 +444,7 @@ class FirebasePushBridge:
                 return
             self._write_firestore_doc(
                 oauth,
-                f"stores/{store_id}/alerts/{alert_id}",
+                f"feeds/{feed_key}/alerts/{alert_id}",
                 {"claimed_by": claimed_by, "claimed_at": claimed_at},
                 update_mask=("claimed_by", "claimed_at"),
             )
@@ -546,9 +524,10 @@ class FirebasePushBridge:
             if self._logger:
                 self._logger.warning("Firestore yazma hatasi (%s): %s", doc_path, exc)
 
-    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
-        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
-        if not self.configured or not store_id or not tunnel_url:
+    def sync_tunnel_url_async(self, feed_key: str, tunnel_url: str, store_name: str = "") -> None:
+        """Publish refreshed Cloudflare Tunnel HTTPS URL to the store's secret feed doc
+        (`feeds/{feed_key}`) so paired 4G/5G phones auto-reconnect."""
+        if not self.configured or not feed_key or not tunnel_url:
             return
 
         def _worker() -> None:
@@ -563,7 +542,7 @@ class FirebasePushBridge:
                 fields["store_name"] = store_name
             self._write_firestore_doc(
                 oauth,
-                f"stores/{store_id}",
+                f"feeds/{feed_key}",
                 fields,
                 update_mask=tuple(fields.keys()),
             )

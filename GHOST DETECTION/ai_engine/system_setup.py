@@ -537,7 +537,9 @@ class PairedDeviceManager:
         self._online_ids: set = set()
 
     def _load(self) -> Dict[str, Any]:
-        default = {"pair_code": secrets.token_urlsafe(12), "devices": []}
+        # feed_key: unguessable capability (192-bit) naming this store's Firestore feed
+        # (`feeds/{feed_key}`). Phones receive it only after pairing with the QR pair code.
+        default = {"pair_code": secrets.token_urlsafe(12), "feed_key": secrets.token_hex(24), "devices": []}
         if not self.path.is_file():
             self._save_raw(default)
             return default
@@ -546,9 +548,18 @@ class PairedDeviceManager:
             if isinstance(raw, dict):
                 default["pair_code"] = str(raw.get("pair_code") or default["pair_code"])
                 default["devices"] = list(raw.get("devices") or [])
+                if len(str(raw.get("feed_key") or "")) >= 48:
+                    default["feed_key"] = str(raw["feed_key"])
+                else:
+                    self._save_raw(default)
         except Exception:
             pass
         return default
+
+    @property
+    def feed_key(self) -> str:
+        with self._lock:
+            return str(self._state["feed_key"])
 
     def _save_raw(self, obj: Dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

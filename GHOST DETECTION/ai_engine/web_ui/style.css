@@ -433,3 +433,21 @@ tr:hover td { background: rgba(99, 102, 241, 0.05); }
   .nav-btn { width: auto; }
   .live-grid, .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
 }
+
+/* Multi-camera test lab: 1-8 windows, each a video playing as a live camera */
+.mcam-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.mcam-controls select { min-width: 110px; }
+.mcam-grid { display: grid; gap: 10px; margin-top: 12px; grid-template-columns: repeat(var(--mcam-cols, 2), minmax(0, 1fr)); }
+.mcam-win { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+.mcam-win.alarm { border-color: var(--red); box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.45); }
+.mcam-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; font-size: 0.82rem; border-bottom: 1px solid var(--border); }
+.mcam-head b { white-space: nowrap; }
+.mcam-head .mcam-file { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcam-view { position: relative; aspect-ratio: 16 / 9; background: #05080f; display: flex; align-items: center; justify-content: center; }
+.mcam-view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.mcam-pick { display: flex; flex-direction: column; gap: 6px; padding: 10px; width: 100%; }
+.mcam-pick select, .mcam-pick input { width: 100%; font-size: 0.8rem; }
+.mcam-foot { display: flex; gap: 10px; flex-wrap: wrap; padding: 6px 10px; font-size: 0.78rem; color: var(--text-soft); border-top: 1px solid var(--border); }
+.mcam-foot .mcam-alarms { color: var(--red); font-weight: 700; }
+.mcam-bar { height: 3px; background: var(--border); }
+.mcam-bar > div { height: 100%; width: 0; background: var(--primary); transition: width 0.4s linear; }

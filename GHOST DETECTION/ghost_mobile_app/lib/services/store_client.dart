@@ -18,6 +18,8 @@ import '../models/alert_model.dart';
 ///  - Syncs live alerts & "Ben Ilgileniyorum" via WebSocket + optional Firebase FCM/Firestore Spark.
 class StoreClient extends ChangeNotifier {
   String storeId = '';
+  /// Secret Firestore feed key (feeds/{feedKey}); received only after pairing.
+  String feedKey = '';
   String storeName = 'Ghost Detection Pro';
   String staffName = '';
   String lanUrl = '';
@@ -39,6 +41,7 @@ class StoreClient extends ChangeNotifier {
     firebaseReady = firebaseAvailable;
     final sp = await SharedPreferences.getInstance();
     storeId = sp.getString('store_id') ?? '';
+    feedKey = sp.getString('feed_key') ?? '';
     storeName = sp.getString('store_name') ?? 'Ghost Detection Pro';
     staffName = sp.getString('staff_name') ?? '';
     lanUrl = sp.getString('lan_url') ?? '';
@@ -49,9 +52,26 @@ class StoreClient extends ChangeNotifier {
       await fetchAlerts();
       connectLive();
       _syncFcmTokenSilently();
+      if (feedKey.isEmpty) await _fetchFeedKey();
       _listenFirestoreIfReady();
     }
     notifyListeners();
+  }
+
+  /// Phones paired before v2.3.1 have no feed key yet: fetch it with the device token.
+  Future<void> _fetchFeedKey() async {
+    if (activeBaseUrl.isEmpty) return;
+    try {
+      final r = await http
+          .get(Uri.parse('$activeBaseUrl/api/mobile/feed-key'), headers: {'X-Device-Token': deviceToken})
+          .timeout(const Duration(seconds: 4));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        feedKey = (j['feed_key'] ?? '').toString();
+        final sp = await SharedPreferences.getInstance();
+        await sp.setString('feed_key', feedKey);
+      }
+    } catch (_) {}
   }
 
   /// Race store LAN Wi-Fi and public Cloudflare Tunnel in parallel so 4G/5G works instantly (no same-Wi-Fi needed).
@@ -165,12 +185,14 @@ class StoreClient extends ChangeNotifier {
       staffName = (dev['name'] ?? customStaffName).toString();
       storeName = (j['store_name'] ?? 'Mağaza').toString();
       storeId = (j['store_id'] ?? parsedStore).toString();
+      feedKey = (j['feed_key'] ?? '').toString();
       lanUrl = (j['lan_url'] ?? parsedLan).toString();
       tunnelUrl = (j['tunnel_url'] ?? parsedTunnel).toString();
       activeBaseUrl = base;
 
       final sp = await SharedPreferences.getInstance();
       await sp.setString('store_id', storeId);
+      await sp.setString('feed_key', feedKey);
       await sp.setString('store_name', storeName);
       await sp.setString('staff_name', staffName);
       await sp.setString('lan_url', lanUrl);
@@ -292,10 +314,10 @@ class StoreClient extends ChangeNotifier {
   void _listenFirestoreIfReady() {
     _fsSub?.cancel();
     _storeDocSub?.cancel();
-    if (!firebaseReady || storeId.isEmpty) return;
+    if (!firebaseReady || feedKey.isEmpty) return;
     try {
-      // Auto-discover refreshed Cloudflare Tunnel URL from Firestore if store PC restarted!
-      _storeDocSub = FirebaseFirestore.instance.collection('stores').doc(storeId).snapshots().listen((doc) async {
+      // Auto-discover refreshed Cloudflare Tunnel URL from the store's secret feed doc.
+      _storeDocSub = FirebaseFirestore.instance.collection('feeds').doc(feedKey).snapshots().listen((doc) async {
         final d = doc.data();
         if (d == null) return;
         final freshTunnel = (d['tunnel_url'] ?? '').toString().trim().replaceAll(RegExp(r'/$'), '');
@@ -312,8 +334,8 @@ class StoreClient extends ChangeNotifier {
       });
 
       _fsSub = FirebaseFirestore.instance
-          .collection('stores')
-          .doc(storeId)
+          .collection('feeds')
+          .doc(feedKey)
           .collection('alerts')
           .snapshots()
           .listen((snap) {
@@ -391,6 +413,7 @@ class StoreClient extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     await sp.clear();
     deviceToken = '';
+    feedKey = '';
     alerts.clear();
     notifyListeners();
   }

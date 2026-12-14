@@ -139,7 +139,14 @@ class TemporalActionVerifier:
 
             load_path = self._ensure_dual_output_onnx(path) if "int8" in path.name.lower() else path
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+            try:
+                from fast_backend import inference_threads
+
+                opts.intra_op_num_threads = inference_threads()
+            except Exception:
+                opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 2)
+            # Idle ORT threads must sleep, not spin: spinning workers starve the live view.
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             sess = ort.InferenceSession(str(load_path), sess_options=opts, providers=["CPUExecutionProvider"])
             self.ort_session = sess

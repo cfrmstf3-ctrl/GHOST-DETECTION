@@ -1,0 +1,11 @@
+# Installed with `pip install --no-deps` (see scripts/build_release.ps1).
+# Roboflow Supervision (MIT) renders the overlay labels with a TrueType font (Turkish characters).
+# Its declared dependencies av (~80 MB) and matplotlib (~50 MB) are only used by video/plot helpers we do
+# not call, so they are deliberately left out; numpy / scipy / opencv / pyyaml / requests come from
+# requirements_runtime.txt.
+supervision==0.33.3
+pillow>=10.4
+defusedxml>=0.7.1
+pydeprecate>=0.14,<0.17
+tqdm>=4.62.3
+colorama>=0.4.6

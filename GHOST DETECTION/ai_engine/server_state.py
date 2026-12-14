@@ -13,18 +13,47 @@ from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from app_storage import ConfigStore
-from auth_rbac import RBACAuditManager
+from auth_rbac import LOOPBACK_CLIENT, RBACAuditManager
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
 from detector import DetectorConfig, ShopliftingDetector
+from detector_models import migrate_model_path
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
-from license_manager import LicenseLedger
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
 from system_setup import PairedDeviceManager, get_hardware_id, get_local_lan_ip
 from update_manager import UpdateRollbackManager
 from video_lab import VideoLabManager
+
+
+_LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+
+def is_loopback_request(request_or_ws: Any) -> bool:
+    """True only for requests made on the store PC itself (not via LAN or Cloudflare tunnel)."""
+    try:
+        host = request_or_ws.client.host if request_or_ws.client else ""
+    except AttributeError:
+        host = ""
+    # cloudflared connects from 127.0.0.1, so tunnel traffic is recognised by Cloudflare headers.
+    try:
+        hdrs = request_or_ws.headers
+        if hdrs.get("cf-connecting-ip") or hdrs.get("cf-ray"):
+            return False
+    except AttributeError:
+        pass
+    return host in _LOOPBACK_HOSTS
+
+
+def client_ip_of(request: Request) -> str:
+    """Best-effort client identity for login throttling."""
+    if is_loopback_request(request):
+        return LOOPBACK_CLIENT
+    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+    if cf_ip:
+        return cf_ip
+    return request.client.host if request.client else "unknown"
 
 
 class ServerRuntimeState:
@@ -42,7 +71,6 @@ class ServerRuntimeState:
         self.tunnel_mgr: Optional[CloudflareTunnelManager] = None
         self.firebase_bridge: Optional[FirebasePushBridge] = None
         self.rbac: Optional[RBACAuditManager] = None
-        self.license_ledger: Optional[LicenseLedger] = None
         self.backup_mgr: Optional[BackupRestoreManager] = None
         self.update_mgr: Optional[UpdateRollbackManager] = None
         self.calibration_advisor: Optional[CalibrationAdvisor] = None
@@ -66,15 +94,26 @@ class ServerRuntimeState:
             return None
         return self.device_mgr.verify_device_token(provided)
 
-    def get_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
-        if self.rbac is None:
-            return None
-        tok = (
+    @staticmethod
+    def rbac_token_from(request: Request) -> Optional[str]:
+        return (
             request.headers.get("X-RBAC-Token")
             or request.cookies.get("ghost_rbac")
             or request.query_params.get("rbac_token")
         )
-        return self.rbac.verify_session(tok)
+
+    def get_raw_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
+        """Session even if a password change is pending (only for /api/auth/* endpoints)."""
+        if self.rbac is None:
+            return None
+        return self.rbac.verify_session(self.rbac_token_from(request))
+
+    def get_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
+        """Session usable for access control: refused while a password change is pending."""
+        sess = self.get_raw_rbac_session(request)
+        if sess is None or sess.get("must_change"):
+            return None
+        return sess
 
     def require_admin_session(self, request: Request) -> tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
         sess = self.get_rbac_session(request)
@@ -109,14 +148,14 @@ class ServerRuntimeState:
         return DetectorConfig(
             source=str(saved.get("source", "0")),
             camera_name=str(saved.get("camera_name", "Kamera 1")),
-            model_path=str(saved.get("model_path", "yolov8n-pose.pt")),
+            model_path=migrate_model_path(saved.get("model_path")),
             mode=str(saved.get("mode", "pose")),
             sensitivity=float(saved.get("sensitivity", 0.65)),
             conf_threshold=float(saved.get("conf_threshold", 0.30)),
             nms_iou=float(saved.get("nms_iou", 0.50)),
             agnostic_nms=bool(saved.get("agnostic_nms", True)),
             tta_mode=str(saved.get("tta_mode", "off")),
-            imgsz=int(saved.get("imgsz", 320)),
+            imgsz=int(saved.get("imgsz", 448)),
             process_every_n=int(saved.get("process_every_n", 2)),
             cooldown_seconds=max(20.0, float(saved.get("cooldown_seconds", 20.0))),
             denoise=bool(saved.get("denoise", False)),
@@ -190,6 +229,7 @@ class ServerRuntimeState:
                 alert=event,
                 lan_url=lan_url,
                 tunnel_url=t_url,
+                feed_key=self.device_mgr.feed_key,
             )
 
     def broadcast_video_ready_sync(self, event: Dict[str, Any]) -> None:
@@ -215,9 +255,9 @@ class ServerRuntimeState:
 
     def on_tunnel_url_ready(self, public_url: str) -> None:
         self.broadcast_devices_sync()
-        if self.firebase_bridge is not None and self.firebase_bridge.configured:
+        if self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
             sname = self.config_store.load().get("store_name", "Mağaza") if self.config_store else "Mağaza"
-            self.firebase_bridge.sync_tunnel_url_async(get_hardware_id(), public_url, store_name=sname)
+            self.firebase_bridge.sync_tunnel_url_async(self.device_mgr.feed_key, public_url, store_name=sname)
 
 
 state = ServerRuntimeState()

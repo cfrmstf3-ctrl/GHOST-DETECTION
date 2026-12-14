@@ -17,6 +17,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import numpy as np
 
 from active_learning import CameraQualityMonitor
+from alarm_gate import TrackHistory
 from behavior_analyzer import PersonBehaviorTrack
 from body_intake_rule import BodyIntakeState, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
@@ -54,14 +55,31 @@ TEMPORAL_DIRECT_THRESHOLD = float(os.environ.get("GHOST_TEMPORAL_THR", "0.82"))
 TEMPORAL_EVAL_EVERY = 4
 
 
+# YOLO26 nano family (NMS-free end-to-end head). YOLOv8 weights are no longer shipped.
+DEFAULT_POSE_MODEL = "yolo26n-pose.pt"
+DEFAULT_OBJECT_MODEL = "yolo26n.pt"
+DEFAULT_SEG_MODEL = "yolo26n-seg.pt"
+
+
+def migrate_model_path(saved: Any) -> str:
+    """Settings saved by older versions point at YOLOv8 weights that are no longer installed."""
+    name = str(saved or "").strip()
+    if not name:
+        return DEFAULT_POSE_MODEL
+    low = Path(name).name.lower()
+    if low.startswith("yolov8") or low.startswith("yolo11"):
+        return DEFAULT_POSE_MODEL
+    return name
+
+
 @dataclass
 class DetectorConfig:
     source: str = "0"
     camera_name: str = "Kamera 1"
-    model_path: str = "yolov8n-pose.pt"
-    object_model_path: str = "yolov8n.pt"
-    seg_model_path: str = "yolov8n-seg.pt"
-    pose_model_path: str = "yolov8n-pose.pt"
+    model_path: str = DEFAULT_POSE_MODEL
+    object_model_path: str = DEFAULT_OBJECT_MODEL
+    seg_model_path: str = DEFAULT_SEG_MODEL
+    pose_model_path: str = DEFAULT_POSE_MODEL
     mode: str = "pose"
     draw_masks: bool = False
     draw_skeleton: bool = True
@@ -77,7 +95,7 @@ class DetectorConfig:
     nms_iou: float = 0.50
     agnostic_nms: bool = True
     tta_mode: str = "off"
-    imgsz: int = 320
+    imgsz: int = 448
     process_every_n: int = 2
     jpeg_quality: int = 60
     cooldown_seconds: float = 20.0
@@ -169,15 +187,24 @@ class PersonTrackState:
     temp_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_place_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     last_features: Dict[str, float] = field(default_factory=dict)
+    # Learned alarm gate: per-person rolling record + the candidate waiting for confirmation.
+    gate_hist: TrackHistory = field(default_factory=TrackHistory)
+    gate_pending: Optional[Dict[str, Any]] = None
+    last_refine_ts: float = -1e9
 
 
 class IoUTracker:
     """Stable track IDs per camera with occlusion/ID-loss re-association."""
 
-    def __init__(self, max_missed: int = 20) -> None:
-        self._next = 1
+    def __init__(self, max_missed: int = 20, start_id: int = 1, reassoc_scale: float = 0.72) -> None:
+        self._next = int(start_id)
         self._max_missed = max(0, int(max_missed))
+        # Centre distance (x box size) within which a box with no IoU overlap still keeps its ID.
+        self._reassoc_scale = float(reassoc_scale)
         self._prev: List[Tuple[int, Tuple[float, float, float, float], int]] = []
+
+    def alive_ids(self) -> set:
+        return {int(p[0]) for p in self._prev}
 
     @staticmethod
     def _iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
@@ -224,7 +251,7 @@ class IoUTracker:
                 acx, acy = 0.5 * (ax1 + ax2), 0.5 * (ay1 + ay2)
                 asz = max(24.0, max(ax2 - ax1, ay2 - ay1))
                 best_k = -1
-                best_d = 0.72 * asz
+                best_d = self._reassoc_scale * asz
                 for k, (pid, pbox, _m) in enumerate(self._prev):
                     if k in used:
                         continue
@@ -364,3 +391,18 @@ class CameraSlot:
     motion_until: float = 0.0
     last_view: Optional[np.ndarray] = None
     person_count: int = 0
+    # Display thread -> network thread hand-off (newest camera frame, full-res and <=960 px work size)
+    # (seq, raw frame, work frame), replaced as one tuple so readers never see a torn pair
+    latest: Optional[Tuple[int, np.ndarray, np.ndarray]] = None
+    analyzed_seq: int = 0
+    drawn_seq: int = 0
+    # Focus-zoom target chosen by the network thread: (track_id, tag, until_ts)
+    focus: Optional[Tuple[int, str, float]] = None
+    # Crowd scan (people too small for the pose network): own IDs, scan schedule, sightings per ID
+    # Small walking people move far between scans: wider re-association than the pose tracker.
+    crowd_tracker: IoUTracker = field(default_factory=lambda: IoUTracker(max_missed=6, start_id=1, reassoc_scale=1.25))
+    crowd_next_ts: float = 0.0
+    crowd_hot_until: float = 0.0
+    crowd_hits: Dict[int, int] = field(default_factory=dict)
+    crowd_last: Dict[int, Tuple[Tuple[int, int, int, int], float]] = field(default_factory=dict)
+    crowd_count: int = 0

@@ -99,6 +99,9 @@ if (-not $SkipRuntimeDownload) {
     $ReqFile = Join-Path $AiDir "requirements_runtime.txt"
     & $PyExe -m pip install --upgrade --no-cache-dir --no-warn-script-location -r $ReqFile
     if ($LASTEXITCODE -ne 0) { throw "pip install requirements_runtime.txt failed" }
+    $ReqNoDeps = Join-Path $AiDir "requirements_runtime_nodeps.txt"
+    & $PyExe -m pip install --upgrade --no-cache-dir --no-warn-script-location --no-deps -r $ReqNoDeps
+    if ($LASTEXITCODE -ne 0) { throw "pip install requirements_runtime_nodeps.txt failed" }
     # Remove test caches to keep installer slim
     Get-ChildItem -Path $RuntimeDir -Include "__pycache__" -Recurse -Directory -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

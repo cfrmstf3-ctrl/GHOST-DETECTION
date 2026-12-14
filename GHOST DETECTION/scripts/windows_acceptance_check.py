@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ ENGINE_DIR = APP_ROOT / "ai_engine"
 sys.path.insert(0, str(ENGINE_DIR))
 
 from app_storage import load_or_create_api_token
-from auth_rbac import DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER
+from auth_rbac import DEFAULT_ADMIN_USER
 from version import APP_VERSION
 
 
@@ -137,9 +138,12 @@ def run_windows_acceptance() -> dict:
         assert r_kvkk.status_code == 200 and r_kvkk.json().get("ok") is True
         report["checks"]["alert_and_kvkk"] = {"ok": al_ok, "alert_id": al_id}
 
-        # 2d. Admin login + backup + diagnostics
+        # 2d. First-run admin password (loopback-only bootstrap) + login + backup + diagnostics
+        admin_pass = "Kabul-" + secrets.token_urlsafe(12) + "9"
         sess = requests.Session()
-        r_log = sess.post(f"{base}/api/auth/login", json={"username": DEFAULT_ADMIN_USER, "password": DEFAULT_ADMIN_PASS}, timeout=10.0)
+        r_boot = sess.post(f"{base}/api/auth/bootstrap", json={"password": admin_pass}, timeout=10.0)
+        assert r_boot.status_code == 200, f"Bootstrap failed: {r_boot.status_code} {r_boot.text}"
+        r_log = sess.post(f"{base}/api/auth/login", json={"username": DEFAULT_ADMIN_USER, "password": admin_pass}, timeout=10.0)
         assert r_log.status_code == 200
         r_bak = sess.post(f"{base}/api/admin/backups/create", timeout=15.0)
         assert r_bak.status_code == 200 and len(r_bak.content) > 400

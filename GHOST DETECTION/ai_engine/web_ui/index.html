@@ -93,7 +93,7 @@
                 </div>
               </div>
               <div id="roiHint" style="font-size:0.82rem;color:var(--cyan);margin-top:6px;display:none">
-                Görüntü üzerine en az 3 köşe noktası tıklayın, ardından "Çizimi Kaydet" butonuna basın. Raf çizilirse sadece rafa uzanan el sayılır.
+                Görüntü üzerine en az 3 köşe noktası tıklayın, ardından "Çizimi Kaydet" butonuna basın. Raf ve dolapları çizin: oraya uzanan el en hızlı yakalanır. Çizilmeyen yerlere uzun uzanmalar da sayılır.
               </div>
             </div>
 
@@ -182,7 +182,7 @@
               </div>
               <button class="btn btn-ghost btn-sm" id="btnRefreshReports">↻ Raporu Yenile</button>
             </div>
-            <div class="grid-4" id="perfStoreKpis" style="margin-bottom:14px"></div>
+            <div class="grid-3" id="perfStoreKpis" style="margin-bottom:14px"></div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -291,14 +291,14 @@
           </div>
         </section>
 
-        <!-- ==================== 6. YÖNETİCİ PANELİ (Sm107138uu) ==================== -->
+        <!-- ==================== 6. YÖNETİCİ PANELİ ==================== -->
         <section class="section" id="sec-admin">
           <!-- Login Gate -->
           <div class="card" id="adminLoginCard" style="max-width:460px;margin:30px auto">
             <div style="text-align:center;margin-bottom:16px">
               <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro" style="margin:0 auto 10px;width:62px;height:62px;object-fit:cover">
               <h2 style="margin:0">Yönetici Paneli Girişi</h2>
-              <div class="card-sub">Canlı Video Hırsızlık Testi, Müşteri Lisans Üretici, Yedekleme, Güncelleme ve Çoklu Mağaza araçları için giriş yapın.</div>
+              <div class="card-sub">Canlı Video Hırsızlık Testi, Yedekleme, Güncelleme ve Çoklu Mağaza araçları için giriş yapın.</div>
             </div>
             <div class="field">
               <label for="loginUser">Kullanıcı Adı</label>
@@ -310,6 +310,42 @@
             </div>
             <div id="loginErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
             <button class="btn btn-primary btn-lg" style="width:100%" id="btnAdminLogin">🔓 Giriş Yap</button>
+          </div>
+
+          <!-- First run: set admin password (store PC only) -->
+          <div class="card" id="adminBootstrapCard" style="max-width:460px;margin:30px auto;display:none">
+            <h2 style="margin:0 0 6px">Yönetici Şifresi Belirleyin</h2>
+            <div class="card-sub" id="bootstrapSub" style="margin-bottom:14px">Bu kurulumda henüz yönetici şifresi yok. En az 10 karakter, harf ve rakam içeren bir şifre seçin. Bu şifreyi kimseyle paylaşmayın.</div>
+            <div class="field">
+              <label for="bootPass1">Yeni Şifre</label>
+              <input class="input" id="bootPass1" type="password" autocomplete="new-password">
+            </div>
+            <div class="field">
+              <label for="bootPass2">Yeni Şifre (Tekrar)</label>
+              <input class="input" id="bootPass2" type="password" autocomplete="new-password">
+            </div>
+            <div id="bootErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
+            <button class="btn btn-primary btn-lg" style="width:100%" id="btnBootstrap">🔐 Şifreyi Kaydet</button>
+          </div>
+
+          <!-- Password chosen by someone else: must be changed before use -->
+          <div class="card" id="adminChangePassCard" style="max-width:460px;margin:30px auto;display:none">
+            <h2 style="margin:0 0 6px">Şifrenizi Değiştirin</h2>
+            <div class="card-sub" style="margin-bottom:14px">Bu hesabın şifresi başka biri tarafından belirlendi. Devam etmek için kendi şifrenizi seçin.</div>
+            <div class="field">
+              <label for="cpOld">Mevcut Şifre</label>
+              <input class="input" id="cpOld" type="password" autocomplete="current-password">
+            </div>
+            <div class="field">
+              <label for="cpNew1">Yeni Şifre</label>
+              <input class="input" id="cpNew1" type="password" autocomplete="new-password">
+            </div>
+            <div class="field">
+              <label for="cpNew2">Yeni Şifre (Tekrar)</label>
+              <input class="input" id="cpNew2" type="password" autocomplete="new-password">
+            </div>
+            <div id="cpErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
+            <button class="btn btn-primary btn-lg" style="width:100%" id="btnChangePass">🔐 Şifreyi Değiştir</button>
           </div>
 
           <!-- Authenticated Admin Workspace -->
@@ -324,7 +360,6 @@
 
             <div class="tabs" role="tablist">
               <button class="tab-btn active" data-atab="videolab">🎬 Canlı Video Hırsızlık Testi</button>
-              <button class="tab-btn" data-atab="licenses">🔑 Müşteri Lisans Üretici</button>
               <button class="tab-btn" data-atab="backup">💾 Yedekleme &amp; Geri Yükleme</button>
               <button class="tab-btn" data-atab="updates">🔄 Güncelleme &amp; Geri Alma</button>
               <button class="tab-btn" data-atab="fleet">🏪 Çoklu Mağaza Filosu</button>
@@ -396,62 +431,42 @@
                   </div>
                 </div>
               </div>
-            </div>
 
-            <!-- ADMIN TAB 2: MÜŞTERİ LİSANS ANAHTARI ÜRETİCİ -->
-            <div class="admin-tab" id="atab-licenses" style="display:none">
-              <div class="grid-2">
-                <div class="card">
-                  <h3 class="card-title" style="margin-bottom:4px">🔑 Müşteri İçin Lisans Anahtarı Üret</h3>
-                  <div class="card-sub" style="margin-bottom:14px">Üretilen anahtar kriptografik (HMAC-SHA256) imzalıdır; müşterinin bilgisayarında internet olmadan bile doğrulanır.</div>
-
-                  <div class="grid-2">
-                    <div class="field"><label>Müşteri Adı / Firma</label><input class="input" id="licCust" placeholder="Örn: Yılmaz Market A.Ş."></div>
-                    <div class="field"><label>Mağaza / Şube Adı</label><input class="input" id="licStore" placeholder="Örn: Kadıköy Şube"></div>
+              <!-- ÇOKLU KAMERA TESTİ: 1-8 video, tek motorda gerçek kameralar gibi aynı anda -->
+              <div class="card" style="margin-top:16px">
+                <div class="card-head">
+                  <div>
+                    <h3 class="card-title">📺 Çoklu Kamera Testi</h3>
+                    <div class="card-sub">Pencere sayısını seçin, her pencereye bir video koyun. Videolar mağazadaki kameralar gibi tek motorda aynı anda çalışır; bittiğinde başa sarar.</div>
                   </div>
-                  <div class="grid-3">
-                    <div class="field">
-                      <label>Lisans Paketi</label>
-                      <select id="licTier">
-                        <option value="TRL">Deneme (14 Gün)</option>
-                        <option value="STD">Standart (4 Kam)</option>
-                        <option value="PRO" selected>Pro (8 Kamera)</option>
-                        <option value="ENT">Kurumsal (32 Kam)</option>
-                        <option value="LFT">Ömür Boyu</option>
-                      </select>
-                    </div>
-                    <div class="field"><label>Geçerlilik (Gün)</label><input class="input" type="number" id="licDays" value="365" min="1" max="36500"></div>
-                    <div class="field"><label>Kamera Limiti</label><input class="input" type="number" id="licCams" value="8" min="1" max="99"></div>
-                  </div>
-                  <div class="field"><label>İsteğe Bağlı Cihaz Kilidi (Müşterinin HWID kodu — boş bırakılırsa esnek)</label><input class="input" id="licHwid" placeholder="Örn: GHOST-A1B2-C3D4-E5F6 (opsiyonel)"></div>
-                  <div class="field"><label>Not</label><input class="input" id="licNotes" placeholder="Örn: Yıllık sözleşme ödendi"></div>
-                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnIssueLic">✨ Lisans Anahtarı Üret</button>
-
-                  <div id="issuedLicBox" style="display:none;margin-top:16px">
-                    <div class="banner banner-ok"><span>Lisans üretildi ve kaydedildi! Müşteriye kopyalayıp verebilirsiniz:</span></div>
-                    <div class="code-box" id="issuedLicKey" style="margin-bottom:10px"></div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap">
-                      <button class="btn btn-primary btn-sm" id="btnCopyLicKey">📋 Sadece Anahtarı Kopyala</button>
-                      <button class="btn btn-success btn-sm" id="btnCopyHandover">💬 Müşteri Kurulum Mesajını Kopyala (WhatsApp)</button>
-                    </div>
-                  </div>
+                  <span class="pill" id="mcamBadge">Hazır</span>
                 </div>
 
-                <div class="card">
-                  <div class="card-head">
-                    <div>
-                      <h3 class="card-title">Üretilen Müşteri Lisansları</h3>
-                      <div class="card-sub">Kime hangi lisansın verildiğini takip edin, gerekirse tek tıkla iptal edin.</div>
-                    </div>
-                    <button class="btn btn-ghost btn-sm" id="btnRefreshLics">↻ Yenile</button>
+                <div class="mcam-controls">
+                  <div class="field" style="margin:0">
+                    <label for="mcamCount">Pencere Sayısı</label>
+                    <select id="mcamCount">
+                      <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                      <option value="4" selected>4</option><option value="5">5</option><option value="6">6</option>
+                      <option value="7">7</option><option value="8">8</option>
+                    </select>
                   </div>
-                  <div class="table-wrap">
-                    <table>
-                      <thead><tr><th>Müşteri / Mağaza</th><th>Anahtar</th><th>Paket</th><th>Bitiş</th><th>Durum</th><th>İşlem</th></tr></thead>
-                      <tbody id="licTableRows"></tbody>
-                    </table>
+                  <div class="field" style="margin:0">
+                    <label for="mcamSens">Hassasiyet</label>
+                    <select id="mcamSens">
+                      <option value="0.50">Düşük</option>
+                      <option value="0.65" selected>Orta</option>
+                      <option value="0.78">Yüksek</option>
+                    </select>
                   </div>
+                  <button class="btn btn-ghost btn-sm" id="btnMcamFillSamples" title="Boş pencerelere sırayla hazır örnek videoları koyar">🎲 Boşlara Örnek Koy</button>
+                  <button class="btn btn-primary" id="btnMcamStart">▶️ Hepsini Başlat</button>
+                  <button class="btn btn-danger" id="btnMcamStop" style="display:none">⏹ Durdur</button>
                 </div>
+
+                <div id="mcamStats" class="card-sub" style="margin:10px 0 0"></div>
+                <div class="mcam-grid" id="mcamGrid"></div>
+                <div id="mcamAlerts" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:12px"></div>
               </div>
             </div>
 
@@ -460,7 +475,7 @@
               <div class="grid-2">
                 <div class="card">
                   <h3 class="card-title">💾 Tam Yedek Al (.ZIP)</h3>
-                  <div class="card-sub" style="margin-bottom:14px">Tüm ayarlar, raf/kasa çizimleri, vakalar, kalibrasyonlar, kullanıcılar ve lisans defteri SHA-256 doğrulamalı tek .ZIP olarak indirilir. Yeni bilgisayara taşındığında şifreler otomatik o bilgisayarın DPAPI'si ile yeniden şifrelenir.</div>
+                  <div class="card-sub" style="margin-bottom:14px">Tüm ayarlar, raf/kasa çizimleri, vakalar, kalibrasyonlar, kullanıcılar SHA-256 doğrulamalı tek .ZIP olarak indirilir. Yeni bilgisayara taşındığında şifreler otomatik o bilgisayarın DPAPI'si ile yeniden şifrelenir.</div>
                   <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer">
                     <input type="checkbox" id="bakIncludeMedia"> Uyarı fotoğraflarını da ekle (maks. 64 MB)
                   </label>
@@ -545,7 +560,7 @@
                         <option value="admin">Yönetici (admin)</option>
                       </select>
                     </div>
-                    <div class="field"><label>Şifre (en az 6 karakter)</label><input class="input" type="password" id="uPass" placeholder="Yeni/güncel şifre"></div>
+                    <div class="field"><label>Şifre (personel en az 8, yönetici en az 10 karakter; harf + rakam — kullanıcı ilk girişte değiştirir)</label><input class="input" type="password" id="uPass" placeholder="Yeni/güncel şifre"></div>
                   </div>
                   <button class="btn btn-primary btn-sm" id="btnSaveUser">💾 Kullanıcıyı Kaydet</button>
                   <div class="table-wrap" style="margin-top:14px">

@@ -10,12 +10,44 @@ Test koşulu: Yalnızca CPU (OpenVINO FP16/INT8 + ONNX Runtime), tek canlı ağ 
 
 | Veri Kümesi | Klip Sayısı | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) | Not / Bilinen Sınır |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `kisa_klipler` (dengeli, 92 hırsızlık / 90 normal) | 182 | **%92,39** (`85/92`) | **%92,39** (`85/92`) | **%7,78** (`7/90`) | Kısa, net mağaza açısı — canlı `v2.2+` motor ölçümü |
+| `kisa_klipler` (dengeli, 92 hırsızlık / 90 normal) | 182 | **%92,39** (`85/92`) | **%92,39** (`85/92`) | **%7,78** (`7/90`) | **Düzeltme (Aralık 2026):** bu satır `uygulama_testi.py` ile `mode="custom"` yolunda ölçülmüştür, canlı `pose` yolu değildir. Canlı yol ölçümü için bkz. Bölüm 1.1 |
 | `dcsass_shoplifting` (dengeli alt küme, 152/152) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) | Yüksek kesinlik / düşük alarm yorgunluğu |
 | `dcsass_shoplifting` (tam 889, eski tek-ağ temel) | 889 | %46,6 | %35,5 | %8,4 | Sıkı zamansal eşikte: Recall %5,3 / FPR %0,3 |
 | `gorulmemis_256` | 256 | — | %34,7 | %4,4 | Eğitimde görülmemiş kamera açıları |
 | `sd2_uzun` (uzun CCTV) | 276 | — | %1,8 | %0,0 | **Bilinen sınır:** Çok uzak/düşük çözünürlüklü üst açılı uzun CCTV kliplerinde pilot mağaza raf çizimi + kalibrasyon olmadan yakalama düşüktür |
 | `paket_5000` ham alt küme | 200 | — | %76,0 | %27,0 | Ölçülen kayıt 200 kliptir (5000 olarak pazarlanmaz) |
+
+### 1.1 Canlı `pose` yolu: eski ve yeni el yörüngesi kuralı (Aralık 2026)
+
+Yöntem: Uygulamanın canlı kullandığı `ShopliftingDetector._analyze_frame` (`mode="pose"`) her klibe kare kare uygulandı. İlk alarmda klip "alarm" sayıldı. Orta hassasiyet (`0.65`), çizili raf bölgesi yok, CPU. Klip başına sonuç: alarm var / yok. Aynı 240 CCTV klibi (her veri kümesinden 40 hırsızlık + 40 normal) eski ve yeni motorla ölçüldü.
+
+| Veri Kümesi | Eski: Yakalama | Eski: Normal klipte alarm | Yeni: Yakalama | Yeni: Normal klipte alarm |
+| --- | ---: | ---: | ---: | ---: |
+| `shop_dataset` (704×576 geniş açı) | %27,5 (11/40) | %5,0 (2/40) | **%37,5** (15/40) | %17,5 (7/40) |
+| `s3_cctv` (yakın plan) | %97,5 (39/40) | %50,0 (20/40) | %97,5 (39/40) | %60,0 (24/40) |
+| `dcsass_shoplifting` | %30,0 (12/40) | %15,0 (6/40) | **%32,5** (13/40) | %27,5 (11/40) |
+| **Toplam** | %51,7 (62/120) | %23,3 (28/120) | **%55,8** (67/120) | %35,0 (42/120) |
+
+Yeni kural: eski motorun yakaladığı hırsızlıkların hiçbirini kaybetmedi, 5 yeni hırsızlık yakaladı ve 14 normal klipte yeni alarm verdi.
+
+Değişen davranışlar:
+- Gövde yakınında başlayıp uzağa uzanan el artık "Kendi eşyası" sayılmıyor. Örnek: çantadan dolaba, oradan tekrar çantaya. Raf/dolap kavraması olarak izleniyor.
+- Ürün başka ele geçse de izleniyor.
+- Ürün çantada kaybolsa da izleniyor.
+- Düşük FPS'te (3 fps) de çalışıyor.
+- Yeni yanlış alarm frenleri:
+  - Yürürken savrulan kol kısa sürede kavrama sayılmıyor.
+  - Yüze veya kulağa giden el (telefon) kavrama sayılmıyor.
+  - Bayat gizleme pencereleri birleştirilmiyor.
+  - Gövdesi tam görünmeyen kişide "elin kaybolması" kuralı uygulanmıyor.
+
+Yeni yanlış alarmların çoğu, ürünü göğse veya bele yakın tutup inceleyen ya da geri koyan kişilerdir. Bu, hırsızlık kliplerindeki "montun içine sokma" hareketine görüntüde çok benzer. Ürün tercihi gereği bu tarafta hassas bırakıldı. "Düşük" hassasiyet (`0.50`) bu 14 yeni yanlış alarmın 5'ini kaldırır, ancak kazanılan 5 yakalamanın 2'sini de kaybettirir.
+
+Bilinen sınırlar:
+- Sırtı kameraya dönük gizleme el iskeletinde görünmez.
+- Çok küçük görünen kişilerde el noktaları güvenilmezdir.
+
+Kural testleri: `ai_engine/test_v21_fast_rule.py`. 10 eski senaryoya ek olarak 11, 11b ve 12–23 numaralı senaryolar var.
 
 > **Önemli Şeffaflık Notu:** Ayrı eğitilen `student core3 OOF %94,5` skoru canlı alarm yolu değildir. Müşteri sunumlarında yalnızca yukarıdaki **Kesinlik, Yakalama ve Yanlış Alarm** değerleri paylaşılır.
 
@@ -57,7 +89,7 @@ Tüm otomatik testler tek komutla çalıştırılır:
 | Alan | Otomatik Test Kapsamı | Test Dosyası | Gerçek Donanım / Saha Gerektiren Kısım |
 | --- | --- | --- | --- |
 | C++ AVX2 çekirdek, ZeroMQ, Ring Buffer, FSM | **Tam Otomatik** | `ai_engine/test_v2_architecture.py` | — |
-| Beden/çanta/raf 4-durumlu yörünge kuralı (10 senaryo) + CPU FPS | **Tam Otomatik** | `ai_engine/test_v21_fast_rule.py` | Gerçek mağaza ışık/kamera açısı pilot testi |
+| Beden/çanta/raf 4-durumlu yörünge kuralı (10 + 14 senaryo: dolaptan çantaya, el değiştirme, yürüme, telefon, düşük FPS) + CPU FPS | **Tam Otomatik** | `ai_engine/test_v21_fast_rule.py` | Gerçek mağaza ışık/kamera açısı pilot testi |
 | DPAPI, kısmi `/config`, `X-Ghost-Token` 401/200, KVKK, gömülü Python clean-PATH | **Tam Otomatik** | `ai_engine/test_v21_product.py` | — |
 | Karar motoru, fusion ve çoklu sinyal boru hattı | **Tam Otomatik** | `ai_engine/test_accuracy_pipeline.py` | — |
 | Tek sürüm tutarlılığı, RBAC (`admin`/`staff`), Audit Log, Lisans Üretici/İmza/İptal, Yedekle & Yeni PC'de Geri Yükle, Güncelle & Otomatik Geri Al, Kalibrasyon Öneri/Geri Al, Video Lab, Çoklu Mağaza Filosu | **Tam Otomatik** | `ai_engine/test_v23_platform.py` | — |

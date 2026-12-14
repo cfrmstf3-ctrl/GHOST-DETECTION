@@ -22,12 +22,15 @@ sys.path.insert(0, str(ENGINE_DIR))
 
 from alert_store import AlertStore
 from app_storage import APP_VERSION as STORAGE_VERSION, ConfigStore, load_or_create_api_token
-from auth_rbac import DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, DEFAULT_STAFF_PASS, DEFAULT_STAFF_USER, RBACAuditManager
+import auth_rbac
+from auth_rbac import DEFAULT_ADMIN_USER, LOOPBACK_CLIENT, RBACAuditManager, _hash_password
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
+import ed25519_pure
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore, build_service_health, build_store_camera_performance_report, run_step_by_step_diagnostics
-from license_manager import LicenseLedger, generate_signed_license_key, verify_signed_license_key
+import license_manager
+from license_manager import verify_signed_license_key
 from store_calibrator import StoreAutoCalibrator
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
@@ -49,65 +52,173 @@ def test_single_source_version_consistency() -> None:
     print(f"TEST_VERSION_CONSISTENCY_OK: {APP_VERSION}")
 
 
-def test_rbac_auth_and_audit_log() -> None:
+ADMIN_TEST_PASS = "Magaza-Yonetici-2027"
+STAFF_TEST_PASS = "Personel2027x"
+
+
+def test_rbac_bootstrap_must_change_and_audit_log() -> None:
     with tempfile.TemporaryDirectory() as td:
         mgr = RBACAuditManager(Path(td))
-        assert mgr.authenticate(DEFAULT_ADMIN_USER, "wrong_pass") is None
-        admin_s = mgr.authenticate(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS)
-        assert admin_s is not None and admin_s["role"] == "admin"
-        assert mgr.verify_session(admin_s["token"])["username"] == "admin"
+        # Fresh install: admin exists but has NO usable password; nothing logs in.
+        assert mgr.is_bootstrap_required() is True
+        assert mgr.authenticate(DEFAULT_ADMIN_USER, "") is None
+        for legacy in ("Sm107138uu", "personel123"):
+            assert mgr.authenticate(DEFAULT_ADMIN_USER, legacy) is None
+            assert mgr.authenticate("personel", legacy) is None
 
-        staff_s = mgr.authenticate(DEFAULT_STAFF_USER, DEFAULT_STAFF_PASS)
-        assert staff_s is not None and staff_s["role"] == "staff"
+        # Weak / legacy passwords are rejected at bootstrap
+        assert mgr.bootstrap_admin("kisa1")["ok"] is False
+        assert mgr.bootstrap_admin("sadeceharfler")["ok"] is False
+        assert mgr.bootstrap_admin("Sm107138uu")["ok"] is False
+        assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
+        assert mgr.bootstrap_admin("Baska-Sifre-2027")["ok"] is False  # only once
+        assert mgr.is_bootstrap_required() is False
+
+        admin_s = mgr.authenticate(DEFAULT_ADMIN_USER, ADMIN_TEST_PASS, client_ip=LOOPBACK_CLIENT)
+        assert admin_s is not None and admin_s["role"] == "admin" and admin_s["must_change"] is False
+        assert mgr.verify_session(admin_s["token"])["username"] == "admin"
         assert mgr.has_permission("admin", "license_manage") is True
         assert mgr.has_permission("staff", "license_manage") is False
         assert mgr.has_permission("staff", "alert_feedback") is True
 
-        up = mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password="StrongPass1", actor="admin")
+        # Password set by the admin for someone else -> must be changed at first login
+        assert mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password="kisa", actor="admin")["ok"] is False
+        up = mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password=STAFF_TEST_PASS, actor="admin")
         assert up["ok"] is True
-        assert mgr.authenticate("guvenlik1", "StrongPass1") is not None
+        staff_s = mgr.authenticate("guvenlik1", STAFF_TEST_PASS)
+        assert staff_s is not None and staff_s["must_change"] is True
+        assert mgr.change_password(staff_s["token"], "yanlis", "Yeni-Sifre-99")["ok"] is False
+        assert mgr.change_password(staff_s["token"], STAFF_TEST_PASS, STAFF_TEST_PASS)["ok"] is False
+        assert mgr.change_password(staff_s["token"], STAFF_TEST_PASS, "Yeni-Sifre-99")["ok"] is True
+        assert mgr.verify_session(staff_s["token"])["must_change"] is False
 
-        audit = mgr.list_audit(limit=20)
+        # The main admin account cannot be deactivated / demoted
+        assert mgr.upsert_user("admin", "X", "staff", actor="admin")["ok"] is False
+
+        audit = mgr.list_audit(limit=50)
         actions = [e["action"] for e in audit]
-        assert "auth.login_failed" in actions
-        assert "auth.login" in actions
-        assert "user.upsert" in actions
-    print("TEST_RBAC_AND_AUDIT_OK")
+        for expected in ("auth.login_failed", "auth.login", "auth.bootstrap", "user.upsert", "auth.password_changed"):
+            assert expected in actions, expected
+    print("TEST_RBAC_BOOTSTRAP_AND_AUDIT_OK")
 
 
-def test_customer_license_generation_verification_and_revocation() -> None:
+def test_legacy_default_passwords_are_disabled_on_upgrade() -> None:
     with tempfile.TemporaryDirectory() as td:
-        ledger = LicenseLedger(Path(td))
-        rec = ledger.issue_license(
-            customer_name="Örnek Süpermarket A.Ş.",
-            store_name="Merkez Şube",
-            tier="PRO",
-            days=365,
-            max_cameras=8,
-            notes="Test satışı",
+        db = Path(td) / "rbac_audit.db"
+        # Simulate a v2.3.0 database seeded with the public default passwords.
+        conn = sqlite3.connect(str(db))
+        conn.executescript(
+            "CREATE TABLE users (username TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL, "
+            "salt_hex TEXT NOT NULL, pass_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, "
+            "created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL);"
         )
-        key = rec["license_key"]
-        assert key.startswith("GP-PRO-")
-        assert key in rec["handover_text"]
+        for uname, role, pw in (("admin", "admin", "Sm107138uu"), ("personel", "staff", "personel123"), ("kasa1", "staff", "KendiSifrem42")):
+            salt, h = _hash_password(pw)
+            conn.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?, 1, 'x', 'x')", (uname, uname, role, salt, h))
+        conn.commit()
+        conn.close()
 
-        # Valid offline verification on any PC
-        v_ok = verify_signed_license_key(key, hwid="GHOST-AAAA-BBBB-CCCC")
-        assert v_ok["ok"] is True and v_ok["signed"] is True and v_ok["max_cameras"] == 8
+        mgr = RBACAuditManager(Path(td))
+        assert mgr.authenticate("admin", "Sm107138uu") is None
+        assert mgr.authenticate("personel", "personel123") is None
+        assert mgr.is_bootstrap_required() is True  # owner must set a new one from the store PC
+        users = {u["username"]: u for u in mgr.list_users()}
+        assert users["personel"]["active"] is False
+        # Accounts with their own (non-default) password keep working
+        assert mgr.authenticate("kasa1", "KendiSifrem42") is not None
+        assert "auth.legacy_password_disabled" in [e["action"] for e in mgr.list_audit(limit=20)]
+    print("TEST_LEGACY_DEFAULT_PASSWORDS_DISABLED_OK")
 
-        # Tampered signature MUST fail
-        tampered = key[:-1] + ("0" if key[-1] != "0" else "1")
-        v_bad = verify_signed_license_key(tampered, hwid="GHOST-AAAA-BBBB-CCCC")
-        assert v_bad["ok"] is False
 
-        # HWID-locked license passes ONLY on matching HWID
-        locked = generate_signed_license_key(tier="ENT", days=180, max_cameras=16, hwid_bind="GHOST-1111-2222-3333")
-        assert verify_signed_license_key(locked["license_key"], hwid="GHOST-1111-2222-3333")["ok"] is True
-        assert verify_signed_license_key(locked["license_key"], hwid="GHOST-9999-8888-7777")["ok"] is False
+def test_login_throttle_locks_brute_force() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        mgr = RBACAuditManager(Path(td))
+        assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
+        attacker = "203.0.113.7"
+        for _ in range(auth_rbac.MAX_FAILURES_PER_CLIENT):
+            assert mgr.authenticate("admin", "tahmin123", client_ip=attacker) is None
+        # Locked: even the correct password is refused from that client
+        assert mgr.login_retry_after("admin", attacker) > 0
+        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip=attacker) is None
+        # Other clients and the store PC itself are unaffected
+        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip="198.51.100.9") is not None
 
-        # Revocation tracked in ledger
-        assert ledger.is_revoked(key) is False
-        assert ledger.revoke_license(rec["license_id"]) is True
-        assert ledger.is_revoked(key) is True
+        # Distributed guessing from many IPs locks remote logins for that user...
+        for i in range(auth_rbac.MAX_FAILURES_PER_USER):
+            mgr.authenticate("admin", "tahmin123", client_ip=f"10.9.{i}.1")
+        assert mgr.login_retry_after("admin", "192.0.2.50") > 0
+        # ...but never the owner sitting at the store PC
+        assert mgr.login_retry_after("admin", LOOPBACK_CLIENT) == 0
+        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip=LOOPBACK_CLIENT) is not None
+    print("TEST_LOGIN_THROTTLE_OK")
+
+
+def _test_license_keypair():
+    secret = hashlib.sha256(b"ghost-detection-unit-test-only").digest()
+    return secret, ed25519_pure.public_key_from_secret(secret).hex()
+
+
+def test_ed25519_rfc8032_vector() -> None:
+    sk = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pk = ed25519_pure.public_key_from_secret(sk)
+    assert pk.hex() == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    sig = ed25519_pure.sign(sk, b"")
+    assert sig.hex().startswith("e5564300c360ac729086e2cc806e828a")
+    assert ed25519_pure.verify(pk, b"", sig) is True
+    assert ed25519_pure.verify(pk, b"x", sig) is False
+    print("TEST_ED25519_RFC8032_OK")
+
+
+def test_customer_license_public_key_verification() -> None:
+    sys.path.insert(0, str(APP_ROOT / "vendor_tools"))
+    import license_issuer
+
+    secret, pub_hex = _test_license_keypair()
+    original_pub = license_manager.LICENSE_PUBLIC_KEY_HEX
+    original_revoked = license_manager.REVOKED_LICENSE_IDS
+    license_manager.LICENSE_PUBLIC_KEY_HEX = pub_hex
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            ledger = license_issuer.LicenseLedger(Path(td) / "issued.db")
+            rec = ledger.issue_license(secret, customer_name="Örnek Süpermarket A.Ş.", store_name="Merkez Şube",
+                                       tier="PRO", days=365, max_cameras=8, notes="Test satışı")
+            key = rec["license_key"]
+            assert key.startswith("GP2-PRO-") and key in rec["handover_text"]
+
+            v_ok = verify_signed_license_key(key, hwid="GHOST-AAAA-BBBB-CCCC")
+            assert v_ok["ok"] is True and v_ok["signed"] is True and v_ok["max_cameras"] == 8
+
+            # Any edit of the visible fields (tier / cameras / expiry) breaks the signature
+            assert verify_signed_license_key(key.replace("GP2-PRO-", "GP2-LFT-", 1))["ok"] is False
+            assert verify_signed_license_key(key.replace("-08C-", "-99C-", 1))["ok"] is False
+            # (flip a character inside the signature; the last base32 char carries padding bits)
+            tampered = key[:-10] + ("A" if key[-10] != "A" else "B") + key[-9:]
+            assert verify_signed_license_key(tampered)["ok"] is False
+
+            # A key signed with any other private key (e.g. a forger's) is rejected
+            forged = license_issuer.generate_signed_license_key(b"\x01" * 32, tier="LFT", max_cameras=99)
+            assert verify_signed_license_key(forged["license_key"])["ok"] is False
+
+            # HWID-locked license passes ONLY on the matching PC
+            locked = license_issuer.generate_signed_license_key(secret, tier="ENT", days=180, max_cameras=16,
+                                                                hwid_bind="GHOST-1111-2222-3333")
+            assert verify_signed_license_key(locked["license_key"], hwid="GHOST-1111-2222-3333")["ok"] is True
+            assert verify_signed_license_key(locked["license_key"], hwid="GHOST-9999-8888-7777")["ok"] is False
+
+            # Old forgeable formats are no longer accepted
+            assert verify_signed_license_key("GP-PRO-20991231-16C-7A4F2C-9E1B5D04")["ok"] is False
+            assert verify_signed_license_key("GP-2026-TEST-9001-ABCD")["ok"] is False
+
+            # Revocation: vendor ledger + IDs compiled into a release
+            assert ledger.revoke_license(rec["license_id"]) is True
+            license_manager.REVOKED_LICENSE_IDS = frozenset({rec["license_id"]})
+            assert verify_signed_license_key(key)["ok"] is False
+    finally:
+        license_manager.LICENSE_PUBLIC_KEY_HEX = original_pub
+        license_manager.REVOKED_LICENSE_IDS = original_revoked
+
+    # The shipped public key must be a valid 32-byte key, and no private key may be in the repo
+    assert len(bytes.fromhex(license_manager.LICENSE_PUBLIC_KEY_HEX)) == 32
     print("TEST_CUSTOMER_LICENSES_OK")
 
 
@@ -315,23 +426,57 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
                 time.sleep(0.15)
             assert ready, "Server did not start"
 
-            # Unauthenticated admin route -> 401
-            assert requests.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 401
+            remote = {"cf-connecting-ip": "203.0.113.50", "cf-ray": "test"}  # looks like Cloudflare tunnel traffic
 
-            # Staff login -> 403 on admin routes
-            s_staff = requests.Session()
-            r_sl = s_staff.post(f"{base}/api/auth/login", json={"username": DEFAULT_STAFF_USER, "password": DEFAULT_STAFF_PASS}, timeout=2.0)
-            assert r_sl.status_code == 200 and r_sl.json()["session"]["role"] == "staff"
-            assert s_staff.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 403
-            assert s_staff.get(f"{base}/api/health/detailed", timeout=2.0).status_code == 200
+            # Unauthenticated admin route -> 401; license generator no longer exists on customer PCs
+            assert requests.get(f"{base}/api/admin/users", timeout=2.0).status_code == 401
+            assert requests.post(f"{base}/api/admin/licenses/issue", json={"customer_name": "x"}, timeout=2.0).status_code in (401, 404, 405)
 
-            # Admin login with Sm107138uu -> 200 on ALL admin endpoints!
+            # Fresh install: no default passwords work, remote bootstrap is refused
+            for legacy in ("Sm107138uu", "personel123"):
+                for uname in ("admin", "personel"):
+                    r = requests.post(f"{base}/api/auth/login", json={"username": uname, "password": legacy}, timeout=2.0)
+                    assert r.status_code != 200
+            me = requests.get(f"{base}/api/auth/me", timeout=2.0).json()
+            assert me["bootstrap_required"] is True and me["is_local"] is True
+            r_rb = requests.post(f"{base}/api/auth/bootstrap", json={"password": ADMIN_TEST_PASS}, headers=remote, timeout=2.0)
+            assert r_rb.status_code == 403
+
+            # Store PC sets the admin password (loopback only)
             s_adm = requests.Session()
-            r_al = s_adm.post(f"{base}/api/auth/login", json={"username": DEFAULT_ADMIN_USER, "password": DEFAULT_ADMIN_PASS}, timeout=2.0)
-            assert r_al.status_code == 200 and r_al.json()["session"]["role"] == "admin"
+            r_b = s_adm.post(f"{base}/api/auth/bootstrap", json={"password": ADMIN_TEST_PASS}, timeout=5.0)
+            assert r_b.status_code == 200 and r_b.json()["session"]["role"] == "admin"
+            assert requests.post(f"{base}/api/auth/bootstrap", json={"password": "Ikinci-Deneme-77"}, timeout=2.0).status_code == 400
 
-            r_lic = s_adm.post(f"{base}/api/admin/licenses/issue", json={"customer_name": "Canlı Test Market", "store_name": "Şube 1", "tier": "PRO"}, timeout=2.0)
-            assert r_lic.status_code == 200 and r_lic.json()["license"]["license_key"].startswith("GP-PRO-")
+            # Admin creates a staff user; staff must change password before anything works
+            r_u = s_adm.post(f"{base}/api/admin/users", json={"username": "kasiyer1", "display_name": "Kasiyer", "role": "staff",
+                                                              "password": STAFF_TEST_PASS}, timeout=2.0)
+            assert r_u.status_code == 200
+            s_staff = requests.Session()
+            r_sl = s_staff.post(f"{base}/api/auth/login", json={"username": "kasiyer1", "password": STAFF_TEST_PASS}, headers=remote, timeout=2.0)
+            assert r_sl.status_code == 200 and r_sl.json()["session"]["must_change"] is True
+            assert s_staff.get(f"{base}/api/health/detailed", headers=remote, timeout=2.0).status_code == 401
+            assert s_staff.get(f"{base}/api/auth/me", headers=remote, timeout=2.0).json()["password_change_required"] is True
+            r_cp = s_staff.post(f"{base}/api/auth/change-password", json={"old_password": STAFF_TEST_PASS, "new_password": "Kasiyer-Yeni-55"},
+                                headers=remote, timeout=2.0)
+            assert r_cp.status_code == 200
+            assert s_staff.get(f"{base}/api/admin/users", headers=remote, timeout=2.0).status_code == 403
+            assert s_staff.get(f"{base}/api/health/detailed", headers=remote, timeout=2.0).status_code == 200
+
+            # Brute force over the tunnel -> 429 after a few attempts
+            codes = [requests.post(f"{base}/api/auth/login", json={"username": "admin", "password": f"tahmin{i}"}, headers=remote, timeout=2.0).status_code
+                     for i in range(7)]
+            assert codes[0] == 401 and codes[-1] == 429, codes
+
+            # Mobile pairing hands out the secret 48-hex Firestore feed key
+            pair_code = json.loads((data_root / "config" / "paired_devices.json").read_text(encoding="utf-8"))["pair_code"]
+            r_p = requests.post(f"{base}/api/mobile/pair", json={"pair_code": pair_code, "device_name": "Test Tel"}, timeout=2.0)
+            assert r_p.status_code == 200
+            feed_key = r_p.json()["feed_key"]
+            assert re.fullmatch(r"[0-9a-f]{48}", feed_key) and feed_key != r_p.json()["store_id"]
+            dev_tok = r_p.json()["device"]["token"]
+            assert requests.get(f"{base}/api/mobile/feed-key", headers={"X-Device-Token": dev_tok}, timeout=2.0).json()["feed_key"] == feed_key
+            assert requests.get(f"{base}/api/mobile/feed-key", headers={"X-Device-Token": "yanlis"}, timeout=2.0).status_code == 401
 
             assert s_adm.get(f"{base}/api/diagnostics", timeout=2.0).status_code == 200
             assert s_adm.get(f"{base}/api/reports/performance", timeout=2.0).status_code == 200
@@ -354,8 +499,11 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
 
 if __name__ == "__main__":
     test_single_source_version_consistency()
-    test_rbac_auth_and_audit_log()
-    test_customer_license_generation_verification_and_revocation()
+    test_rbac_bootstrap_must_change_and_audit_log()
+    test_legacy_default_passwords_are_disabled_on_upgrade()
+    test_login_throttle_locks_brute_force()
+    test_ed25519_rfc8032_vector()
+    test_customer_license_public_key_verification()
     test_backup_and_verified_cross_pc_restore()
     test_update_and_automatic_rollback()
     test_calibration_proposal_apply_and_rollback()

@@ -12,7 +12,6 @@ from pydantic import BaseModel
 from health_monitor import build_store_camera_performance_report
 from incident_manager import FALSE_ALARM_REASONS
 from server_state import state
-from system_setup import get_hardware_id
 
 router = APIRouter()
 
@@ -73,8 +72,8 @@ async def alert_claim(alert_id: str, payload: ClaimPayload, request: Request):
             item["claimed_by"] = claim["claimed_by"]
             item["claimed_at"] = claim["claimed_at"]
     await state.broadcast_all({"type": "claim", "data": claim})
-    if state.firebase_bridge is not None and state.firebase_bridge.configured:
-        state.firebase_bridge.sync_claim_async(get_hardware_id(), alert_id, claim["claimed_by"], claim["claimed_at"])
+    if state.firebase_bridge is not None and state.firebase_bridge.configured and state.device_mgr is not None:
+        state.firebase_bridge.sync_claim_async(state.device_mgr.feed_key, alert_id, claim["claimed_by"], claim["claimed_at"])
     state.audit(request, "alert.claim", target=alert_id, summary=f"Vaka ustlenildi: {claim['claimed_by']}")
     return {"ok": True, "claim": claim}
 

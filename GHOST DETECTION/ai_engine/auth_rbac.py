@@ -26,9 +26,83 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 DEFAULT_ADMIN_USER = "admin"
-DEFAULT_ADMIN_PASS = "Sm107138uu"
-DEFAULT_STAFF_USER = "personel"
-DEFAULT_STAFF_PASS = "personel123"
+LEGACY_STAFF_USER = "personel"
+
+# Passwords that older releases (<= 2.3.0) seeded on EVERY install. They are public, so any
+# account still using one is disabled on startup: the admin must set a new password from the
+# store PC itself (loopback-only bootstrap) and the legacy staff account is deactivated.
+_LEGACY_DEFAULT_PASSWORDS = ("Sm107138uu", "personel123")
+
+MIN_ADMIN_PASSWORD_LEN = 10
+MIN_STAFF_PASSWORD_LEN = 8
+
+# Brute-force protection: failures counted in a sliding window.
+LOGIN_WINDOW_SEC = 15 * 60
+MAX_FAILURES_PER_CLIENT = 5  # same username from the same client IP
+MAX_FAILURES_PER_USER = 20  # same username from any IP (distributed guessing)
+LOOPBACK_CLIENT = "loopback"
+
+
+def validate_password_strength(password: str, role: str = "staff") -> Optional[str]:
+    """Return a Turkish error message if the password is too weak, else None."""
+    pw = str(password or "")
+    min_len = MIN_ADMIN_PASSWORD_LEN if str(role).lower() == "admin" else MIN_STAFF_PASSWORD_LEN
+    if len(pw) < min_len:
+        return f"Şifre en az {min_len} karakter olmalıdır."
+    if not any(c.isalpha() for c in pw) or not any(c.isdigit() for c in pw):
+        return "Şifre en az bir harf ve bir rakam içermelidir."
+    if len(set(pw)) < 4:
+        return "Şifre çok basit; daha fazla farklı karakter kullanın."
+    if pw in _LEGACY_DEFAULT_PASSWORDS:
+        return "Bu şifre eski sürümlerin herkese açık varsayılan şifresidir; başka bir şifre seçin."
+    return None
+
+
+class LoginThrottle:
+    """In-memory sliding-window failure counter (per client+user and per user)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fails: Dict[str, List[float]] = {}
+
+    def _prune(self, key: str, now: float) -> List[float]:
+        lst = [t for t in self._fails.get(key, []) if now - t < LOGIN_WINDOW_SEC]
+        if lst:
+            self._fails[key] = lst
+        else:
+            self._fails.pop(key, None)
+        return lst
+
+    @staticmethod
+    def _keys(username: str, client_ip: str) -> tuple[str, str]:
+        return f"c|{client_ip}|{username}", f"u|{username}"
+
+    def retry_after(self, username: str, client_ip: str) -> float:
+        """Seconds until a new attempt is allowed (0 when not locked)."""
+        now = time.time()
+        k_client, k_user = self._keys(username, client_ip)
+        checks = [(k_client, MAX_FAILURES_PER_CLIENT)]
+        # A remote attacker must not be able to lock the owner out of the store PC itself,
+        # so the per-user (any IP) limit does not apply to loopback logins.
+        if client_ip != LOOPBACK_CLIENT:
+            checks.append((k_user, MAX_FAILURES_PER_USER))
+        with self._lock:
+            waits = []
+            for key, limit in checks:
+                lst = self._prune(key, now)
+                if len(lst) >= limit:
+                    waits.append(LOGIN_WINDOW_SEC - (now - lst[-limit]))
+            return max(waits) if waits else 0.0
+
+    def record_failure(self, username: str, client_ip: str) -> None:
+        now = time.time()
+        with self._lock:
+            for key in self._keys(username, client_ip):
+                self._fails.setdefault(key, []).append(now)
+
+    def reset(self, username: str, client_ip: str) -> None:
+        with self._lock:
+            self._fails.pop(self._keys(username, client_ip)[0], None)
 
 ROLE_PERMISSIONS: Dict[str, set[str]] = {
     "admin": {
@@ -86,8 +160,10 @@ class RBACAuditManager:
         self.db_path = self.config_dir / "rbac_audit.db"
         self._logger = logger
         self._lock = threading.RLock()
+        self.throttle = LoginThrottle()
         self._init_db()
-        self._seed_default_users()
+        self._ensure_admin_account()
+        self._disable_legacy_default_passwords()
 
     @contextmanager
     def _connect(self):
@@ -138,42 +214,112 @@ class RBACAuditManager:
                 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action);
                 """
             )
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "must_change" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN must_change INTEGER NOT NULL DEFAULT 0")
 
-    def _seed_default_users(self) -> None:
+    def _ensure_admin_account(self) -> None:
+        """Create the `admin` row WITHOUT a usable password; it is set via loopback-only bootstrap."""
         now = _utc_now()
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT username FROM users WHERE username = ?", (DEFAULT_ADMIN_USER,)).fetchone()
             if row is None:
-                salt, h = _hash_password(DEFAULT_ADMIN_PASS)
                 conn.execute(
-                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc) "
-                    "VALUES (?, ?, 'admin', ?, ?, 1, ?, ?)",
-                    (DEFAULT_ADMIN_USER, "Sistem Yöneticisi", salt, h, now, now),
-                )
-            row_s = conn.execute("SELECT username FROM users WHERE username = ?", (DEFAULT_STAFF_USER,)).fetchone()
-            if row_s is None:
-                salt_s, h_s = _hash_password(DEFAULT_STAFF_PASS)
-                conn.execute(
-                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc) "
-                    "VALUES (?, ?, 'staff', ?, ?, 1, ?, ?)",
-                    (DEFAULT_STAFF_USER, "Mağaza Personeli", salt_s, h_s, now, now),
+                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc, must_change) "
+                    "VALUES (?, ?, 'admin', '', '', 1, ?, ?, 0)",
+                    (DEFAULT_ADMIN_USER, "Sistem Yöneticisi", now, now),
                 )
 
-    def authenticate(self, username: str, password: str, ttl_hours: float = 24.0) -> Optional[Dict[str, Any]]:
-        uname = str(username or DEFAULT_ADMIN_USER).strip().lower()
-        pw = str(password or "")
+    def _disable_legacy_default_passwords(self) -> None:
+        """Invalidate any account still using a publicly known password from older releases."""
+        disabled: List[str] = []
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT username, role, salt_hex, pass_hash FROM users").fetchall()
+            for r in rows:
+                if not str(r["pass_hash"]):
+                    continue
+                if any(_verify_password(old, str(r["salt_hex"]), str(r["pass_hash"])) for old in _LEGACY_DEFAULT_PASSWORDS):
+                    uname = str(r["username"])
+                    # admin keeps its row (bootstrap again from the store PC); others are deactivated.
+                    active = 1 if uname == DEFAULT_ADMIN_USER else 0
+                    conn.execute(
+                        "UPDATE users SET salt_hex='', pass_hash='', active=?, updated_utc=? WHERE username=?",
+                        (active, now, uname),
+                    )
+                    conn.execute("DELETE FROM sessions WHERE username = ?", (uname,))
+                    disabled.append(uname)
+        for uname in disabled:
+            self.record_audit("system", "system", "auth.legacy_password_disabled", target=uname,
+                              summary="Herkese acik eski varsayilan sifre devre disi birakildi")
+
+    # ------------------------------------------------------------------
+    # First-run bootstrap (only reachable from the store PC itself)
+    # ------------------------------------------------------------------
+    def is_bootstrap_required(self) -> bool:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT username, display_name, role, salt_hex, pass_hash, active FROM users WHERE username = ?",
+                "SELECT pass_hash FROM users WHERE username = ?", (DEFAULT_ADMIN_USER,)
+            ).fetchone()
+            return row is None or not str(row["pass_hash"])
+
+    def bootstrap_admin(self, password: str) -> Dict[str, Any]:
+        """Set the first admin password. Callers MUST ensure the request came from loopback."""
+        err = validate_password_strength(password, "admin")
+        if err:
+            return {"ok": False, "error": err}
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT pass_hash FROM users WHERE username = ?", (DEFAULT_ADMIN_USER,)).fetchone()
+            if row is not None and str(row["pass_hash"]):
+                return {"ok": False, "error": "Yönetici şifresi zaten belirlenmiş."}
+            salt, h = _hash_password(password)
+            if row is None:
+                conn.execute(
+                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc, must_change) "
+                    "VALUES (?, ?, 'admin', ?, ?, 1, ?, ?, 0)",
+                    (DEFAULT_ADMIN_USER, "Sistem Yöneticisi", salt, h, now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET salt_hex=?, pass_hash=?, active=1, must_change=0, updated_utc=? WHERE username=?",
+                    (salt, h, now, DEFAULT_ADMIN_USER),
+                )
+        self.record_audit(DEFAULT_ADMIN_USER, "admin", "auth.bootstrap", target=DEFAULT_ADMIN_USER,
+                          summary="Ilk yonetici sifresi magaza bilgisayarindan belirlendi")
+        return {"ok": True}
+
+    def authenticate(
+        self,
+        username: str,
+        password: str,
+        ttl_hours: float = 24.0,
+        client_ip: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Return a session dict, or None on bad credentials / lockout (see `login_retry_after`)."""
+        uname = str(username or DEFAULT_ADMIN_USER).strip().lower()
+        pw = str(password or "")
+        if self.throttle.retry_after(uname, client_ip) > 0:
+            self.record_audit(uname or "unknown", "anonymous", "auth.login_locked", target=uname,
+                              summary=f"Cok fazla hatali deneme, gecici kilit ({client_ip or '-'})")
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT username, display_name, role, salt_hex, pass_hash, active, must_change FROM users WHERE username = ?",
                 (uname,),
             ).fetchone()
-            if row is None or not int(row["active"]):
-                self.record_audit(uname or "unknown", "anonymous", "auth.login_failed", target=uname, summary="Hatali kullanici veya pasif hesap")
+            if row is None or not int(row["active"]) or not str(row["pass_hash"]):
+                self.throttle.record_failure(uname, client_ip)
+                self.record_audit(uname or "unknown", "anonymous", "auth.login_failed", target=uname,
+                                  summary=f"Hatali kullanici, pasif hesap veya sifresi belirlenmemis ({client_ip or '-'})")
                 return None
             if not _verify_password(pw, str(row["salt_hex"]), str(row["pass_hash"])):
-                self.record_audit(uname, str(row["role"]), "auth.login_failed", target=uname, summary="Hatali sifre denemesi")
+                self.throttle.record_failure(uname, client_ip)
+                self.record_audit(uname, str(row["role"]), "auth.login_failed", target=uname,
+                                  summary=f"Hatali sifre denemesi ({client_ip or '-'})")
                 return None
 
+            self.throttle.reset(uname, client_ip)
             token = secrets.token_urlsafe(32)
             now_ts = time.time()
             exp_ts = now_ts + max(1.0, float(ttl_hours)) * 3600.0
@@ -187,25 +333,33 @@ class RBACAuditManager:
                 "username": str(row["username"]),
                 "role": str(row["role"]),
                 "display_name": str(row["display_name"]),
+                "must_change": bool(row["must_change"]),
                 "permissions": sorted(ROLE_PERMISSIONS.get(str(row["role"]), set())),
                 "expires_utc": datetime.fromtimestamp(exp_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
-        self.record_audit(session["username"], session["role"], "auth.login", target=session["username"], summary="Oturum acildi")
+        self.record_audit(session["username"], session["role"], "auth.login", target=session["username"],
+                          summary=f"Oturum acildi ({client_ip or '-'})")
         return session
 
+    def login_retry_after(self, username: str, client_ip: str = "") -> float:
+        return self.throttle.retry_after(str(username or DEFAULT_ADMIN_USER).strip().lower(), client_ip)
+
     def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Return the session (including `must_change`) or None. Callers that grant access
+        must refuse sessions whose `must_change` is True (see ServerRuntimeState)."""
         tok = str(token or "").strip()
         if not tok:
             return None
         now_ts = time.time()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT token, username, role, display_name, expires_ts FROM sessions WHERE token = ?",
+                "SELECT s.token, s.username, s.role, s.display_name, s.expires_ts, u.must_change, u.active "
+                "FROM sessions s JOIN users u ON u.username = s.username WHERE s.token = ?",
                 (tok,),
             ).fetchone()
             if row is None:
                 return None
-            if float(row["expires_ts"]) < now_ts:
+            if float(row["expires_ts"]) < now_ts or not int(row["active"]):
                 conn.execute("DELETE FROM sessions WHERE token = ?", (tok,))
                 return None
             return {
@@ -213,8 +367,34 @@ class RBACAuditManager:
                 "username": str(row["username"]),
                 "role": str(row["role"]),
                 "display_name": str(row["display_name"]),
+                "must_change": bool(row["must_change"]),
                 "permissions": sorted(ROLE_PERMISSIONS.get(str(row["role"]), set())),
             }
+
+    def change_password(self, token: Optional[str], old_password: str, new_password: str) -> Dict[str, Any]:
+        """Let a logged-in user change their own password (also clears `must_change`)."""
+        sess = self.verify_session(token)
+        if sess is None:
+            return {"ok": False, "error": "Oturum bulunamadı veya süresi doldu.", "status": 401}
+        uname = sess["username"]
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT role, salt_hex, pass_hash FROM users WHERE username = ?", (uname,)).fetchone()
+            if row is None or not _verify_password(str(old_password or ""), str(row["salt_hex"]), str(row["pass_hash"])):
+                return {"ok": False, "error": "Mevcut şifre hatalı.", "status": 400}
+            if str(old_password or "") == str(new_password or ""):
+                return {"ok": False, "error": "Yeni şifre eskisiyle aynı olamaz.", "status": 400}
+            err = validate_password_strength(new_password, str(row["role"]))
+            if err:
+                return {"ok": False, "error": err, "status": 400}
+            salt, h = _hash_password(new_password)
+            conn.execute(
+                "UPDATE users SET salt_hex=?, pass_hash=?, must_change=0, updated_utc=? WHERE username=?",
+                (salt, h, _utc_now(), uname),
+            )
+            # Sign out every other session of this user.
+            conn.execute("DELETE FROM sessions WHERE username = ? AND token != ?", (uname, sess["token"]))
+        self.record_audit(uname, sess["role"], "auth.password_changed", target=uname, summary="Kullanici kendi sifresini degistirdi")
+        return {"ok": True}
 
     def logout(self, token: Optional[str]) -> bool:
         tok = str(token or "").strip()
@@ -264,27 +444,34 @@ class RBACAuditManager:
         r_norm = str(role or "staff").strip().lower()
         if r_norm not in ROLE_PERMISSIONS:
             return {"ok": False, "error": "Geçersiz rol (admin veya staff olmalıdır)."}
+        if uname == DEFAULT_ADMIN_USER and (r_norm != "admin" or not active):
+            return {"ok": False, "error": "Ana yönetici hesabı (admin) pasifleştirilemez veya rolü değiştirilemez."}
+        if password:
+            pw_err = validate_password_strength(password, r_norm)
+            if pw_err:
+                return {"ok": False, "error": pw_err}
+        # A password chosen by someone else must be replaced by its owner at first login.
+        must_change = 0 if str(actor or "").strip().lower() == uname else 1
         now = _utc_now()
         with self._lock, self._connect() as conn:
             existing = conn.execute("SELECT username FROM users WHERE username = ?", (uname,)).fetchone()
             if existing is None:
-                if not password or len(password) < 6:
-                    return {"ok": False, "error": "Yeni kullanıcı için en az 6 karakter şifre gereklidir."}
+                if not password:
+                    return {"ok": False, "error": "Yeni kullanıcı için şifre gereklidir."}
                 salt, h = _hash_password(password)
                 conn.execute(
-                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (uname, (display_name or uname).strip()[:64], r_norm, salt, h, 1 if active else 0, now, now),
+                    "INSERT INTO users(username, display_name, role, salt_hex, pass_hash, active, created_utc, updated_utc, must_change) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (uname, (display_name or uname).strip()[:64], r_norm, salt, h, 1 if active else 0, now, now, must_change),
                 )
             else:
                 if password:
-                    if len(password) < 6:
-                        return {"ok": False, "error": "Şifre en az 6 karakter olmalıdır."}
                     salt, h = _hash_password(password)
                     conn.execute(
-                        "UPDATE users SET display_name=?, role=?, salt_hex=?, pass_hash=?, active=?, updated_utc=? WHERE username=?",
-                        ((display_name or uname).strip()[:64], r_norm, salt, h, 1 if active else 0, now, uname),
+                        "UPDATE users SET display_name=?, role=?, salt_hex=?, pass_hash=?, active=?, updated_utc=?, must_change=? WHERE username=?",
+                        ((display_name or uname).strip()[:64], r_norm, salt, h, 1 if active else 0, now, must_change, uname),
                     )
+                    conn.execute("DELETE FROM sessions WHERE username = ?", (uname,))
                 else:
                     conn.execute(
                         "UPDATE users SET display_name=?, role=?, active=?, updated_utc=? WHERE username=?",

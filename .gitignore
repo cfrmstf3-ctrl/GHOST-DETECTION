@@ -69,6 +69,10 @@ Thumbs.db
 firebase_service_account.json
 *firebase-adminsdk*.json
 *.dpapi
+# Vendor license signing key & ledger (kept in %USERPROFILE%\.ghost_vendor, never in the repo)
+.ghost_vendor/
+*signing_key*
+issued_licenses.db
 
 # Overnight autonomous training cache & logs
 night_trainer/cache/

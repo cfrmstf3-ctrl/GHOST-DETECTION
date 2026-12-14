@@ -35,6 +35,21 @@ DEFAULT_COCO_NAMES: Dict[int, str] = {
     77: "teddy bear", 79: "toothbrush",
 }
 DEFAULT_SHOP_NAMES: Dict[int, str] = {0: "normal", 1: "suspicious", 2: "shoplifting"}
+# YOLO26 end-to-end export (nms=False): one row per detection, [x1, y1, x2, y2, score, cls, kpts...].
+E2E_DET_COLS = 6
+E2E_POSE_COLS = 6 + 17 * 3
+
+
+def _is_e2e_output(raw: np.ndarray, task: str) -> bool:
+    """(N, 6) / (N, 57) row-major end-to-end output vs. the classic (C, anchors) head."""
+    if raw.ndim != 2:
+        return False
+    rows, cols = raw.shape
+    if task == "pose":
+        return cols == E2E_POSE_COLS and rows != E2E_POSE_COLS
+    if task == "detect":
+        return cols == E2E_DET_COLS and rows > cols
+    return False
 
 
 def _dev_ultralytics_enabled() -> bool:
@@ -61,7 +76,10 @@ def _openvino_dir(base: Path) -> Optional[Tuple[Path, str]]:
     stem = base.stem if base.suffix else base.name
     if stem.endswith("_openvino_model") and base.is_dir() and any(base.glob("*.xml")):
         return base, "openvino"
-    for suffix, tag in (("_int8_openvino_model", "openvino-int8"), ("_openvino_model", "openvino")):
+    variants = [("_int8_openvino_model", "openvino-int8"), ("_openvino_model", "openvino")]
+    if os.environ.get("GHOST_DISABLE_INT8", "0").strip() == "1":
+        variants = variants[1:]
+    for suffix, tag in variants:
         folder = base.with_name(stem + suffix)
         if folder.is_dir() and any(folder.glob("*.xml")):
             return folder, tag
@@ -119,8 +137,24 @@ def resolve_weights(model_path: str, target_imgsz: Optional[int] = None) -> Tupl
     return str(p), "missing", False
 
 
+def inference_threads() -> int:
+    """Threads for the network. Cores are kept back for the live view (camera decode, resize, JPEG):
+    a network that takes every core makes the picture stutter while it runs."""
+    env = os.environ.get("GHOST_INFER_THREADS", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    total = os.cpu_count() or 4
+    if total >= 12:
+        # Many-thread laptop CPUs are hybrid (e.g. Core 5 120U: 2 P-cores with HT + 8 E-cores).
+        # Measured live with camera decode + display running: 6 threads gave the 448 pose net
+        # 41 ms vs 70 ms with 10 threads (stragglers on busy cores), and a smoother live view.
+        return max(6, total // 2)
+    reserve = 2 if total >= 6 else 1
+    return max(1, total - reserve)
+
+
 def prepare_runtime_threads() -> None:
-    cores = max(1, (os.cpu_count() or 4) - 1)
+    cores = inference_threads()
     os.environ.setdefault("OMP_NUM_THREADS", str(cores))
     os.environ.setdefault("MKL_NUM_THREADS", str(cores))
     os.environ.setdefault("ORT_NUM_THREADS", str(cores))
@@ -245,6 +279,9 @@ def _letterbox(img: np.ndarray, new_h: int, new_w: int) -> Tuple[np.ndarray, flo
     return padded, r, float(left), float(top)
 
 
+# Upper bound on boxes kept per frame (crowds). YOLO26's end-to-end head emits at most 300 rows.
+MAX_PEOPLE = 300
+
 _OV_COMPILED_CACHE_LOCK = threading.Lock()
 _OV_COMPILED_CACHE: Dict[Tuple[str, str, Optional[int]], Tuple[Any, int, int, str, Dict[int, str]]] = {}
 _ORT_SESSION_CACHE: Dict[Tuple[str, Optional[int]], Tuple[Any, str, int, int, str]] = {}
@@ -253,10 +290,18 @@ _ORT_SESSION_CACHE: Dict[Tuple[str, Optional[int]], Tuple[Any, str, int, int, st
 class NativeYOLOModel:
     """Zero-Ultralytics native OpenVINO / ONNX Runtime YOLOv8 runner (Detect / Pose / Seg)."""
 
-    def __init__(self, artifact_path: str, backend: str, target_imgsz: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        artifact_path: str,
+        backend: str,
+        target_imgsz: Optional[int] = None,
+        target_hw: Optional[Tuple[int, int]] = None,
+    ) -> None:
         self.artifact_path = Path(artifact_path)
         self.backend = backend
         self.target_imgsz = int(target_imgsz) if target_imgsz else None
+        # Rectangular input (h, w), e.g. (736, 1280) for a 16:9 camera: no grey padding to compute.
+        self.target_hw = (int(target_hw[0]), int(target_hw[1])) if target_hw else None
         self._ov_compiled = None
         self._ov_req = None
         self._ov_lock = threading.Lock()
@@ -264,6 +309,8 @@ class NativeYOLOModel:
         self._ort_input_name = ""
         self.input_h = int(target_imgsz) if target_imgsz else 320
         self.input_w = int(target_imgsz) if target_imgsz else 320
+        if self.target_hw is not None:
+            self.input_h, self.input_w = self.target_hw
         self.task = "detect"  # detect | pose | segment
         self.names: Dict[int, str] = {}
         self._init_runtime()
@@ -277,7 +324,7 @@ class NativeYOLOModel:
         else:
             self.task = "detect"
 
-        cores = max(1, (os.cpu_count() or 4) - 1)
+        cores = inference_threads()
         ov_cfg = {
             "PERFORMANCE_HINT": "LATENCY",
             "NUM_STREAMS": "1",
@@ -286,7 +333,7 @@ class NativeYOLOModel:
 
         use_openvino = self.backend.startswith("openvino")
         if use_openvino:
-            cache_key = (str(self.artifact_path.resolve()), self.backend, self.target_imgsz)
+            cache_key = (str(self.artifact_path.resolve()), self.backend, self.target_hw or self.target_imgsz)
             with _OV_COMPILED_CACHE_LOCK:
                 cached = _OV_COMPILED_CACHE.get(cache_key)
             if cached is not None:
@@ -307,17 +354,14 @@ class NativeYOLOModel:
                     raise FileNotFoundError(f"OpenVINO XML bulunamadi: {self.artifact_path}")
                 self.names = _parse_metadata_names(self.artifact_path / "metadata.yaml")
                 model = core.read_model(str(xml_files[0]))
+                self._reshape_input(model)
             else:
                 # Dynamic ONNX loaded directly into OpenVINO and reshaped to target_imgsz!
                 ov_dir = _openvino_dir(self.artifact_path)
                 if ov_dir is not None:
                     self.names = _parse_metadata_names(ov_dir[0] / "metadata.yaml")
                 model = core.read_model(str(self.artifact_path))
-                if self.target_imgsz is not None:
-                    try:
-                        model.reshape([1, 3, self.target_imgsz, self.target_imgsz])
-                    except Exception:
-                        pass
+                self._reshape_input(model)
 
             in_shape = model.inputs[0].partial_shape
             if len(in_shape) == 4 and in_shape[2].is_static and in_shape[3].is_static:
@@ -328,6 +372,8 @@ class NativeYOLOModel:
             elif len(model.outputs) == 1:
                 o_sh = model.outputs[0].partial_shape
                 if len(o_sh) == 3 and o_sh[1].is_static and int(o_sh[1].get_length()) == 56:
+                    self.task = "pose"
+                elif len(o_sh) == 3 and o_sh[2].is_static and int(o_sh[2].get_length()) == E2E_POSE_COLS:
                     self.task = "pose"
             self._ov_compiled = core.compile_model(model, "CPU", ov_cfg)
             self._ov_req = self._ov_compiled.create_infer_request()
@@ -362,6 +408,7 @@ class NativeYOLOModel:
 
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = cores
+                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 providers = ["CPUExecutionProvider"]
                 if "CUDAExecutionProvider" in ort.get_available_providers():
@@ -389,6 +436,8 @@ class NativeYOLOModel:
                     osh = sess.get_outputs()[0].shape
                     if len(osh) == 3 and isinstance(osh[1], int) and osh[1] == 56:
                         self.task = "pose"
+                    elif len(osh) == 3 and isinstance(osh[2], int) and osh[2] == E2E_POSE_COLS:
+                        self.task = "pose"
                 with _OV_COMPILED_CACHE_LOCK:
                     _ORT_SESSION_CACHE[ort_key] = (
                         self._ort_session,
@@ -405,6 +454,18 @@ class NativeYOLOModel:
                 self.names = {0: "person"}
             else:
                 self.names = dict(DEFAULT_COCO_NAMES)
+
+    def _reshape_input(self, model: Any) -> None:
+        if self.target_hw is not None:
+            shape = [1, 3, self.target_hw[0], self.target_hw[1]]
+        elif self.target_imgsz is not None:
+            shape = [1, 3, self.target_imgsz, self.target_imgsz]
+        else:
+            return
+        try:
+            model.reshape(shape)
+        except Exception:
+            pass
 
     def _forward(self, blob: np.ndarray) -> List[np.ndarray]:
         if self._ov_compiled is not None and self._ov_req is not None:
@@ -435,7 +496,9 @@ class NativeYOLOModel:
         outs = self._forward(blob)
         raw = outs[0]
         if raw.ndim == 3:
-            raw = raw[0]  # (C, N)
+            raw = raw[0]
+        if len(outs) == 1 and _is_e2e_output(raw, self.task):
+            return self._decode_e2e(raw, conf, classes, ratio, pad_x, pad_y, orig_h, orig_w)
         pred = raw.T  # (N, C)
 
         cx = pred[:, 0]
@@ -455,7 +518,7 @@ class NativeYOLOModel:
             boxes_lb = np.stack([x1[mask], y1[mask], x2[mask], y2[mask]], axis=1).astype(np.float32)
             sc_f = scores[mask].astype(np.float32)
             kps_raw = pred[mask, 5:].reshape(-1, 17, 3).astype(np.float32)
-            keep = nms_boxes_fast(boxes_lb, sc_f, iou_thr=iou)[:20]
+            keep = nms_boxes_fast(boxes_lb, sc_f, iou_thr=iou)[:MAX_PEOPLE]
             boxes_lb = boxes_lb[keep]
             sc_f = sc_f[keep]
             kps_raw = kps_raw[keep]
@@ -543,12 +606,52 @@ class NativeYOLOModel:
         boxes_lb = np.stack([x1[sel], y1[sel], x2[sel], y2[sel]], axis=1).astype(np.float32)
         sc_f = scores[sel].astype(np.float32)
         cl_f = cls_ids[sel].astype(np.int32)
-        keep = self._nms_with_class(boxes_lb, sc_f, cl_f, iou, agnostic_nms)[:50]
+        keep = self._nms_with_class(boxes_lb, sc_f, cl_f, iou, agnostic_nms)[:MAX_PEOPLE]
         boxes_orig = boxes_lb[keep].copy()
         boxes_orig[:, [0, 2]] = np.clip((boxes_orig[:, [0, 2]] - pad_x) / ratio, 0, orig_w)
         boxes_orig[:, [1, 3]] = np.clip((boxes_orig[:, [1, 3]] - pad_y) / ratio, 0, orig_h)
         return NativeResult(
             boxes=_BoxesResult(boxes_orig, sc_f[keep], cl_f[keep]),
+            names=self.names,
+            orig_shape=(orig_h, orig_w),
+        )
+
+    def _decode_e2e(
+        self,
+        det: np.ndarray,
+        conf: float,
+        classes: Optional[Sequence[int]],
+        ratio: float,
+        pad_x: float,
+        pad_y: float,
+        orig_h: int,
+        orig_w: int,
+    ) -> NativeResult:
+        """YOLO26 end-to-end (NMS-free) head: rows [x1, y1, x2, y2, score, cls, (17 x (x, y, v))]."""
+        sel = det[:, 4] >= conf
+        if classes is not None and self.task != "pose":
+            sel &= np.isin(det[:, 5].astype(np.int32), [int(c) for c in classes])
+        det = det[sel]
+        if det.shape[0] == 0:
+            return NativeResult(_BoxesResult(np.zeros((0, 4)), np.zeros((0,)), np.zeros((0,))), self.names, (orig_h, orig_w))
+        det = det[np.argsort(-det[:, 4], kind="stable")][:MAX_PEOPLE]
+        boxes = det[:, :4].astype(np.float32).copy()
+        boxes[:, [0, 2]] = np.clip((boxes[:, [0, 2]] - pad_x) / ratio, 0, orig_w)
+        boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - pad_y) / ratio, 0, orig_h)
+        sc = det[:, 4].astype(np.float32)
+        if self.task == "pose":
+            kps = det[:, 6:6 + 51].reshape(-1, 17, 3).astype(np.float32)
+            kxy = kps[:, :, :2].copy()
+            kxy[:, :, 0] = np.clip((kxy[:, :, 0] - pad_x) / ratio, 0, orig_w)
+            kxy[:, :, 1] = np.clip((kxy[:, :, 1] - pad_y) / ratio, 0, orig_h)
+            return NativeResult(
+                boxes=_BoxesResult(boxes, sc, np.zeros(len(det), dtype=np.float32)),
+                names=self.names,
+                orig_shape=(orig_h, orig_w),
+                keypoints=_KeypointsResult(kxy, kps[:, :, 2].copy()),
+            )
+        return NativeResult(
+            boxes=_BoxesResult(boxes, sc, det[:, 5].astype(np.int32)),
             names=self.names,
             orig_shape=(orig_h, orig_w),
         )
@@ -576,12 +679,12 @@ class NativeYOLOModel:
         return [self._infer_one(source, float(conf), float(iou), bool(agnostic_nms), classes)]
 
 
-def load_yolo(model_path: str, target_imgsz: Optional[int] = None):
+def load_yolo(model_path: str, target_imgsz: Optional[int] = None, target_hw: Optional[Tuple[int, int]] = None):
     prepare_runtime_threads()
-    path, backend, half = resolve_weights(model_path, target_imgsz=target_imgsz)
+    path, backend, half = resolve_weights(model_path, target_imgsz=target_imgsz or (max(target_hw) if target_hw else None))
 
     if backend in ("openvino", "openvino-int8", "onnxruntime", "onnxruntime-int8"):
-        model = NativeYOLOModel(path, backend, target_imgsz=target_imgsz)
+        model = NativeYOLOModel(path, backend, target_imgsz=target_imgsz, target_hw=target_hw)
         return model, path, backend, False
 
     if _dev_ultralytics_enabled():

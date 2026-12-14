@@ -1,16 +1,22 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Magaza PC (Service Account) admin yetkisiyle yazar.
-    // Personel telefonu yalnizca QR ile aldigi magaza HWID'sine (GHOST-XXXX-XXXX-XXXX) ait alarmlari okuyabilir.
-    // /stores ust koleksiyonu, stores/{storeId}/health/latest filo saglik verisi ve tum istemci yazmalari kapalidir.
-    match /stores/{storeId}/alerts/{alertId} {
-      allow read: if storeId.matches('^GHOST-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
-      allow write: if false;
-    }
+    // Store PC writes with a Service Account (admin access bypasses these rules).
+    //
+    // Staff phones read ONLY the store's secret feed: feeds/{feedKey}.
+    // feedKey is a random 48-hex (192-bit) capability that the phone receives after pairing
+    // with the store PC's QR pair code. It cannot be guessed and is never derived from the
+    // HWID. Listing the `feeds` collection is denied, so keys cannot be enumerated.
+    //
+    // stores/{hwid} (fleet health, tunnel URL) is private: no client reads or writes.
+    match /feeds/{feedKey} {
+      allow get: if feedKey.matches('^[0-9a-f]{48}$');
+      allow list, write: if false;
 
-    match /stores/{storeId}/health/{docId} {
-      allow read, write: if false;
+      match /alerts/{alertId} {
+        allow read: if feedKey.matches('^[0-9a-f]{48}$');
+        allow write: if false;
+      }
     }
 
     match /{document=**} {

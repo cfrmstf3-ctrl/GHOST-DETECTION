@@ -165,8 +165,6 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     if state.config_store is None:
         return JSONResponse({"ok": False, "error": "Config store hazir degil"}, status_code=503)
     hwid = get_hardware_id()
-    if state.license_ledger and state.license_ledger.is_revoked(payload.license_key):
-        return JSONResponse({"ok": False, "error": "Bu lisans anahtarı iptal edilmiştir."}, status_code=403)
     lic = validate_license_key(payload.license_key, hwid)
     if not lic.get("ok"):
         return JSONResponse(lic, status_code=400)
@@ -350,12 +348,24 @@ async def api_mobile_pair(payload: MobilePairPayload, request: Request):
         "ok": True,
         "device": dev,
         "store_id": get_hardware_id(),
+        "feed_key": state.device_mgr.feed_key,
         "store_name": store_name,
         "lan_url": f"http://{get_local_lan_ip()}:{state.active_port}",
         "tunnel_url": state.tunnel_mgr.public_url if (state.tunnel_mgr and state.tunnel_mgr.running) else "",
     })
     resp.set_cookie(key="ghost_device", value=dev["token"], httponly=True, samesite="lax", max_age=86400 * 180, path="/")
     return resp
+
+
+@router.get("/api/mobile/feed-key")
+async def api_mobile_feed_key(request: Request):
+    """Lets phones paired before v2.3.1 fetch the secret Firestore feed key (device token required)."""
+    if state.device_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    tok = request.headers.get("X-Device-Token") or request.query_params.get("device_token") or request.cookies.get("ghost_device") or ""
+    if state.device_mgr.verify_device_token(tok) is None:
+        return JSONResponse({"ok": False, "error": "Yetkisiz"}, status_code=401)
+    return {"ok": True, "feed_key": state.device_mgr.feed_key}
 
 
 @router.post("/api/mobile/fcm-token")

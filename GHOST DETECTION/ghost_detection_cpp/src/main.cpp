@@ -2171,7 +2171,7 @@ static void page_zones(Graphics& g, const Snapshot& s, const RectF& a) {
     pill(g, bx, y + 30, has_excl ? L"Maskeleme aktif (CPU tasarrufu)" : L"Maskeleme yok", has_excl ? th::rose : th::dim);
     y += 66;
     const wchar_t* info[] = {
-        L"Raf çizilirse yalnızca rafa uzanan el sayılır; çizilmezse beden mesafesi modu çalışır.",
+        L"Raf ve dolapları çizin: oraya uzanan el en hızlı yakalanır. Çizilmeyen yerlere uzun uzanmalar da sayılır.",
         L"Kasa bölgesine bırakılan ürün için uyarı verilmez.",
         L"Maskeleme (ROI): Kasa arkası, personel odası ve kör duvarları hariç tutarak CPU gücünü korur.",
     };
@@ -2371,8 +2371,6 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
         {L"Katman B • Takip", L"ByteTrack / BoT-SORT çoklu kimlik (MOT)"},
         {L"Katman C • Poz", L"YOLOv8-Pose 17 eklem (KVKK yüzsüz analiz)"},
         {L"Katman D • Zamansal", L"R(2+1)D-18 INT8 + Multimodal Ensemble"},
-        {L"Kısa 182 klip", L"yakalama %89,1 • yanlış alarm %18,9"},
-        {L"Görülmemiş 256 klip", L"yakalama %34,7 • yanlış alarm %4,4"},
     };
     float y = r2.Y + 62;
     for (auto& p : perf) {

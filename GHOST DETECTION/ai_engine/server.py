@@ -38,11 +38,10 @@ from camera_discovery import discover_local_cameras
 from detector import ShopliftingDetector
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
-from license_manager import LicenseLedger
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
 from routers import admin_router, health_router, incidents_router, setup_router
-from server_state import state
+from server_state import is_loopback_request, state
 from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
@@ -67,23 +66,14 @@ _PUBLIC_PATHS = (
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
+    "/api/auth/bootstrap",
+    "/api/auth/change-password",
     "/api/admin/fleet/heartbeat",
 )
 
 
 def _is_loopback(request_or_ws: Any) -> bool:
-    try:
-        host = request_or_ws.client.host if request_or_ws.client else ""
-    except AttributeError:
-        host = ""
-    # Note: traffic arriving through local cloudflared tunnel has CF-Connecting-IP / X-Forwarded-For
-    try:
-        hdrs = request_or_ws.headers
-        if hdrs.get("cf-connecting-ip") or hdrs.get("cf-ray"):
-            return False
-    except AttributeError:
-        pass
-    return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+    return is_loopback_request(request_or_ws)
 
 
 @asynccontextmanager
@@ -96,7 +86,6 @@ async def lifespan(app: FastAPI):
     state.config_store = ConfigStore()
     state.device_mgr = PairedDeviceManager(state.data_dirs["config"])
     state.rbac = RBACAuditManager(state.data_dirs["config"], logger=state.logger)
-    state.license_ledger = LicenseLedger(state.data_dirs["config"], logger=state.logger)
     state.backup_mgr = BackupRestoreManager(data_root=state.data_dirs["root"], logger=state.logger)
     state.missed_store = MissedEventStore(state.data_dirs["config"])
     state.fleet_mgr = MultiStoreFleetManager(state.data_dirs["config"], logger=state.logger)
@@ -292,18 +281,24 @@ async def web_asset(filename: str):
 @app.get("/video_feed")
 async def video_feed(camera: Optional[str] = Query(default=None)):
     async def frame_generator():
+        # Push every new JPEG once, as soon as it exists (live view runs at camera FPS, up to 30).
+        # A frame that has not changed is re-sent every 2 s only to keep proxies from closing the stream.
+        last = None
+        last_sent = 0.0
         while True:
-            if state.detector is not None:
-                jpg = state.detector.get_latest_jpeg(camera)
-                if jpg:
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
-                        + jpg
-                        + b"\r\n"
-                    )
-            await asyncio.sleep(0.10)
+            jpg = state.detector.get_latest_jpeg(camera) if state.detector is not None else None
+            now = time.monotonic()
+            if jpg and (jpg is not last or (now - last_sent) >= 2.0):
+                last = jpg
+                last_sent = now
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                    + jpg
+                    + b"\r\n"
+                )
+            await asyncio.sleep(0.008)
 
     return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame")
 

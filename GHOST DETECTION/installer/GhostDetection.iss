@@ -64,6 +64,8 @@ Source: "..\ai_engine\version.py"; DestDir: "{app}\ai_engine"; Flags: ignorevers
 Source: "..\ai_engine\app_storage.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\auth_rbac.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\license_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\ed25519_pure.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+; NOTE: vendor_tools\ (license issuer) is intentionally NOT shipped to customers.
 Source: "..\ai_engine\backup_restore.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\update_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\health_monitor.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -107,8 +109,10 @@ Source: "..\ai_engine\multimodal_head_meta.json"; DestDir: "{app}\ai_engine"; Fl
 Source: "..\ai_engine\compression_report.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 
 ; Shipping Inference Models (OpenVINO IR + Dynamic ONNX for 320/160px + INT8 Temporal + ST-GCN + Multimodal Ensemble)
-Source: "..\ai_engine\yolov8n-pose.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\ai_engine\yolov8n.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
+; YOLO26 nano (NMS-free end-to-end head), dynamic ONNX compiled by OpenVINO at the profile's imgsz
+Source: "..\ai_engine\yolo26n-pose.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\ai_engine\yolo26n.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\shoplifting_model.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ai_engine\skeleton_stgcn_action.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ai_engine\temporal_action_model_int8_emb.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
@@ -116,9 +120,14 @@ Source: "..\ai_engine\temporal_action_model_int8.onnx"; DestDir: "{app}\ai_engin
 Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\shoplifting_model_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ai_engine\yolov8n-seg_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n-seg_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ai_engine\yolov8n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ai_engine\yolov8n_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; YOLOv8 weights from earlier versions are no longer used
+Type: files; Name: "{app}\ai_engine\yolov8n-pose.onnx"
+Type: files; Name: "{app}\ai_engine\yolov8n.onnx"
+Type: filesandordirs; Name: "{app}\ai_engine\yolov8n-seg_openvino_model"
+Type: filesandordirs; Name: "{app}\ai_engine\yolov8n-pose_openvino_model"
+Type: filesandordirs; Name: "{app}\ai_engine\yolov8n_openvino_model"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; IconFilename: "{app}\ghost_logo.ico"
