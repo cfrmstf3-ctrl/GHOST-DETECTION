@@ -464,7 +464,8 @@ def run_extraction(per_dataset_class: int, datasets: List[str], num_samples: int
         return
 
     os.environ["GHOST_TEMPORAL_TTA"] = "0"
-    det_model, _, det_bk, _ = load_yolo(str(ENGINE_DIR / "shoplifting_model.pt"))
+    # 480: the size the shipped multimodal ensemble was trained on (the model is dynamic now, so it must be explicit).
+    det_model, _, det_bk, _ = load_yolo(str(ENGINE_DIR / "shoplifting_model.pt"), target_imgsz=480)
     seg_model, _, seg_bk, _ = load_yolo(str(ENGINE_DIR / "yolov8n-seg.pt"))
     pose_model, _, pose_bk, _ = load_yolo(str(ENGINE_DIR / "yolov8n-pose.pt"))
     temporal = TemporalActionVerifier()

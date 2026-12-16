@@ -834,6 +834,8 @@ def export_for_this_machine(weights: str, imgsz: int = 480, int8: bool = False) 
     try:
         import openvino  # noqa: F401
 
-        return str(model.export(format="openvino", half=False, imgsz=imgsz, nms=False))
+        # dynamic=True: a static IR cannot be resized at load time, so callers asking for another size
+        # (e.g. the 256 px shop crop) silently ran at the export size instead.
+        return str(model.export(format="openvino", half=False, imgsz=imgsz, nms=False, dynamic=True))
     except Exception:
         return str(out)

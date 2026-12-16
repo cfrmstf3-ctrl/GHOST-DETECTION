@@ -8,6 +8,7 @@ Kurulum paketi `ultralytics` ve `torch` içermez. Canlı sistem yalnızca OpenVI
 | --- | --- | --- |
 | `yolo26n-pose_openvino_model/` | Canlı poz ağı (ana tespit) | Dinamik OpenVINO IR, uçtan uca başlık, çıktı `(N, 57)` |
 | `yolo26n.onnx` | Aday 2. ağ (256 px) ve kalabalık taraması | Dinamik ONNX, uçtan uca başlık, çıktı `(300, 6)` |
+| `shoplifting_model_openvino_model/` | Kişi kırpıntısı ürün/gizleme modeli (256 px) | **Dinamik** OpenVINO IR (YOLOv8s, klasik başlık) |
 
 `.pt` ağırlıkları paketlenmez; yalnızca export ve geliştirici scriptleri için gerekir.
 
@@ -29,10 +30,11 @@ GHOST_DEV_ULTRALYTICS=1 python export_cpu_models.py --pose     # yolo26n-pose.pt
 
 `yolo26n.pt` ve `yolo26n-pose.pt` yoksa önce indirin: `python -c "from ultralytics import YOLO; YOLO('yolo26n.pt'); YOLO('yolo26n-pose.pt')"` (Ultralytics GitHub sürümlerinden çalışma klasörüne iner).
 
-## İki tuzak
+## Üç tuzak
 
 1. **`nms=False` şart.** Ultralytics 8.4 export'u bu parametre olmadan YOLO26'nın uçtan uca başlığını kapatır ve klasik `(84, anchors)` çıktısı üretir. `fast_backend` bu durumda kutuları eski yoldan çözmeye çalışır. `export_for_this_machine` ve `export_cpu_models.py` artık `nms=False` geçirir. Kontrol: ONNX çıktısı `(1, 300, 6)` olmalı, metadata'da `end2end: True`.
 2. **Poz modeli ONNX olarak gönderilmez.** YOLO26 poz başlığının ONNX grafiği OpenVINO'da derlenmiyor (`GatherElements` şekil kontrolü; onnxslim açık/kapalı, opset 17/18 hepsi aynı). Üstelik `ai_engine/` içinde `yolo26n-pose.onnx` bulunursa `resolve_weights` onu OpenVINO klasörüne tercih eder ve **canlı poz ağı yüklenemez**. Bu yüzden `--pose` doğrudan dinamik OpenVINO IR üretir. `ai_engine/` içinde `yolo26n-pose.onnx` bırakmayın.
+3. **Modeller dinamik dışa aktarılmalı.** Statik bir IR yükleme anında yeniden boyutlandırılamaz; kod 256 isterken `shoplifting_model` sabit 480'de çalıştı (yaklaşık 3,5 kat işlem, 4 kamerada %20–35 kapasite kaybı) ve hata sessizce yutuldu. Artık `export_for_this_machine` OpenVINO'ya `dynamic=True` geçirir ve boyutlandırılamayan model `engine.log`'a uyarı yazar. Ürün modelini değiştirirseniz kapı eşikleri (`models/alarm_gate.json` → `thresholds`) yeniden ölçülmeli: 256'ya geçişte skorlar aşağı kaydı, eşikler 0,88/0,70/0,40'tan 0,60/0,40/0,20'ye alındı (bkz. VERIFICATION_REPORT 1.2).
 
 ## Doğrulama
 

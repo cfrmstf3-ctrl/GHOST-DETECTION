@@ -51,6 +51,33 @@ Kural testleri: `ai_engine/test_v21_fast_rule.py`. 10 eski senaryoya ek olarak 1
 
 > **Önemli Şeffaflık Notu:** Ayrı eğitilen `student core3 OOF %94,5` skoru canlı alarm yolu değildir. Müşteri sunumlarında yalnızca yukarıdaki **Kesinlik, Yakalama ve Yanlış Alarm** değerleri paylaşılır.
 
+### 1.2 Görülmemiş kameralar, 256 px ürün modeli ve yeni kapı eşikleri (Aralık 2026)
+
+Yöntem: `ai_engine/canli_yol_olcum.py`. Canlı `pose` yolu (`_analyze_frame`) her klibe uygulanır, raf çizimi yok, hareket kapısı kapalı, CPU. Klip, en az bir uyarı verdiyse "alarm" sayılır. Eşik eğrileri `--gate-scores` ile tek koşuda çıkarılır. İki küme kullanıldı:
+
+- **Görülmemiş kameralar** (`dcsass_bolunmus/test_gorulmemis`, 49 hırsızlık / 207 normal): zamansal model bu kümeyi eğitimde hiç görmedi. **Gerçek performansın en dürüst ölçüsü budur.**
+- **Shoplifting Dataset 2.0** (109 hırsızlık / 167 normal): zamansal model bu kümenin ~%85'i ile **eğitilmiştir**; kapı ve ürün modelinin eğitim verisi bilinmiyor (kapının eğitim kodu repoda yok). Buradaki sonuçlar iyimser kabul edilmelidir.
+
+**Ürün kırpıntısı modeli düzeltmesi:** Kod bu modeli 256 px'te çalıştıracak şekilde yazılmıştı ama paketteki IR statik 480 dışa aktarılmıştı; yeniden boyutlandırma hatası sessizce yutuluyor ve her çağrı ~3,5 kat işlem yapıyordu. Model dinamik dışa aktarıldı; 256 px'te skorlar aşağı kaydığı için kapı eşikleri eşit yanlış alarm noktasından yeniden seçildi (Düşük/Orta/Yüksek: 0,88/0,70/0,40 → 0,60/0,40/0,20). Sonuç: 4 kamerada kamera başına %20–35 daha fazla analiz.
+
+| Küme / ayar | Eski (480 px) yakalama | Eski normalde alarm | Yeni (256 px) yakalama | Yeni normalde alarm |
+| --- | ---: | ---: | ---: | ---: |
+| Görülmemiş — Düşük | 2/49 | 4/207 | 5/49 | 2/207 |
+| **Görülmemiş — Orta (varsayılan)** | **4/49 (%8,2)** | **7/207 (%3,4)** | **8/49 (%16,3)** | **4/207 (%1,9)** |
+| Görülmemiş — Yüksek | 10/49 | 11/207 | 12/49 | 12/207 |
+| Shoplifting Dataset 2.0 — Orta | 61/109 (%56) | 10/167 (%6,0) | 61/109 (%56) | 10/167 (%6,0) |
+
+"Görülmemiş — Orta, yeni" satırı paketteki model ve eşiklerle normal alarm modunda uçtan uca ölçülmüştür; diğer satırlar kapı skorlarından eşik uygulanarak hesaplanmıştır.
+
+**Bilinen sınır (açık söylenmesi gereken):** Eğitimde görülmemiş kameralarda varsayılan ayar hırsızlıkların yalnızca ~%16'sını yakalar. Eşik ayarı veya hızlandırma bunu çözmez; hedef mağazanın kendi kameralarından etiketli veriyle yeniden eğitim (pilot mağaza) gerekir.
+
+Aynı çalışmada ölçülüp **varsayılana alınmayanlar**:
+
+- **Raf çizimi** (Shoplifting Dataset 2.0, eski model, eşik 0,70): yakalama %56 → %68, ama normal kliplerde alarm %6,0 → %19,8. Kapı raf bilgisiyle eğitilmediği için yeniden eğitilene kadar önerilmez.
+- **Zamansal nöbetçi** (R(2+1)D'nin her kişiyi izleyip doğrudan aday üretmesi, `GHOST_TEMPORAL_DIRECT`): Shoplifting Dataset 2.0'da neredeyse kusursuz görünür ama bu küme modelin eğitim verisidir. Görülmemiş kameralarda tepe skor ≥0,70 hırsızlıkların %12'sinde ve normal kliplerin de %12'sinde görülür, yani ayırt etmez; kapıyla birlikte açılınca yakalama 4→5, yanlış alarm 7→18. **Kapalıdır.**
+
+**Hareket kapısı düzeltmesi:** Bu bölümdeki ve önceki ölçümler hareket kapısı kapalıyken yapılmıştır. Sahada açık olan kapı, uzak/yavaş kişilerde kamerayı hiç uyandırmıyordu (kişi sayısı ancak analizle bulunduğu için). Artık her kamera saniyede en az bir kez yoklanır ve kişi görüldükten sonra 3 sn uyanık kalır (`test_motion_gate_never_sleeps_blind`). Düzeltme öncesi sahadaki gerçek yakalama bu tablolardan da düşük olabilirdi.
+
 ---
 
 ## 2. Çıkarım Hızı ve Gecikme Ölçümleri
