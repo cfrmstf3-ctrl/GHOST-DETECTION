@@ -47,6 +47,7 @@ Source: "..\assets\ghost_logo.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\ghost_logo.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\KURULUM.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\SORUN_GIDERME.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Standalone Embedded CPython 3.12 Runtime (Zero system Python dependency)
@@ -63,6 +64,7 @@ Source: "..\VERSION"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ai_engine\version.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\app_storage.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\auth_rbac.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\vendor_admin.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ai_engine\license_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\ed25519_pure.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 ; NOTE: vendor_tools\ (license issuer) is intentionally NOT shipped to customers.

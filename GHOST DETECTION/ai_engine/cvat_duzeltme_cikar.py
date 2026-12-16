@@ -95,7 +95,7 @@ def main() -> None:
     ]
 
     det_model = YOLO(str(ENGINE_DIR / "shoplifting_model.pt"))
-    pose_model = YOLO(str(ENGINE_DIR / "yolov8n-pose.pt"))
+    pose_model = YOLO(str(ENGINE_DIR / "yolo26n-pose.pt"))
 
     manifest_rows: list[dict] = []
     total_images = 0

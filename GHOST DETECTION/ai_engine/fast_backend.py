@@ -1,11 +1,11 @@
 """
-Ghost Detection v2.1.0 - Native OpenVINO / ONNX Runtime YOLOv8 Inference Backend.
+Ghost Detection v2.1.0 - Native OpenVINO / ONNX Runtime YOLO Inference Backend (YOLO26 end-to-end + YOLOv8 heads).
 
 Shipping runtime NEVER imports `ultralytics` (AGPL-3.0) or `torch`:
   - Loads pre-exported OpenVINO IR (`*_openvino_model/*.xml`) or ONNX (`*_int8_calib.onnx` / `*.onnx`)
     directly via `openvino` or `onnxruntime`.
-  - Supports Detect (`shoplifting_model`, `yolov8n`), Pose (`yolov8n-pose`), and
-    Instance Segmentation (`yolov8n-seg`) with letterbox pre-processing, C++17 AVX2 NMS,
+  - Supports Detect (`shoplifting_model`, `yolo26n`), Pose (`yolo26n-pose`), and
+    Instance Segmentation (YOLOv8-style `-seg` heads) with letterbox pre-processing, C++17 AVX2 NMS,
     and drop-in `.boxes` / `.masks` / `.keypoints` / `.names` result objects.
   - Developer mode: `ultralytics` is ONLY imported when `GHOST_DEV_ULTRALYTICS=1` is explicitly set.
 """
@@ -464,8 +464,18 @@ class NativeYOLOModel:
             return
         try:
             model.reshape(shape)
-        except Exception:
-            pass
+        except Exception as exc:
+            # A static IR cannot be resized: it silently runs at its export size instead. Say so, because
+            # that costs time (shoplifting_model exported static 480 ran ~3.5x slower than the 256 asked for).
+            try:
+                from app_storage import get_engine_logger
+
+                get_engine_logger().warning(
+                    "Model %s %s boyutuna ayarlanamadi (statik disa aktarim), kendi boyutunda calisiyor: %s",
+                    self.artifact_path.name, shape[2:], str(exc).splitlines()[0][:160],
+                )
+            except Exception:
+                pass
 
     def _forward(self, blob: np.ndarray) -> List[np.ndarray]:
         if self._ov_compiled is not None and self._ov_req is not None:
@@ -812,17 +822,18 @@ def export_for_this_machine(weights: str, imgsz: int = 480, int8: bool = False) 
     gpu = cuda_available()
     if gpu:
         try:
-            return str(model.export(format="engine", half=True, imgsz=imgsz, device=0, dynamic=True))
+            return str(model.export(format="engine", half=True, imgsz=imgsz, device=0, dynamic=True, nms=False))
         except Exception:
             pass
-        return str(model.export(format="onnx", half=True, imgsz=imgsz, simplify=True, dynamic=True))
+        return str(model.export(format="onnx", half=True, imgsz=imgsz, simplify=True, dynamic=True, nms=False))
 
-    out = model.export(format="onnx", half=False, imgsz=imgsz, simplify=True, dynamic=True)
+    # nms=False keeps the YOLO26 end-to-end head ((N, 6) / (N, 57) rows); without it the export is the raw one-to-many head.
+    out = model.export(format="onnx", half=False, imgsz=imgsz, simplify=True, dynamic=True, nms=False)
     if int8:
         quantize_onnx_int8(Path(str(out)))
     try:
         import openvino  # noqa: F401
 
-        return str(model.export(format="openvino", half=False, imgsz=imgsz))
+        return str(model.export(format="openvino", half=False, imgsz=imgsz, nms=False))
     except Exception:
         return str(out)

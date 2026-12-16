@@ -1,24 +1,25 @@
 /* Ghost Detection Pro v2.3.0 — Modern Accessible Enterprise UI */
 :root {
-  --bg: #080d1a;
-  --bg-elev: #0f172a;
-  --card: #131c31;
-  --card-2: #19243d;
-  --border: #253352;
-  --border-strong: #364973;
-  --text: #f1f5f9;
-  --text-soft: #cbd5e1;
-  --muted: #8fa1c0;
-  --primary: #6366f1;
-  --primary-hover: #7c7ff8;
+  /* Corporate security-console palette: deep slate blues, one restrained blue accent. */
+  --bg: #070b14;
+  --bg-elev: #0e1626;
+  --card: #111a2c;
+  --card-2: #172238;
+  --border: #22304d;
+  --border-strong: #35486f;
+  --text: #f2f6fc;
+  --text-soft: #c6d2e4;
+  --muted: #8495b2;
+  --primary: #2f6bed;
+  --primary-hover: #4d84f5;
   --cyan: #38bdf8;
   --green: #22c55e;
   --amber: #f59e0b;
   --red: #ef4444;
   --rose: #e11d48;
-  --radius: 14px;
-  --radius-sm: 10px;
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  --radius: 12px;
+  --radius-sm: 9px;
+  --shadow: 0 10px 28px rgba(2, 6, 16, 0.45);
   --font-size: 14.5px;
 }
 
@@ -32,7 +33,9 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: radial-gradient(circle at 12% 0%, #131e3a 0%, var(--bg) 52%);
+  /* Calm corporate backdrop — a quiet vertical fade, no neon radial glow. */
+  background: linear-gradient(180deg, #0b1322 0%, var(--bg) 46%);
+  background-attachment: fixed;
   color: var(--text);
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   font-size: var(--font-size);
@@ -230,6 +233,25 @@ html, body {
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .live-grid { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+
+/* Live view: per-camera grid + fullscreen enlarge */
+.live-head-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.live-view-toggle { display: inline-flex; gap: 4px; background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+.live-view-toggle .btn { border: 0; background: transparent; }
+.live-view-toggle .btn.active { background: var(--primary); color: #fff; }
+.cam-grid { display: grid; gap: 10px; margin-top: 4px; grid-template-columns: repeat(var(--cam-cols, 2), minmax(0, 1fr)); }
+.cam-tile { position: relative; background: #05080f; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.cam-tile:hover { border-color: var(--primary); }
+.cam-tile img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cam-tile .cam-label { position: absolute; left: 8px; top: 8px; display: flex; align-items: center; gap: 6px; background: rgba(3, 7, 17, 0.74); color: #fff; font-size: 0.75rem; font-weight: 700; padding: 3px 9px; border-radius: 7px; backdrop-filter: blur(2px); }
+.cam-tile .cam-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green, #22c55e); }
+.cam-tile.offline .cam-dot { background: var(--red, #ef4444); }
+.cam-tile.alarm { border-color: var(--red); box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.45); }
+.cam-tile .cam-expand { position: absolute; right: 8px; top: 8px; background: rgba(3, 7, 17, 0.74); color: #fff; font-size: 0.72rem; padding: 2px 7px; border-radius: 6px; opacity: 0; transition: opacity .15s; }
+.cam-tile:hover .cam-expand { opacity: 1; }
+.live-card-full { position: fixed; inset: 0; z-index: 3000; margin: 0; border-radius: 0; overflow: auto; background: var(--bg); padding: 16px 18px; }
+.live-card-full .cam-grid { margin-top: 10px; }
+body.has-live-full { overflow: hidden; }
 
 .kpi {
   background: var(--card-2);
@@ -451,3 +473,75 @@ tr:hover td { background: rgba(99, 102, 241, 0.05); }
 .mcam-foot .mcam-alarms { color: var(--red); font-weight: 700; }
 .mcam-bar { height: 3px; background: var(--border); }
 .mcam-bar > div { height: 100%; width: 0; background: var(--primary); transition: width 0.4s linear; }
+
+/* ==================== v2.3 Corporate Polish ==================== */
+.sidebar { background: linear-gradient(180deg, #0d1627 0%, #0a1020 100%); }
+.brand { padding-bottom: 14px; margin-bottom: 2px; border-bottom: 1px solid var(--border); }
+.brand-title { letter-spacing: -0.015em; }
+.nav-btn { letter-spacing: -0.005em; }
+.nav-btn.active { box-shadow: inset 3px 0 0 var(--cyan); }
+.topbar { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03); }
+.page-title { letter-spacing: -0.015em; }
+/* A restrained accent tick before every card title reads as a formal console. */
+.card-title { position: relative; padding-left: 13px; }
+.card-title::before {
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 4px; height: 15px; border-radius: 3px; background: linear-gradient(180deg, var(--primary), var(--cyan));
+}
+.card { transition: border-color .15s ease; }
+.kpi { transition: border-color .15s ease, transform .15s ease; }
+.kpi:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.btn-primary { box-shadow: 0 4px 14px rgba(47, 107, 237, 0.28); }
+
+/* ==================== v2.3 Icon system + console refinements ==================== */
+/* Inline stroke icons: one visual language, sized to the text they sit beside. */
+.ico { width: 1.15em; height: 1.15em; flex: 0 0 auto; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: -0.18em; }
+.btn .ico { width: 1.05rem; height: 1.05rem; }
+.btn-lg .ico { width: 1.2rem; height: 1.2rem; }
+.card-title .ico, h2 .ico, h3 .ico { color: var(--primary); vertical-align: -0.16em; margin-right: 2px; }
+
+/* A monitoring console aligns its figures: FPS, counts, clocks, offsets. */
+body { font-variant-numeric: tabular-nums; }
+
+/* Nav: icon + label group on the left, badge on the right. Icon is quiet until active. */
+.nav-btn > span:first-child { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.nav-btn .ico { width: 1.2rem; height: 1.2rem; color: var(--muted); transition: color .14s; }
+.nav-btn:hover .ico, .nav-btn.active .ico { color: #fff; }
+.nav-btn.admin-nav .ico { color: var(--muted); }
+
+/* Zone draw buttons: the swatch itself carries the zone's meaning (shelf/cashier/excluded). */
+.swatch { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+.sw-shelf { background: var(--primary); }
+.sw-cash { background: var(--green); }
+.sw-excl { background: var(--red); }
+
+/* Live/offline status dot used in camera pickers. */
+.sdot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; display: inline-block; vertical-align: 0; }
+.sdot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(34,197,94,.16); }
+.sdot.off { background: var(--red); box-shadow: 0 0 0 3px rgba(239,68,68,.16); }
+
+/* Flat corporate buttons — no gradient washes. */
+.btn-primary { background: var(--primary); border-color: transparent; box-shadow: none; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.btn-success { background: #1f9d57; border-color: transparent; }
+.btn-success:hover:not(:disabled) { background: #25b365; }
+.btn-danger { background: #d94444; border-color: transparent; }
+.btn-danger:hover:not(:disabled) { background: #e65656; }
+
+/* Status chips: flat, legible, tabular. */
+.pill { font-variant-numeric: tabular-nums; }
+
+/* Camera wall — tighter, darker, instrument-like; red is reserved for a live alarm. */
+.cam-tile { background: #05070d; border-radius: 10px; border-color: var(--line, var(--border)); }
+.cam-tile .cam-label { top: 7px; left: 7px; padding: 3px 8px; font-size: 0.72rem; font-weight: 600;
+  letter-spacing: 0.01em; background: rgba(5,8,14,.82); border: 1px solid rgba(255,255,255,.06); }
+.cam-tile .cam-dot { background: var(--green); box-shadow: 0 0 0 2px rgba(34,197,94,.22); }
+.cam-tile.alarm { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0 22px rgba(239,68,68,.28); }
+.cam-tile.alarm .cam-dot { background: var(--red); box-shadow: 0 0 0 2px rgba(239,68,68,.3); }
+.cam-tile .cam-expand { background: rgba(5,8,14,.82); border: 1px solid rgba(255,255,255,.08); font-weight: 600; }
+.live-view-toggle .btn .ico { width: 1rem; height: 1rem; }
+
+/* Per-camera analysis rate inside the tile label (equal rates = every camera watched equally). */
+.cam-tile .cam-fps { margin-left: 6px; padding-left: 7px; border-left: 1px solid rgba(255,255,255,.18); color: var(--muted); font-weight: 500; }
+.cam-tile .cam-fps:empty { display: none; }

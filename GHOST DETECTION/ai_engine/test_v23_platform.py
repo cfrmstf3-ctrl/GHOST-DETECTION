@@ -153,6 +153,43 @@ def test_login_throttle_locks_brute_force() -> None:
     print("TEST_LOGIN_THROTTLE_OK")
 
 
+def test_vendor_developer_master_admin() -> None:
+    """A hash-only vendor admin logs in on any store, stays invisible to the store user list, and
+    is rejected on a wrong password. The plaintext never touches source or the per-store DB."""
+    with tempfile.TemporaryDirectory() as td:
+        vfile = Path(td) / "vendor_admin.json"
+        salt_hex, pass_hash = auth_rbac._hash_password("vendor-master-pass-9z")
+        vfile.write_text(
+            json.dumps({"username": "KPOJK", "display_name": "Gelistirici", "salt_hex": salt_hex, "pass_hash": pass_hash}),
+            encoding="utf-8",
+        )
+        original = auth_rbac.VENDOR_ADMIN_FILE
+        auth_rbac.VENDOR_ADMIN_FILE = vfile
+        try:
+            mgr = RBACAuditManager(Path(td) / "store")
+            assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
+            # Wrong vendor password is refused; the file never stores the plaintext.
+            assert mgr.authenticate("KPOJK", "nope") is None
+            assert "vendor-master-pass-9z" not in vfile.read_text(encoding="utf-8")
+            # Case-insensitive username, works without any store user of that name.
+            sess = mgr.authenticate("kpojk", "vendor-master-pass-9z", client_ip="198.51.100.5")
+            assert sess is not None and sess["role"] == "admin" and sess["must_change"] is False
+            assert mgr.verify_session(sess["token"])["role"] == "admin"
+            # Markets never see it: not in the store user list, so they cannot manage or delete it.
+            assert all(u["username"].lower() != "kpojk" for u in mgr.list_users())
+        finally:
+            auth_rbac.VENDOR_ADMIN_FILE = original
+        # With no vendor file, the vendor login simply does not exist.
+        auth_rbac.VENDOR_ADMIN_FILE = Path(td) / "absent.json"
+        try:
+            mgr2 = RBACAuditManager(Path(td) / "store2")
+            assert mgr2.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
+            assert mgr2.authenticate("KPOJK", "vendor-master-pass-9z") is None
+        finally:
+            auth_rbac.VENDOR_ADMIN_FILE = original
+    print("TEST_VENDOR_MASTER_ADMIN_OK")
+
+
 def _test_license_keypair():
     secret = hashlib.sha256(b"ghost-detection-unit-test-only").digest()
     return secret, ed25519_pure.public_key_from_secret(secret).hex()
@@ -502,6 +539,7 @@ if __name__ == "__main__":
     test_rbac_bootstrap_must_change_and_audit_log()
     test_legacy_default_passwords_are_disabled_on_upgrade()
     test_login_throttle_locks_brute_force()
+    test_vendor_developer_master_admin()
     test_ed25519_rfc8032_vector()
     test_customer_license_public_key_verification()
     test_backup_and_verified_cross_pc_restore()

@@ -233,19 +233,27 @@ class ServerRuntimeState:
             )
 
     def broadcast_video_ready_sync(self, event: Dict[str, Any]) -> None:
-        if self.loop_ref is None:
-            return
-        asyncio.run_coroutine_threadsafe(
-            self.broadcast_all(
-                {
-                    "type": "video_ready",
-                    "id": str(event.get("id", "")),
-                    "video_status": str(event.get("video_status", "ready")),
-                    "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
-                }
-            ),
-            self.loop_ref,
-        )
+        # Phones on the local websocket get the live update...
+        if self.loop_ref is not None:
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_all(
+                    {
+                        "type": "video_ready",
+                        "id": str(event.get("id", "")),
+                        "video_status": str(event.get("video_status", "ready")),
+                        "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
+                    }
+                ),
+                self.loop_ref,
+            )
+        # ...and locked phones on 4G/5G get a silent FCM data push so the finished 10s clip downloads.
+        if self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
+            self.firebase_bridge.send_clip_ready_async(
+                fcm_tokens=self.device_mgr.get_all_fcm_tokens(),
+                store_id=get_hardware_id(),
+                event=event,
+                feed_key=self.device_mgr.feed_key,
+            )
 
     def broadcast_devices_sync(self) -> None:
         if self.loop_ref is None or self.device_mgr is None:

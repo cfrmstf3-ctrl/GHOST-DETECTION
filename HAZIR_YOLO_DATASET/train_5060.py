@@ -7,7 +7,7 @@ What this does before any GPU step:
 - Moves photos whose every box is garbage out of train/val, so they are not
   taught as empty background.
 
-Training is YOLOv8s at 640, mixed precision, and a batch that fills about
+Training is YOLO26s at 640, mixed precision, and a batch that fills about
 75% of the GPU. A finished epoch is enough to continue after a reboot:
 run the same launcher again and it resumes from last.pt.
 """
@@ -224,8 +224,8 @@ def train(imgsz: int = 640, batch: int = 0, run_name: str = RUN_NAME, preprocess
         print(f"Kayit bulundu, kaldigi epoch'tan devam: {last}")
         YOLO(str(last)).train(resume=True, device=0, workers=workers)
     else:
-        print(f"Sifirdan egitim: YOLOv8s, {imgsz}px, 40 epoch, AMP acik, batch {batch}, {workers} worker")
-        YOLO("yolov8s.pt").train(
+        print(f"Sifirdan egitim: YOLO26s, {imgsz}px, 40 epoch, AMP acik, batch {batch}, {workers} worker")
+        YOLO("yolo26s.pt").train(
             data=str(ROOT / "data.yaml"),
             epochs=40,
             imgsz=imgsz,

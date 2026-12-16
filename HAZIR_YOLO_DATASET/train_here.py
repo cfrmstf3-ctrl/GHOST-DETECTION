@@ -4,7 +4,7 @@ from pathlib import Path
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parent
-BASE = Path(r"C:\Users\PC\Desktop\GHOST DETECTION\ai_engine\yolov8n.pt")
+BASE = Path(r"C:\Users\PC\Desktop\GHOST DETECTION\ai_engine\yolo26n.pt")
 
 model = YOLO(str(BASE))
 model.train(

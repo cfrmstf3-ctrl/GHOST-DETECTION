@@ -49,6 +49,25 @@ from video_lab import VideoLabManager
 
 WEB_UI_DIR = Path(__file__).resolve().parent / "web_ui"
 
+
+def _asset_version() -> str:
+    """Cache-busting token for web assets: app version + newest asset mtime. Changes on every
+    release and on every local edit, so browsers never run a stale UI after an update."""
+    newest = 0.0
+    for name in ("style.css", "app.js", "qr.js"):
+        fp = WEB_UI_DIR / name
+        if fp.is_file():
+            newest = max(newest, fp.stat().st_mtime)
+    return f"{APP_VERSION}-{int(newest)}"
+
+
+def _serve_html(filename: str, fallback: str) -> Any:
+    p = WEB_UI_DIR / filename
+    if not p.is_file():
+        return HTMLResponse(fallback)
+    html = p.read_text(encoding="utf-8").replace("__ASSETV__", _asset_version())
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
+
 _MOBILE_ALLOWED_PREFIXES = (
     "/mobile",
     "/api/mobile/",
@@ -232,26 +251,17 @@ async def web_root():
         cfg = state.config_store.load()
         if not cfg.get("setup_completed", False):
             return RedirectResponse(url="/setup", status_code=302)
-    idx = WEB_UI_DIR / "index.html"
-    if idx.is_file():
-        return FileResponse(str(idx), media_type="text/html; charset=utf-8")
-    return HTMLResponse("<h2>Ghost Detection Pro AI Engine Aktif</h2>")
+    return _serve_html("index.html", "<h2>Ghost Detection Pro AI Engine Aktif</h2>")
 
 
 @app.get("/setup")
 async def web_setup():
-    p = WEB_UI_DIR / "setup.html"
-    if p.is_file():
-        return FileResponse(str(p), media_type="text/html; charset=utf-8")
-    return HTMLResponse("<h2>Kurulum Sihirbazı Yükleniyor...</h2>")
+    return _serve_html("setup.html", "<h2>Kurulum Sihirbazı Yükleniyor...</h2>")
 
 
 @app.get("/mobile")
 async def web_mobile():
-    p = WEB_UI_DIR / "mobile.html"
-    if p.is_file():
-        return FileResponse(str(p), media_type="text/html; charset=utf-8")
-    return HTMLResponse("<h2>Ghost Detection Personel Bildirim Ekranı</h2>")
+    return _serve_html("mobile.html", "<h2>Ghost Detection Personel Bildirim Ekranı</h2>")
 
 
 @app.get("/manifest.json")
@@ -275,7 +285,11 @@ async def web_asset(filename: str):
         else "image/x-icon" if safe.endswith(".ico")
         else "application/octet-stream"
     )
-    return FileResponse(str(p), media_type=media)
+    # Code assets (js/css) must revalidate so a software update never leaves a stale UI cached in the
+    # browser; images keep a short cache. FileResponse adds ETag/Last-Modified for cheap 304s.
+    revalidate = safe.endswith((".js", ".css"))
+    headers = {"Cache-Control": "no-cache, must-revalidate" if revalidate else "public, max-age=86400"}
+    return FileResponse(str(p), media_type=media, headers=headers)
 
 
 @app.get("/video_feed")

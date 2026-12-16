@@ -41,6 +41,21 @@ python vendor_tools\license_issuer.py revoke <LISANS_ID>
 
 `issue` komutu `GP2-...` anahtarını ve WhatsApp'a yapıştırılacak kurulum mesajını yazdırır. Müşteri anahtarı kurulum sihirbazına girdiğinde internet olmadan doğrulanır. Özel anahtar dosyasını güvenli bir yere yedekleyin: kaybolursa yeni lisans üretilemez, sızarsa anahtar çifti değiştirilmelidir.
 
+## Geliştirici (Vendor) Ana Yönetici Girişi
+
+Her kuruluma giden, yalnızca sizin bildiğiniz bir yönetici hesabı tanımlayabilirsiniz. Şifre yalnızca **PBKDF2-HMAC-SHA256 hash** olarak `ai_engine/vendor_admin.json` içine yazılır; açık şifre ne kaynak kodda, ne mağazanın veritabanında, ne de mağaza personeline görünen kullanıcı listesinde bulunur. Hesap, mağazanın kendi `admin` kullanıcısına ek olarak çalışır.
+
+```powershell
+cd "GHOST DETECTION"
+python vendor_tools\set_vendor_admin.py            # kullanıcı adı + şifre (getpass; ekranda görünmez) -> hash yazar
+python vendor_tools\set_vendor_admin.py --remove    # vendor girişini paketten kaldır
+```
+
+Şifreyi değiştirmek için komutu tekrar çalıştırıp kurulum paketini yeniden derleyin; dağıtılmış bir paket uzaktan değiştirilemez. **Önemli:**
+- Kaynakta, sohbette veya e-postada geçmiş bir şifreyi kullanmayın (örn. eski varsayılan `Sm107138uu` kodda herkese açıktır ve araç onu reddeder).
+- Bu hesap mağaza CCTV paneline tam erişim verdiğinden, KVKK gereği varlığını sözleşmede/aydınlatma metninde mağaza işletmecisine bildirin. Gizli bir arka kapı olarak kullanmayın.
+- `vendor_admin.json` yoksa vendor girişi tamamen kapalıdır (varsayılan).
+
 ## İlk Kurulumda Yönetici Şifresi
 
 Varsayılan şifre yoktur. İlk açılışta yönetici şifresi **yalnızca mağaza bilgisayarının kendisinden** (`http://localhost:8080` → Yönetici Paneli) belirlenir; LAN veya Cloudflare tüneli üzerinden belirlenemez. Eski sürümlerin herkese açık varsayılan şifreleri güncellemede otomatik olarak devre dışı bırakılır. Yöneticinin başkası için belirlediği şifreler ilk girişte değiştirilmek zorundadır. Hatalı girişlerde geçici kilit uygulanır.
@@ -50,13 +65,13 @@ Varsayılan şifre yoktur. İlk açılışta yönetici şifresi **yalnızca mağ
 ## Tespit Nasıl Çalışır ve Nasıl En İyi Sonuç Alınır?
 
 - **El yörüngesi kuralı:** Raf, dolap veya buzdolabına uzanıp ürün alan el, ürünü çantaya, cebe, montun içine ya da diğer ele verip gizlerse uyarı verilir. El daha önce kendi cebinde ya da çantasında olsa bile, uzanıp mağaza ürünü aldığında **"Kendi eşyası" sayılmaz**.
-- **Raf ve dolapları çizin:** "Raf & Kasa Bölgeleri" ekranında raf, dolap ve buzdolaplarını çizdiğinizde oraya uzanan el en hızlı yakalanır. Çizilmeyen yerlere uzun uzanmalar da sayılır. Kasa bölgesine bırakılan ürün için uyarı verilmez.
+- **Raf ve dolapları çizin:** "Raf & Kasa Bölgeleri" ekranında raf, dolap ve buzdolaplarını çizdiğinizde oraya uzanan el en hızlı yakalanır. Bir kamerada birden fazla raf varsa (duvar rafı, orta ada, teşhir masası) her birini ayrı ayrı "Raf Çiz" ile ekleyin. Çizilmeyen yerlere uzun uzanmalar da sayılır. Kasa bölgesine bırakılan ürün için uyarı verilmez.
 - **İki aşamalı karar (öğrenen alarm kapısı):** Kural, çanta/ürün ve görüntü modelleri geniş tutulur ve her şüpheli anı *aday* olarak işaretler. Aday 1 saniye bekletilir; ardından öğrenen bir model kişinin olaydan önceki 4 ve sonraki 1 saniyelik hareketine (uzanma, elin gövdeye/çantaya dönüşü, ürünün rafa geri bırakılması vb.) bakarak uyarıyı onaylar ya da eler. Model `ai_engine/models/alarm_gate.json` dosyasındadır; dosya yoksa (veya `GHOST_ALARM_GATE=0`) eski tek aşamalı davranış kullanılır.
 - **Hassasiyet:** Düşük / Orta / Yüksek ayarı, alarm kapısının onay eşiğini seçer. "Yüksek" daha fazla olayı yakalar; karşılığında daha fazla uyarı gelebilir.
 - **Uzaktaki kişiler:** Dengeli profil ağı `448px`, Pro profil `512px` çalıştırır. Görüntüde küçük kalan kişiler ayrıca yakınlaştırılmış kırpıntıda yeniden analiz edilir (Dengeli: kare başına en fazla 2 kişi, Pro: 3).
 - **Kamera açısı:** Kişinin elleri ve rafın önü görünmelidir. Kişi görüntüde çok küçük kalıyorsa (uzak, düşük çözünürlüklü kamera) el hareketi güvenilir izlenemez. Sırtı kameraya dönük gizleme hâlâ en zor durumdur.
 
-Ölçüm ayrıntıları ve test kapsam matrisi geliştirici belgesi **VERIFICATION_REPORT.md** dosyasındadır.
+Ölçüm ayrıntıları ve test kapsam matrisi geliştirici belgesi **VERIFICATION_REPORT.md** dosyasındadır. Kurulum sonrası sorunlar için **docs/SORUN_GIDERME.md**, model dosyalarını yeniden üretmek için **docs/MODEL_GUNCELLEME.md**.
 
 - **Ölçülen CPU Hızı (`320px` OpenVINO):** Önizleme **41,3 FPS**, Analiz **20,7 FPS**, tek ağ gecikmesi **18,9 ms**.
 - **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.

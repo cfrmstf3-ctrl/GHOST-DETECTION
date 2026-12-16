@@ -20,7 +20,7 @@ def main() -> None:
     lbl_dir = out / "labels"
     img_dir.mkdir(parents=True, exist_ok=True)
     lbl_dir.mkdir(parents=True, exist_ok=True)
-    pose_path = Path(__file__).resolve().parent / "yolov8n-pose.pt"
+    pose_path = Path(__file__).resolve().parent / "yolo26n-pose.pt"
     pose = YOLO(str(pose_path))
     kept = 0
     for video in sorted(root.rglob("*.mp4")):

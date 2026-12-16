@@ -107,7 +107,7 @@ function renderCamButtons() {
     S.cameras.forEach(c => {
       const b = document.createElement('button');
       b.className = 'btn btn-sm' + (S.activeCam === c.name ? ' btn-primary' : '');
-      b.innerHTML = `${c.connected ? '🟢' : '🔴'} ${esc(c.name)}`;
+      b.innerHTML = `<span class="sdot ${c.connected ? 'on' : 'off'}"></span>${esc(c.name)}`;
       b.onclick = () => selectCamera(c.name);
       box.appendChild(b);
     });
@@ -119,6 +119,56 @@ function selectCamera(name) {
   $('liveImg').src = name ? `/video_feed?camera=${encodeURIComponent(name)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
   renderCamButtons();
 }
+
+/* ---- Live view mode: per-camera grid vs single, plus fullscreen enlarge ---- */
+function camCols(n) { return n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4; }
+
+function setLiveView(mode) {
+  // 'single' keeps the ROI-drawable one-camera stage; 'grid' shows every camera at once.
+  const stage = $('liveStage'), gridEl = $('liveCamGrid');
+  if (!stage || !gridEl) return;  // tolerate a cached-HTML/new-JS mismatch during an update
+  S.liveView = mode;
+  const single = mode !== 'grid';
+  stage.style.display = single ? '' : 'none';
+  gridEl.style.display = single ? 'none' : '';
+  $('btnLiveGrid') && $('btnLiveGrid').classList.toggle('active', !single);
+  $('btnLiveSingle') && $('btnLiveSingle').classList.toggle('active', single);
+  // ROI drawing only makes sense on a single camera.
+  ['btnDrawShelf', 'btnDrawCashier', 'btnDrawExclude', 'btnClearShelf'].forEach(id => {
+    const b = $(id); if (b) b.disabled = !single;
+  });
+  if (single) $('liveImg').src = S.activeCam ? `/video_feed?camera=${encodeURIComponent(S.activeCam)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
+  else renderCamGrid();
+}
+
+function renderCamGrid() {
+  const grid = $('liveCamGrid');
+  if (!grid) return;
+  const cams = S.cameras.length ? S.cameras : [{ name: 'Kamera 1', connected: true }];
+  grid.style.setProperty('--cam-cols', camCols(cams.length));
+  grid.innerHTML = cams.map(c => `
+    <div class="cam-tile${c.connected === false ? ' offline' : ''}" data-cam="${esc(c.name)}" title="${esc(c.name)} — tek kamera görünümüne geç">
+      <img alt="${esc(c.name)} canlı görüntü" src="/video_feed?camera=${encodeURIComponent(c.name)}&_t=${Date.now()}">
+      <span class="cam-label"><span class="cam-dot"></span>${esc(c.name)}<span class="cam-fps" title="Bu kameranın saniyedeki analiz sayısı"></span></span>
+      <span class="cam-expand"><svg class="ico" aria-hidden="true"><use href="#ic-expand"/></svg>Büyüt</span>
+    </div>`).join('');
+  grid.querySelectorAll('.cam-tile').forEach(t => {
+    t.onclick = () => { selectCamera(t.dataset.cam); setLiveView('single'); };
+  });
+}
+
+function toggleLiveFullscreen() {
+  const card = $('liveCard');
+  if (!card) return;
+  const on = card.classList.toggle('live-card-full');
+  document.body.classList.toggle('has-live-full', on);
+  $('btnLiveFull').setAttribute('aria-pressed', on ? 'true' : 'false');
+  $('btnLiveFull').innerHTML = on ? '<svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Kapat' : '<svg class="ico" aria-hidden="true"><use href="#ic-expand"/></svg>Büyüt';
+  // In fullscreen, default to the all-cameras grid so every camera is visible.
+  if (on && S.cameras.length > 1) setLiveView('grid');
+}
+
+document.addEventListener('keydown', e => { const c = $('liveCard'); if (e.key === 'Escape' && c && c.classList.contains('live-card-full')) toggleLiveFullscreen(); });
 
 function startDraw(kind) {
   S.drawKind = kind;
@@ -170,6 +220,10 @@ $('roiCanvas').onclick = e => {
   S.drawPts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
   redrawRoi();
 };
+const _on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+_on('btnLiveGrid', () => setLiveView('grid'));
+_on('btnLiveSingle', () => setLiveView('single'));
+_on('btnLiveFull', toggleLiveFullscreen);
 $('btnDrawShelf').onclick = () => startDraw('shelf');
 $('btnDrawCashier').onclick = () => startDraw('cashier');
 $('btnDrawExclude').onclick = () => startDraw('exclude');
@@ -179,11 +233,13 @@ $('btnSaveRoi').onclick = async () => {
   if (S.drawPts.length < 3) { toast('En az 3 köşe noktası işaretleyin.'); return; }
   const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
   if (S.drawKind === 'shelf') {
-    await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts }) });
+    // Each drawn shelf run is added to the camera (wall shelves, an island, a display table ...).
+    const r = await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts, append: true }) });
+    toast(`${cam}: raf alanı eklendi (toplam ${r?.data?.runs || 1}). Başka raf varsa yeniden "Raf Çiz".`);
   } else {
     await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts] }) });
+    toast(`${cam} için bölge kaydedildi.`);
   }
-  toast(`${cam} için bölge kaydedildi.`);
   stopDraw();
 };
 
@@ -231,9 +287,9 @@ function renderLiveAlerts() {
       </div>
       <div style="font-size:0.84rem;color:var(--text-soft);margin:4px 0">${esc(a.reason)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-        ${a.claimed_by ? `<span class="pill pill-green">👤 ${esc(a.claimed_by)}</span>` : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();claimAlert('${esc(a.id)}')">✋ Ben İlgileniyorum</button>`}
-        <button class="btn btn-success btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">✅ Onayla</button>
-        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">❌ Yanlış</button>
+        ${a.claimed_by ? `<span class="pill pill-green">${esc(a.claimed_by)}</span>` : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>`}
+        <button class="btn btn-success btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Onayla</button>
+        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')"><svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Yanlış</button>
       </div>
     </div>
   `).join('');
@@ -285,7 +341,7 @@ function renderInspector(alertId) {
         <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
         <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
       </div>
-      ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip">📦 Vaka Tutanak ZIP İndir</a>` : ''}
+      ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip"><svg class="ico" aria-hidden="true"><use href="#ic-download"/></svg>Vaka Tutanak ZIP İndir</a>` : ''}
     </div>
 
     <div class="grid-2" style="margin-bottom:14px">
@@ -314,13 +370,13 @@ function renderInspector(alertId) {
     <div class="card" style="background:#0c1428;margin-top:14px">
       <div style="font-weight:800;margin-bottom:8px">Personel Kararı ve Kayıt</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-        <button class="btn btn-primary btn-sm" onclick="claimAlert('${esc(a.id)}')">✋ Ben İlgileniyorum</button>
-        <button class="btn btn-success btn-sm" onclick="sendFeedback('${esc(a.id)}','confirmed')">✅ Olay Doğrulandı (Kanıtı Koru)</button>
-        <button class="btn btn-ghost btn-sm" onclick="sendFeedback('${esc(a.id)}','keep_evidence')">🔒 Kanıtı Sakla</button>
+        <button class="btn btn-primary btn-sm" onclick="claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>
+        <button class="btn btn-success btn-sm" onclick="sendFeedback('${esc(a.id)}','confirmed')"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Olay Doğrulandı (Kanıtı Koru)</button>
+        <button class="btn btn-ghost btn-sm" onclick="sendFeedback('${esc(a.id)}','keep_evidence')"><svg class="ico" aria-hidden="true"><use href="#ic-lock"/></svg>Kanıtı Sakla</button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <select id="insFaReason" style="flex:1">${reasonOpts}</select>
-        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${esc(a.id)}','false_alarm',document.getElementById('insFaReason').value)">❌ Yanlış Alarm İşaretle</button>
+        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${esc(a.id)}','false_alarm',document.getElementById('insFaReason').value)"><svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Yanlış Alarm İşaretle</button>
       </div>
     </div>
   `;
@@ -377,7 +433,7 @@ async function loadHealth() {
       <td>${c.measured_fps || 0} FPS</td>
       <td>${c.reconnect_count || 0}</td>
       <td>${c.downtime_sec || 0} sn</td>
-      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">🔄 Tekrar Bağlan</button></td>
+      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Tekrar Bağlan</button></td>
     </tr>
   `).join('') || '<tr><td colspan="7" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
 }
@@ -463,7 +519,7 @@ async function loadCalibrationProposal() {
       <td>${esc(h.actor)}</td>
       <td><span class="pill ${h.action === 'apply' ? 'pill-cyan' : 'pill-amber'}">${esc(h.action)}</span></td>
       <td>${esc(h.reason)}</td>
-      <td><button class="btn btn-ghost btn-sm" onclick="rollbackCalib('${esc(h.revision_id)}')">↩️ Geri Al</button></td>
+      <td><button class="btn btn-ghost btn-sm" onclick="rollbackCalib('${esc(h.revision_id)}')"><svg class="ico" aria-hidden="true"><use href="#ic-back"/></svg>Geri Al</button></td>
     </tr>
   `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz kalibrasyon revizyonu uygulanmadı.</td></tr>';
 }
@@ -493,8 +549,8 @@ async function loadMobilePanel() {
   const pill = $('mobTunnelPill');
   const topPill = $('remotePill');
   if (t.running && t.public_url) {
-    pill.className = 'pill pill-green'; pill.textContent = '🌐 4G/5G Uzaktan Erişim AÇIK';
-    topPill.className = 'pill pill-green'; topPill.textContent = '🌐 4G/5G Uzaktan AÇIK';
+    pill.className = 'pill pill-green'; pill.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#ic-globe"/></svg>4G/5G Uzaktan Erişim AÇIK';
+    topPill.className = 'pill pill-green'; topPill.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#ic-globe"/></svg>4G/5G Uzaktan AÇIK';
   } else if (t.running) {
     pill.className = 'pill pill-cyan'; pill.textContent = '⏳ Tünel bağlanıyor…';
     topPill.className = 'pill pill-cyan'; topPill.textContent = '⏳ Tünel Açılıyor';
@@ -721,13 +777,13 @@ function pollVlab() {
 
     if (j.detected_theft) {
       $('vlabBadge').className = 'pill pill-red';
-      $('vlabBadge').textContent = `🚨 HIRSIZLIK TESPİT EDİLDİ (${j.alert_count})`;
+      $('vlabBadge').textContent = `HIRSIZLIK TESPİT EDİLDİ (${j.alert_count})`;
     } else if (j.status === 'running') {
       $('vlabBadge').className = 'pill pill-cyan';
-      $('vlabBadge').textContent = '🔍 Canlı İzleniyor…';
+      $('vlabBadge').textContent = 'Canlı İzleniyor…';
     } else {
       $('vlabBadge').className = 'pill pill-green';
-      $('vlabBadge').textContent = '✅ Tamamlandı (Normal)';
+      $('vlabBadge').textContent = 'Tamamlandı (Normal)';
     }
 
     $('vlabTimelineLog').innerHTML = (j.timeline || []).slice(-12).reverse().map(t => `
@@ -740,7 +796,7 @@ function pollVlab() {
     $('vlabAlertsGrid').innerHTML = (j.alerts || []).map(a => `
       <div class="alert-item pending">
         ${a.snapshot_base64 ? `<img src="data:image/jpeg;base64,${a.snapshot_base64}" style="width:100%;height:140px;object-fit:cover;border-radius:8px;margin-bottom:6px">` : ''}
-        <b>🚨 ${a.video_sec}. saniye • %${a.confidence}</b>
+        <b>${a.video_sec}. saniye • %${a.confidence}</b>
         <div style="font-size:0.8rem;color:var(--muted)">${esc(a.reason)}</div>
       </div>
     `).join('');
@@ -751,9 +807,9 @@ function pollVlab() {
       if (j.status === 'error') {
         $('vlabResultBanner').innerHTML = `<div class="banner banner-error">Hata: ${esc(j.error)}</div>`;
       } else if (j.detected_theft) {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">🚨 SONUÇ: Video içinde <b>${j.alert_count} şüpheli gizleme/hırsızlık anı</b> tespit edildi (Maks. skor: %${j.max_conf_seen}).</div>`;
+        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">SONUÇ: Video içinde <b>${j.alert_count} şüpheli gizleme/hırsızlık anı</b> tespit edildi (Maks. skor: %${j.max_conf_seen}).</div>`;
       } else {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-ok">✅ SONUÇ: Video tamamlandı — şüpheli gizleme uyarısı tetiklenmedi (Maks. skor: %${j.max_conf_seen}).</div>`;
+        $('vlabResultBanner').innerHTML = `<div class="banner banner-ok">SONUÇ: Video tamamlandı — şüpheli gizleme uyarısı tetiklenmedi (Maks. skor: %${j.max_conf_seen}).</div>`;
       }
     }
   }, 550);
@@ -935,21 +991,21 @@ function mcamPoll() {
     $('mcamStats').textContent = s.model_loaded
       ? `${s.camera_count} kamera • ${Math.round(s.elapsed_sec)} sn • görüntü ${s.display_fps} fps • analiz ${s.analyze_fps}/sn (tüm kameralar toplamı) • ${s.alert_count} alarm`
       : 'Yapay zekâ modeli yükleniyor…';
-    if (s.alert_count > 0) { $('mcamBadge').className = 'pill pill-red'; $('mcamBadge').textContent = `🚨 ${s.alert_count} Alarm`; }
-    else if (s.status === 'running') { $('mcamBadge').className = 'pill pill-cyan'; $('mcamBadge').textContent = '🔍 Canlı İzleniyor…'; }
+    if (s.alert_count > 0) { $('mcamBadge').className = 'pill pill-red'; $('mcamBadge').textContent = `${s.alert_count} Alarm`; }
+    else if (s.status === 'running') { $('mcamBadge').className = 'pill pill-cyan'; $('mcamBadge').textContent = 'Canlı İzleniyor…'; }
     for (const c of s.cameras || []) {
       const w = $('mcamGrid').querySelector(`.mcam-win[data-idx="${c.index}"]`);
       if (!w) continue;
       w.classList.toggle('alarm', c.alerts > 0);
       w.querySelector('.mcam-persons').textContent = `${c.persons} kişi`;
       w.querySelector('.mcam-loop').textContent = c.loop > 1 ? `${c.loop}. tur` : '';
-      w.querySelector('.mcam-alarms').textContent = c.alerts > 0 ? `🚨 ${c.alerts} alarm` : '';
+      w.querySelector('.mcam-alarms').textContent = c.alerts > 0 ? `${c.alerts} alarm` : '';
       w.querySelector('.mcam-bar > div').style.width = `${c.progress_pct}%`;
     }
     $('mcamAlerts').innerHTML = (s.alerts || []).slice().reverse().map(a => `
       <div class="alert-item pending">
         ${a.snapshot_base64 ? `<img src="data:image/jpeg;base64,${a.snapshot_base64}" style="width:100%;height:120px;object-fit:cover;border-radius:8px;margin-bottom:6px">` : ''}
-        <b>🚨 ${esc(a.camera)} • ${a.elapsed_sec}. sn • %${a.confidence}</b>
+        <b>${esc(a.camera)} • ${a.elapsed_sec}. sn • %${a.confidence}</b>
         <div style="font-size:0.8rem;color:var(--muted)">${esc(a.reason)}</div>
       </div>`).join('');
     if (['stopped', 'error'].includes(s.status)) {
@@ -994,8 +1050,8 @@ $('btnRestoreBackup').onclick = async () => {
   const r = await api('/api/admin/backups/restore', { method: 'POST', body: fd });
   const d = r.data || {};
   $('restoreResultBox').innerHTML = d.ok
-    ? `<div class="banner banner-ok">✅ Geri yükleme doğrulandı! ${d.restored_count} dosya geri yüklendi (Veritabanı vaka sayısı: ${d.post_restore_verification?.alerts_count ?? 0}). Önceki güvenlik yedeği: ${esc(d.safety_backup)}</div>`
-    : `<div class="banner banner-error">❌ Geri yükleme başarısız: ${esc(d.error || 'Bilinmeyen hata')}</div>`;
+    ? `<div class="banner banner-ok">Geri yükleme doğrulandı! ${d.restored_count} dosya geri yüklendi (Veritabanı vaka sayısı: ${d.post_restore_verification?.alerts_count ?? 0}). Önceki güvenlik yedeği: ${esc(d.safety_backup)}</div>`
+    : `<div class="banner banner-error">Geri yükleme başarısız: ${esc(d.error || 'Bilinmeyen hata')}</div>`;
   loadBackups();
 };
 
@@ -1016,7 +1072,7 @@ async function loadUpdates() {
       <td>v${esc(s.app_version)}</td>
       <td>v${s.config_schema_version}</td>
       <td>${Object.keys(s.files || {}).length} dosya</td>
-      <td><button class="btn btn-warn btn-sm" onclick="rollbackUpdate('${esc(s.snapshot_id)}')">↩️ Bu Sürüme Dön</button></td>
+      <td><button class="btn btn-warn btn-sm" onclick="rollbackUpdate('${esc(s.snapshot_id)}')"><svg class="ico" aria-hidden="true"><use href="#ic-back"/></svg>Bu Sürüme Dön</button></td>
     </tr>
   `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz anlık görüntü yok.</td></tr>';
 }
@@ -1122,7 +1178,7 @@ function connectWS() {
     } else if (msg.type === 'alert') {
       S.alerts.unshift(msg.data);
       renderLiveAlerts();
-      toast(`🚨 ${msg.data.camera_name}: ${msg.data.reason}`);
+      toast(`${msg.data.camera_name}: ${msg.data.reason}`);
     } else if (msg.type === 'devices') {
       loadMobilePanel();
     } else if (msg.type === 'claim' || msg.type === 'feedback') {
@@ -1146,7 +1202,24 @@ function updateStats(st) {
     const prevKey = S.cameras.map(c => c.name + c.connected).join('|');
     const nextKey = st.camera_statuses.map(c => c.name + c.connected).join('|');
     S.cameras = st.camera_statuses;
-    if (prevKey !== nextKey) renderCamButtons();
+    if (prevKey !== nextKey) {
+      renderCamButtons();
+      // First time we learn there are several cameras, default the live view to the grid.
+      if (!S._liveViewInit && S.cameras.length > 1) { S._liveViewInit = true; setLiveView('grid'); }
+      else if (S.liveView === 'grid') renderCamGrid();
+    }
+    // Mark tiles whose camera currently has an active alarm.
+    const gridEl = $('liveCamGrid');
+    if (gridEl && S.liveView === 'grid' && Array.isArray(st.camera_statuses)) {
+      const alarmed = new Set(st.camera_statuses.filter(c => c.alarm_active).map(c => c.name));
+      gridEl.querySelectorAll('.cam-tile').forEach(t => t.classList.toggle('alarm', alarmed.has(t.dataset.cam)));
+      // Each camera's own analysis rate: shows at a glance that every camera is watched equally.
+      const rate = new Map(st.camera_statuses.map(c => [c.name, c.analyze_fps]));
+      gridEl.querySelectorAll('.cam-tile').forEach(t => {
+        const f = t.querySelector('.cam-fps'), v = rate.get(t.dataset.cam);
+        if (f) f.textContent = (v != null && v > 0) ? `${Number(v).toFixed(1)} analiz/sn` : '';
+      });
+    }
   }
 }
 

@@ -120,9 +120,9 @@ def verify_direction_unit() -> dict:
 
 def run_long_clip_test(video_path: Path, shelf_roi: tuple[float, float, float, float], mode: str = "custom") -> dict:
     cfg = DetectorConfig(
-        model_path=str(ENGINE_DIR / ("yolov8n-pose.pt" if mode == "pose" else "shoplifting_model.pt")),
-        pose_model_path=str(ENGINE_DIR / "yolov8n-pose.pt"),
-        object_model_path=str(ENGINE_DIR / "yolov8n.pt"),
+        model_path=str(ENGINE_DIR / ("yolo26n-pose.pt" if mode == "pose" else "shoplifting_model.pt")),
+        pose_model_path=str(ENGINE_DIR / "yolo26n-pose.pt"),
+        object_model_path=str(ENGINE_DIR / "yolo26n.pt"),
         mode=mode,
         imgsz=480,
         sensitivity=0.65,

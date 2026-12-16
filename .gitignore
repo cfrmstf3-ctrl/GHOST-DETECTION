@@ -29,6 +29,8 @@ test_videolar/*
 !GHOST DETECTION/ai_engine/skeleton_stgcn_action.onnx
 !GHOST DETECTION/ai_engine/temporal_action_model_int8.onnx
 !GHOST DETECTION/ai_engine/models/face_detection_yunet_2023mar.onnx
+# YOLO26 object net (candidate 2nd stage + crowd scan); the installer requires it
+!GHOST DETECTION/ai_engine/yolo26n.onnx
 
 # Media, alerts, local test clips & drafts
 *.mp4
@@ -64,6 +66,7 @@ GHOST DETECTION/ghost_mobile_app/ios/Runner/GeneratedPluginRegistrant.m
 .DS_Store
 Thumbs.db
 .gradle/
+.claude/
 
 # Secrets & Firebase private keys (NEVER commit!)
 firebase_service_account.json

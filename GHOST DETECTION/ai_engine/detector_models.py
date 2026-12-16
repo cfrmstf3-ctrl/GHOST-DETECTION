@@ -50,9 +50,20 @@ CCTV_FALLBACK_CONF = float(os.environ.get("GHOST_CCTV_CONF", "0.60"))
 CCTV_FALLBACK_FRAMES = int(os.environ.get("GHOST_CCTV_K", "2"))
 CCTV_WINDOW_LEN = 8
 TEMPORAL_CONFIRM_THR = float(os.environ.get("GHOST_TEMPORAL_CONFIRM", "0.25"))
+# Temporal sentinel: a second candidate source that watches every person's whole-body movement with
+# the R(2+1)D model, so concealment the hand rule cannot see (back to the camera, hands hidden) still
+# alarms. Fires when two consecutive windows agree above the threshold.
 TEMPORAL_DIRECT_ENABLED = os.environ.get("GHOST_TEMPORAL_DIRECT", "0") == "1"
 TEMPORAL_DIRECT_THRESHOLD = float(os.environ.get("GHOST_TEMPORAL_THR", "0.82"))
+SENTINEL_INTERVAL_SEC = float(os.environ.get("GHOST_SENTINEL_EVERY", "1.2"))
+# "train" = the padding the model was trained with (20 % / 14 %); "live2x" = the 2x box of the crop tube.
+SENTINEL_CROP = os.environ.get("GHOST_SENTINEL_CROP", "train").strip().lower()
+SENTINEL_ALERT_MESSAGE = "Supheli gizleme hareketi (govde). Cikista kontrol edin."
 TEMPORAL_EVAL_EVERY = 4
+# Motion gate: the longest a camera may skip analysis while no motion is seen (see _has_motion).
+MOTION_PROBE_SEC = 1.0
+# ...and how long it stays awake after its last analysis that saw a person.
+PERSON_HOLD_SEC = 3.0
 
 
 # YOLO26 nano family (NMS-free end-to-end head). YOLOv8 weights are no longer shipped.
@@ -149,6 +160,9 @@ class PersonTrackState:
     conceal_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CONCEAL_WINDOW_LEN))
     cctv_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CCTV_WINDOW_LEN))
     crop_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=16))
+    sentinel_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=24))
+    sentinel_probs: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=3))
+    sentinel_ts: float = 0.0
     alert_frames: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=4))
     last_temporal_ts: float = 0.0
     last_temporal_label: str = ""
@@ -396,6 +410,11 @@ class CameraSlot:
     latest: Optional[Tuple[int, np.ndarray, np.ndarray]] = None
     analyzed_seq: int = 0
     drawn_seq: int = 0
+    # Per-camera analysis rate: every camera should be watched at the same rate, so measure each.
+    analyze_count: int = 0
+    analyze_fps: float = 0.0
+    last_analyzed_ts: float = 0.0
+    last_picked_ts: float = 0.0  # stage A serves the camera waited on longest first
     # Focus-zoom target chosen by the network thread: (track_id, tag, until_ts)
     focus: Optional[Tuple[int, str, float]] = None
     # Crowd scan (people too small for the pose network): own IDs, scan schedule, sightings per ID

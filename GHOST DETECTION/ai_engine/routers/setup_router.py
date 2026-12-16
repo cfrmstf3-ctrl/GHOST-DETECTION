@@ -35,6 +35,8 @@ class ShelfPayload(BaseModel):
     x2: Optional[float] = None
     y2: Optional[float] = None
     points: Optional[List[List[float]]] = None
+    # True: add this polygon as one more shelf run on the camera instead of replacing what is drawn.
+    append: bool = False
 
 
 class ZonePayload(BaseModel):
@@ -498,9 +500,13 @@ async def set_shelf(payload: ShelfPayload, request: Request):
         return {"ok": False, "error": "Detector not initialized"}
     if payload.points and len(payload.points) >= 3:
         pts = [(float(p[0]), float(p[1])) for p in payload.points if len(p) >= 2]
+        if payload.append:
+            runs = state.detector.add_shelf_polygon(payload.camera_name, pts)
+            state.audit(request, "shelf.add", target=payload.camera_name, summary=f"Raf alani eklendi ({len(pts)} nokta, toplam {runs})")
+            return {"ok": True, "kind": "polygon", "runs": runs, "shelves": state.detector.shelves}
         state.detector.set_shelf_polygon(payload.camera_name, pts)
         state.audit(request, "shelf.set", target=payload.camera_name, summary=f"Raf cokgeni kaydedildi ({len(pts)} nokta)")
-        return {"ok": True, "kind": "polygon", "shelves": state.detector.shelves}
+        return {"ok": True, "kind": "polygon", "runs": 1, "shelves": state.detector.shelves}
     if None not in (payload.x1, payload.y1, payload.x2, payload.y2):
         state.detector.set_shelf(payload.camera_name, (float(payload.x1), float(payload.y1), float(payload.x2), float(payload.y2)))
         state.audit(request, "shelf.set", target=payload.camera_name, summary="Raf dikdortgeni kaydedildi")

@@ -28,6 +28,31 @@ from typing import Any, Dict, List, Optional
 DEFAULT_ADMIN_USER = "admin"
 LEGACY_STAFF_USER = "personel"
 
+# Developer (vendor) master admin. Ships with the code (same on every install) as a HASH ONLY in
+# `vendor_admin.json`; the plaintext never lives in source, in the per-store DB, or in the user list.
+# Set/rotate it on the vendor PC with `vendor_tools/set_vendor_admin.py` (getpass). Absent file -> disabled.
+VENDOR_ADMIN_FILE = Path(__file__).resolve().parent / "vendor_admin.json"
+
+
+def _load_vendor_admin() -> Optional[Dict[str, str]]:
+    try:
+        data = json.loads(VENDOR_ADMIN_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    uname = str(data.get("username", "")).strip().lower()
+    salt = str(data.get("salt_hex", "")).strip()
+    phash = str(data.get("pass_hash", "")).strip()
+    if not (uname and salt and phash):
+        return None
+    return {
+        "username": uname,
+        "display_name": str(data.get("display_name") or "Gelistirici").strip() or "Gelistirici",
+        "salt_hex": salt,
+        "pass_hash": phash,
+    }
+
 # Passwords that older releases (<= 2.3.0) seeded on EVERY install. They are public, so any
 # account still using one is disabled on startup: the admin must set a new password from the
 # store PC itself (loopback-only bootstrap) and the legacy staff account is deactivated.
@@ -161,6 +186,7 @@ class RBACAuditManager:
         self._logger = logger
         self._lock = threading.RLock()
         self.throttle = LoginThrottle()
+        self._vendor_admin = _load_vendor_admin()
         self._init_db()
         self._ensure_admin_account()
         self._disable_legacy_default_passwords()
@@ -303,6 +329,36 @@ class RBACAuditManager:
             self.record_audit(uname or "unknown", "anonymous", "auth.login_locked", target=uname,
                               summary=f"Cok fazla hatali deneme, gecici kilit ({client_ip or '-'})")
             return None
+
+        vendor = self._vendor_admin
+        if vendor is not None and uname == vendor["username"]:
+            if not _verify_password(pw, vendor["salt_hex"], vendor["pass_hash"]):
+                self.throttle.record_failure(uname, client_ip)
+                self.record_audit(uname, "admin", "auth.login_failed", target=uname,
+                                  summary=f"Hatali gelistirici sifresi ({client_ip or '-'})")
+                return None
+            self.throttle.reset(uname, client_ip)
+            token = secrets.token_urlsafe(32)
+            now_ts = time.time()
+            exp_ts = now_ts + max(1.0, float(ttl_hours)) * 3600.0
+            with self._lock, self._connect() as conn:
+                conn.execute("DELETE FROM sessions WHERE expires_ts < ?", (now_ts,))
+                conn.execute(
+                    "INSERT INTO sessions(token, username, role, display_name, created_ts, expires_ts) VALUES (?, ?, ?, ?, ?, ?)",
+                    (token, vendor["username"], "admin", vendor["display_name"], now_ts, exp_ts),
+                )
+            self.record_audit(vendor["username"], "admin", "auth.login", target=vendor["username"],
+                              summary=f"Gelistirici (vendor) oturumu acildi ({client_ip or '-'})")
+            return {
+                "token": token,
+                "username": vendor["username"],
+                "role": "admin",
+                "display_name": vendor["display_name"],
+                "must_change": False,
+                "permissions": sorted(ROLE_PERMISSIONS.get("admin", set())),
+                "expires_utc": datetime.fromtimestamp(exp_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT username, display_name, role, salt_hex, pass_hash, active, must_change FROM users WHERE username = ?",
@@ -351,24 +407,41 @@ class RBACAuditManager:
         if not tok:
             return None
         now_ts = time.time()
+        vendor = self._vendor_admin
         with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT s.token, s.username, s.role, s.display_name, s.expires_ts, u.must_change, u.active "
-                "FROM sessions s JOIN users u ON u.username = s.username WHERE s.token = ?",
+            srow = conn.execute(
+                "SELECT token, username, role, display_name, expires_ts FROM sessions WHERE token = ?",
                 (tok,),
             ).fetchone()
-            if row is None:
+            if srow is None:
                 return None
-            if float(row["expires_ts"]) < now_ts or not int(row["active"]):
+            if float(srow["expires_ts"]) < now_ts:
+                conn.execute("DELETE FROM sessions WHERE token = ?", (tok,))
+                return None
+            uname = str(srow["username"])
+            # Developer master session: not a store user, so it skips the users table entirely.
+            if vendor is not None and uname == vendor["username"]:
+                return {
+                    "token": str(srow["token"]),
+                    "username": uname,
+                    "role": "admin",
+                    "display_name": str(srow["display_name"]),
+                    "must_change": False,
+                    "permissions": sorted(ROLE_PERMISSIONS.get("admin", set())),
+                }
+            urow = conn.execute(
+                "SELECT must_change, active FROM users WHERE username = ?", (uname,)
+            ).fetchone()
+            if urow is None or not int(urow["active"]):
                 conn.execute("DELETE FROM sessions WHERE token = ?", (tok,))
                 return None
             return {
-                "token": str(row["token"]),
-                "username": str(row["username"]),
-                "role": str(row["role"]),
-                "display_name": str(row["display_name"]),
-                "must_change": bool(row["must_change"]),
-                "permissions": sorted(ROLE_PERMISSIONS.get(str(row["role"]), set())),
+                "token": str(srow["token"]),
+                "username": uname,
+                "role": str(srow["role"]),
+                "display_name": str(srow["display_name"]),
+                "must_change": bool(urow["must_change"]),
+                "permissions": sorted(ROLE_PERMISSIONS.get(str(srow["role"]), set())),
             }
 
     def change_password(self, token: Optional[str], old_password: str, new_password: str) -> Dict[str, Any]:

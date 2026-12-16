@@ -1,4 +1,4 @@
-Ghost Detection Pro v2.2.0 — Mağaza Kurulum ve Kullanım Kılavuzu
+Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 ==================================================================
 
 1. Tek Tıkla Kurulum (Windows Arka Plan Servisi — Sistem Python Gerekmez)
@@ -51,3 +51,7 @@ Ghost Detection Pro v2.2.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 - Windows SmartScreen uyarısı çıkarsa (imzasız sürüm): "Ek bilgi" -> "Yine de çalıştır".
 - Tüm verileri kalıcı silmek için kaldırma sonrası C:\ProgramData\Ghost Detection\
   klasörünü silebilirsiniz.
+
+5. Sorun Giderme
+- Panel açılmıyor, telefon bağlanmıyor, kamera kopuyor veya çok fazla yanlış alarm
+  geliyorsa: docs\SORUN_GIDERME.md

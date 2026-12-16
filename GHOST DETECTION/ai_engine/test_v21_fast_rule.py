@@ -630,6 +630,91 @@ def test_learned_alarm_gate() -> None:
     print("TEST_LEARNED_ALARM_GATE_OK")
 
 
+def test_temporal_sentinel_scores_every_person() -> None:
+    """Second candidate source: the whole-body sentinel fills its own tube for any tracked person,
+    scores it off the hot path no more often than SENTINEL_INTERVAL_SEC, and lands the result on the
+    person's state -- even when no other signal (hand rule, bag, visual model) has flagged them."""
+    import logging
+    import types
+
+    from detector_models import SENTINEL_INTERVAL_SEC, PersonTrackState
+    from pipeline_utils import AsyncTaskWorker
+
+    calls: List[int] = []
+
+    class _FakeTemporal:
+        available = True
+
+        def predict_with_embedding(self, crops, use_tta=None):
+            calls.append(len(crops))
+            return ("shoplifting", 0.93, {}, None)
+
+    worker = AsyncTaskWorker(maxsize=4)
+    worker.start()
+    fake = types.SimpleNamespace(
+        _aux_loaded_once=True,
+        _aux_lock=threading.Lock(),
+        temporal_verifier=_FakeTemporal(),
+        _temporal_lock=threading.Lock(),
+        _sentinel_inflight=set(),
+        _temporal_worker=worker,
+        _logger=logging.getLogger("t"),
+    )
+    frame = np.full((480, 640, 3), 120, np.uint8)
+    st = PersonTrackState(track_id=7)
+    try:
+        t = 100.0
+        for _ in range(15):  # tube still short: nothing scored yet
+            ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
+            t += 0.1
+        time.sleep(0.1)
+        assert not calls and not st.sentinel_probs, "sentinel scored before the tube had 16 crops"
+        ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
+        for _ in range(5):  # within the interval: no second job
+            t += 0.1
+            ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
+        deadline = time.time() + 2.0
+        while not st.sentinel_probs and time.time() < deadline:
+            time.sleep(0.02)
+        assert len(calls) == 1 and calls[0] == 16, f"expected one 16-crop job, got {calls}"
+        assert list(st.sentinel_probs) == [0.93], f"result did not land on the person: {list(st.sentinel_probs)}"
+        assert not fake._sentinel_inflight, "inflight marker not released"
+        t += SENTINEL_INTERVAL_SEC  # next interval: scored again
+        ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
+        deadline = time.time() + 2.0
+        while len(st.sentinel_probs) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+        assert len(calls) == 2, f"second interval not scored: {calls}"
+    finally:
+        worker.stop()
+    print("TEST_TEMPORAL_SENTINEL_OK")
+
+
+def test_motion_gate_never_sleeps_blind() -> None:
+    """A still or distant person changes too few pixels to wake the motion gate, and the person count
+    that keeps a camera awake only comes from an analysis. The gate must still probe every camera at
+    least once per MOTION_PROBE_SEC, so a camera with someone standing in it is never skipped forever."""
+    import types
+
+    from detector import CameraSlot, ZoneMaskManager
+    from detector_models import MOTION_PROBE_SEC
+    from pipeline_utils import FramePreprocessor
+
+    fake = types.SimpleNamespace(config=types.SimpleNamespace(motion_gate=True), zone_manager=ZoneMaskManager(path=None))
+    slot = CameraSlot(source="0", name="Uzak Kamera", camera=None, preprocessor=FramePreprocessor(max_width=960))  # type: ignore[arg-type]
+    still = np.full((576, 704, 3), 90, np.uint8)
+    assert ShopliftingDetector._has_motion(fake, still, slot) is True  # first frame always wakes
+    slot.motion_until = 0.0
+    slot.last_analyzed_ts = time.time()  # just analysed, nobody seen, nothing moves
+    assert ShopliftingDetector._has_motion(fake, still, slot) is False, "an empty still camera should sleep"
+    slot.last_analyzed_ts = time.time() - (MOTION_PROBE_SEC + 0.05)
+    assert ShopliftingDetector._has_motion(fake, still, slot) is True, "camera skipped past the probe interval"
+    slot.last_analyzed_ts = time.time()
+    slot.person_count = 1
+    assert ShopliftingDetector._has_motion(fake, still, slot) is True, "a camera with a person must stay awake"
+    print("TEST_MOTION_GATE_PROBE_OK")
+
+
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
     """Section 4: 30s (15+15s @ 8fps) MP4 from ring buffer only + 2 simultaneous alerts + queue drop >8."""
     with tempfile.TemporaryDirectory() as td:
@@ -736,7 +821,7 @@ def test_real_cpu_fps_single_and_dual_camera() -> None:
         cfg = DetectorConfig(
             source="0",
             camera_name="Kamera 1",
-            model_path="yolov8n-pose.pt",
+            model_path="yolo26n-pose.pt",
             mode="pose",
             imgsz=448,
             process_every_n=2,
@@ -827,6 +912,8 @@ if __name__ == "__main__":
     test_body_intake_semi_automatic_rules()
     test_v24_store_grasp_never_mistaken_for_own_item()
     test_learned_alarm_gate()
+    test_temporal_sentinel_scores_every_person()
+    test_motion_gate_never_sleeps_blind()
     test_30s_ring_buffer_clip_and_bounded_queue()
     test_real_cpu_fps_single_and_dual_camera()
     test_camera_probe_and_discovery()

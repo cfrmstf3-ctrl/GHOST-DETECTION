@@ -137,6 +137,25 @@ def test_zero_ultralytics_shipping_inference() -> None:
     print(f"TEST_ZERO_ULTRALYTICS_OK: loaded={Path(loaded).name} backend={backend}")
 
 
+def test_multiple_shelf_polygons_per_camera() -> None:
+    """One camera can hold several shelf runs; old single-polygon and rect entries still load."""
+    from evidence_pipeline import load_shelves_file, point_in_shelf, save_shelves_file, shelf_pixels, shelf_polygons_pixels
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "shelves.json"
+        two_runs = [[[0.0, 0.0], [0.2, 0.0], [0.2, 0.2]], [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9], [0.5, 0.9]]]
+        save_shelves_file(path, {"A": two_runs, "B": [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3]], "C": [0.1, 0.1, 0.4, 0.4]})
+        shelves = load_shelves_file(path)
+    assert len(shelf_polygons_pixels(shelves, "A", 100, 100)) == 2
+    assert len(shelf_polygons_pixels(shelves, "B", 100, 100)) == 1
+    assert shelf_polygons_pixels(shelves, "C", 100, 100) == []
+    assert shelf_pixels(shelves, "A", 100, 100) == (0, 0, 90, 90)
+    assert shelf_pixels(shelves, "C", 100, 100) == (10, 10, 40, 40)
+    assert point_in_shelf(shelves, "A", 100, 100, 70, 70, (0, 0, 0, 0))
+    assert not point_in_shelf(shelves, "A", 100, 100, 40, 40, (0, 0, 0, 0))
+    print("TEST_MULTI_SHELF_POLYGONS_OK")
+
+
 def test_embedded_runtime_clean_path_and_api_auth() -> None:
     import requests
 
@@ -228,5 +247,6 @@ if __name__ == "__main__":
     test_persistent_config_and_partial_merge()
     test_kvkk_face_crop_default_off_and_feedback_audit()
     test_zero_ultralytics_shipping_inference()
+    test_multiple_shelf_polygons_per_camera()
     test_embedded_runtime_clean_path_and_api_auth()
     print("ALL_V21_PRODUCT_TESTS_PASSED")
