@@ -136,9 +136,9 @@ class StoreClient extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // Race all candidate endpoints (4G/5G tunnel + local store Wi-Fi LAN) concurrently so pairing works on ANY network!
+    // Same Wi-Fi first. A dead tunnel must not cancel a working local address.
     final endpoints = <String>[];
-    for (final ep in [parsedTunnel, originBase, parsedLan]) {
+    for (final ep in [parsedLan, originBase, parsedTunnel]) {
       final clean = ep.trim().replaceAll(RegExp(r'/$'), '');
       if (clean.isNotEmpty && !endpoints.contains(clean)) endpoints.add(clean);
     }
@@ -164,17 +164,15 @@ class StoreClient extends ChangeNotifier {
 
     Map<String, dynamic>? winner;
     String? rejectedErr;
-    try {
-      winner = await Future.any<Map<String, dynamic>>(
-        endpoints.map((ep) async {
-          final r = await tryPair(ep);
-          if (r['ok'] == true) return r;
-          if (r['rejected'] == true) rejectedErr = r['error']?.toString();
-          throw Exception('pair_failed');
-        }),
-      );
-    } catch (_) {
-      winner = null;
+    for (final ep in endpoints) {
+      try {
+        final r = await tryPair(ep);
+        if (r['ok'] == true) {
+          winner = r;
+          break;
+        }
+        if (r['rejected'] == true) rejectedErr = r['error']?.toString();
+      } catch (_) {}
     }
 
     if (winner != null && winner['ok'] == true) {
@@ -208,7 +206,7 @@ class StoreClient extends ChangeNotifier {
     if (rejectedErr != null && rejectedErr!.isNotEmpty) {
       return rejectedErr;
     }
-    return 'Mağaza bilgisayarına bağlanılamadı. Bilgisayarda Uzaktan Erişim Tünelinin açık olduğundan veya aynı Wi-Fi ağında olduğunuzdan emin olun.';
+    return 'Bağlanılamadı. Telefonu mağaza bilgisayarıyla aynı Wi-Fi ağına alıp QR kodu yeniden okutun. İnternet gerekmez.';
   }
 
   Future<void> _syncFcmTokenSilently() async {

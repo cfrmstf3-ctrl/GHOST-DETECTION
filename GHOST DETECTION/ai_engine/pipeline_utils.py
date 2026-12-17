@@ -307,6 +307,7 @@ class LightweightBoxPropagator:
                 "ts": now,
                 "overlay": d.get("overlay"),
                 "group": group,
+                "hold": max(self.hold_sec, float(d.get("hold") or 0.0)),
             }
         with self._lock:
             self._tracks = fresh
@@ -320,7 +321,7 @@ class LightweightBoxPropagator:
         alive: set = set()
         for tid, st in tracks.items():
             dt = now - float(st["ts"])
-            if dt < -0.5 or dt > self.hold_sec:
+            if dt < -0.5 or dt > st["hold"]:
                 continue
             dt = max(0.0, dt)
             # Extrapolate briefly, then hold still: a stopped person must not drift off.

@@ -14,7 +14,7 @@ from __future__ import annotations
 import collections
 import threading
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -27,7 +27,10 @@ from pipeline_utils import LatestFrameQueue
 class LegacyCameraAdapter:
     """Universal camera reader (Producer stage) with health telemetry."""
 
-    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None):
+    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None,
+                 frame_filter: Optional[Callable[[np.ndarray], np.ndarray]] = None):
+        # Applied to every frame before anything else sees it (privacy masks).
+        self._frame_filter = frame_filter
         self.source = source.strip()
         self.cap: Optional[cv2.VideoCapture] = None
         self.frame: Optional[np.ndarray] = None
@@ -109,12 +112,18 @@ class LegacyCameraAdapter:
                 cap = cv2.VideoCapture(idx, api)
                 if cap and cap.isOpened():
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    # USB cameras often sit at 1 fps until MJPG and 30 fps are requested. A 1 fps
+                    # picture looks frozen and the theft rule never sees the hand move.
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+                    cap.set(cv2.CAP_PROP_FPS, 30)
                     apply_shutter_tuning(cap)
                     ret, test_frame = cap.read()
                     if ret and test_frame is not None and test_frame.size > 0:
                         self.cap = cap
                         self.backend_name = name
-                        norm_f = self._normalize_frame(test_frame)
+                        norm_f = self._prepare_frame(test_frame)
                         now = time.time()
                         with self.lock:
                             self.frame = norm_f
@@ -166,6 +175,10 @@ class LegacyCameraAdapter:
             frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         return frame
 
+    def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
+        frame = self._normalize_frame(frame)
+        return frame if self._frame_filter is None else self._frame_filter(frame)
+
     def start(self) -> None:
         self.running = True
         self.started_ts = time.time()
@@ -213,7 +226,7 @@ class LegacyCameraAdapter:
             self._pace_file()
             now_r = time.time()
             last_ok_ts = now_r
-            frame = self._normalize_frame(raw)
+            frame = self._prepare_frame(raw)
 
             with self.lock:
                 self.frame = frame

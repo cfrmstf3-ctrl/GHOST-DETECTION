@@ -101,6 +101,7 @@ class AlertStore:
                 )
 
     def update_video(self, alert_id: str, video_status: str, duration_sec: float = 0.0) -> None:
+        self._init_db()
         with self._lock, closing(self._connect()) as conn:
             with conn:
                 conn.execute(

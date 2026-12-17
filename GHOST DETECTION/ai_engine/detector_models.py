@@ -123,6 +123,14 @@ class DetectorConfig:
     save_face_crops: bool = False
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    notify_from: str = "09:00"
+    notify_until: str = "22:00"
+    email_sender: str = ""
+    email_password: str = field(default="", repr=False)
+    email_receiver: str = ""
+    smtp_server: str = ""
+    smtp_port: int = 587
+    loiter_seconds: float = 60.0
     extra_cameras: str = ""
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
@@ -421,6 +429,7 @@ class CameraSlot:
     # Small walking people move far between scans: wider re-association than the pose tracker.
     crowd_tracker: IoUTracker = field(default_factory=lambda: IoUTracker(max_missed=6, start_id=1, reassoc_scale=1.25))
     crowd_next_ts: float = 0.0
+    crowd_rest_until: float = 0.0
     crowd_hot_until: float = 0.0
     crowd_hits: Dict[int, int] = field(default_factory=dict)
     crowd_last: Dict[int, Tuple[Tuple[int, int, int, int], float]] = field(default_factory=dict)

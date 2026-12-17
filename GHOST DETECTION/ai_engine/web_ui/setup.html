@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/web_assets/style.css">
   <style>
     .wiz-wrap { max-width: 920px; margin: 26px auto; padding: 0 18px 50px; }
-    .wiz-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0 22px; }
+    .wiz-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0 22px; }
     .wiz-step {
       background: var(--card); border: 1px solid var(--border); border-radius: 12px;
       padding: 12px 14px; display: flex; align-items: center; gap: 10px; cursor: pointer;
@@ -40,7 +40,7 @@
         <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro Logo" style="width:46px;height:46px;object-fit:cover">
         <div>
           <h1 style="margin:0;font-size:1.35rem">Ghost Detection Pro — Kolay Kurulum</h1>
-          <div style="color:var(--muted);font-size:0.88rem">3 kısa adımda mağazanı ve telefonunu (aynı Wi-Fi şartı olmadan) bağla.</div>
+          <div style="color:var(--muted);font-size:0.88rem">Dört kısa adım. Elektrik gelince servis kendiliğinden açılır.</div>
         </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
@@ -60,7 +60,11 @@
       </button>
       <button class="wiz-step" id="st3Btn" onclick="goStep(3)">
         <span class="step-num">3</span>
-        <div><b>Telefon &amp; Uzaktan Erişim</b><div class="brand-sub">4G/5G + QR Eşleştirme</div></div>
+        <div><b>Raf ve Hassasiyet</b><div class="brand-sub">Yeşil raf, kırmızı hariç</div></div>
+      </button>
+      <button class="wiz-step" id="st4Btn" onclick="goStep(4)">
+        <span class="step-num">4</span>
+        <div><b>Telegram Bildirimi</b><div class="brand-sub">Test mesajı</div></div>
       </button>
     </div>
 
@@ -124,7 +128,7 @@
 
       <div style="display:flex;justify-content:space-between;margin-top:18px;gap:10px">
         <button class="btn btn-ghost" onclick="goStep(1)">← Geri</button>
-        <button class="btn btn-primary btn-lg" id="btnStep2Next">Kameraları Kaydet ve Mobil Adıma Geç →</button>
+        <button class="btn btn-primary btn-lg" id="btnStep2Next">Kameraları Kaydet ve Raf Çizimine Geç →</button>
       </div>
     </section>
 
@@ -132,23 +136,51 @@
     <section class="card" id="step3" style="display:none">
       <div class="card-head">
         <div>
-          <h2 class="card-title">3. Telefonu Bağla (Aynı Wi-Fi Şart Değil — 4G/5G Destekli!)</h2>
-          <div class="card-sub">Ücretsiz Cloudflare Tüneli açıkken telefonunuz farklı Wi-Fi veya mobil verideyken bile anında bildirim ve video alır.</div>
+          <h2 class="card-title">3. Raf ve hariç bölge</h2>
+          <div class="card-sub">Yanlış alarmın çoğu burada kesilir. Yeşil alan raflar, kırmızı alan kasa arkası, depo ve camdır.</div>
         </div>
-        <span class="pill pill-amber" id="wTunnelBadge">Uzaktan Tünel kontrol ediliyor…</span>
+      </div>
+      <div class="banner banner-ok" style="margin-bottom:12px">
+        <span>Kurulum bitince canlı izlemede <b>Raf Çiz</b> yeşil reyonu, <b>Hariç Tut</b> kasa ve camı işaretler. Çizim kaydolunca yalnızca raftan alınıp gizlenen ürün alarm olur.</span>
+      </div>
+      <div class="field">
+        <label for="wSens">Hassasiyet</label>
+        <select class="input" id="wSens">
+          <option value="low">Düşük — sakin mağaza, az bildirim</option>
+          <option value="medium" selected>Dengeli — önerilen</option>
+          <option value="high">Yüksek — yoğun reyon, daha çok bildirim</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-top:18px;gap:10px">
+        <button class="btn btn-ghost" onclick="goStep(2)">← Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnStep3Next">Kaydet ve Telegram’a Geç →</button>
+      </div>
+    </section>
+
+    <!-- ADIM 4 -->
+    <section class="card" id="step4" style="display:none">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">4. Telegram bildirimi</h2>
+          <div class="card-sub">Alarmlar bu sohbete gider. Botu gruba ekleyin, sohbet numarasını yazın, test mesajını gönderin.</div>
+        </div>
+        <span class="pill pill-green" id="wTunnelBadge">QR hazır</span>
       </div>
 
       <div class="grid-2" style="align-items:center">
         <div style="text-align:center">
           <div class="qr-box"><canvas id="wQrCanvas" width="220" height="220"></canvas></div>
-          <div style="margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-            <button class="btn btn-primary btn-sm" id="btnCopyRemoteLink">📋 Uzaktan Linki Kopyala (WhatsApp)</button>
-            <button class="btn btn-ghost btn-sm" id="btnStartTunnel">🌐 Uzaktan Tüneli Başlat</button>
-          </div>
+          <div style="margin-top:10px;font-size:0.86rem;color:var(--muted)">Aynı Wi-Fi • tek QR</div>
         </div>
         <div>
+          <div class="field"><label for="wTgToken">Telegram bot anahtarı</label><input class="input" id="wTgToken" placeholder="123456:AA..." autocomplete="off"></div>
+          <div class="field"><label for="wTgChat">Sohbet numarası</label><input class="input" id="wTgChat" placeholder="-1001234567890" autocomplete="off"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn btn-primary btn-sm" id="btnSaveTg" type="button">Telegram’ı kaydet</button>
+            <button class="btn btn-success btn-sm" id="btnTestTg" type="button">Test bildirimi gönder</button>
+          </div>
           <div class="banner banner-ok" style="margin-bottom:12px">
-            <span>Telefonun aynı ağda olması gerekmez! Tünel açıkken QR kodu okutun ya da kopyaladığınız linki APK içine yapıştırın.</span>
+            <span>İsterseniz aynı Wi-Fi’deki telefon uygulaması da bu QR ile bağlanır. Asıl alarm Telegram’a gider.</span>
           </div>
           <div class="field">
             <label>Bağlantı Adresi</label>
@@ -161,8 +193,8 @@
       </div>
 
       <div style="display:flex;justify-content:space-between;margin-top:22px;gap:10px">
-        <button class="btn btn-ghost" onclick="goStep(2)">← Geri</button>
-        <button class="btn btn-success btn-lg" id="btnFinishSetup">✅ Kurulumu Tamamla ve Panele Geç</button>
+        <button class="btn btn-ghost" onclick="goStep(3)">← Geri</button>
+        <button class="btn btn-success btn-lg" id="btnFinishSetup">Kurulumu tamamla ve panele geç</button>
       </div>
     </section>
   </div>
@@ -187,14 +219,14 @@
     let currentMobileUrl = '';
 
     function goStep(n) {
-      [1,2,3].forEach(i => {
+      [1,2,3,4].forEach(i => {
         document.getElementById('step' + i).style.display = i === n ? 'block' : 'none';
         const b = document.getElementById('st' + i + 'Btn');
         b.classList.toggle('active', i === n);
         b.classList.toggle('done', i < n);
       });
       if (n === 2) loadCurrentCams();
-      if (n === 3) refreshMobileStep();
+      if (n === 4) refreshMobileStep();
     }
 
     async function init() {
@@ -320,19 +352,9 @@
     async function refreshMobileStep() {
       const r = await fetch('/api/devices');
       const d = await r.json();
-      const tun = d.tunnel || {};
       const badge = document.getElementById('wTunnelBadge');
-      if (tun.running && tun.public_url) {
-        badge.className = 'pill pill-green';
-        badge.textContent = '🌐 Uzaktan 4G/5G Erişim AÇIK';
-      } else if (tun.running) {
-        badge.className = 'pill pill-cyan';
-        badge.textContent = '⏳ Tünel adresi alınıyor…';
-        setTimeout(refreshMobileStep, 2000);
-      } else {
-        badge.className = 'pill pill-amber';
-        badge.textContent = 'Sadece Yerel Wi-Fi (Tünel Kapalı)';
-      }
+      badge.className = 'pill pill-green';
+      badge.textContent = d.mobile_url ? 'QR hazır' : 'QR bekleniyor';
       currentMobileUrl = d.mobile_url || '';
       document.getElementById('wMobUrl').textContent = currentMobileUrl || '—';
       document.getElementById('wDevCount').textContent = d.device_count || 0;
@@ -341,19 +363,29 @@
       }
     }
 
-    document.getElementById('btnStartTunnel').onclick = async () => {
-      const r = await fetch('/api/tunnel/start', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+    document.getElementById('btnStep3Next').onclick = async () => {
+      await fetch('/config', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ sensitivity_tier: document.getElementById('wSens').value }),
+      });
+      goStep(4);
+    };
+    document.getElementById('btnSaveTg').onclick = async () => {
+      const r = await fetch('/api/telegram/save', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          bot_token: document.getElementById('wTgToken').value.trim(),
+          chat_id: document.getElementById('wTgChat').value.trim(),
+        }),
+      });
       const j = await r.json();
-      toast(j.ok ? 'Uzaktan tünel başlatıldı, adres bekleniyor…' : (j.tunnel?.error || 'Tünel başlatılamadı'));
-      setTimeout(refreshMobileStep, 2200);
+      toast(j.ok ? 'Telegram kaydedildi.' : (j.error || 'Kaydedilemedi'));
     };
-
-    document.getElementById('btnCopyRemoteLink').onclick = async () => {
-      if (!currentMobileUrl) return;
-      await navigator.clipboard.writeText(currentMobileUrl);
-      toast('Uzaktan bağlantı linki kopyalandı! WhatsApp üzerinden personele gönderebilirsiniz.');
+    document.getElementById('btnTestTg').onclick = async () => {
+      const r = await fetch('/api/telegram/test', { method: 'POST' });
+      const j = await r.json();
+      toast(j.ok ? 'Test bildirimi Telegram’a gönderildi.' : (j.error || 'Gönderilemedi'));
     };
-
     document.getElementById('btnFinishSetup').onclick = async () => {
       await fetch('/api/setup/complete', { method: 'POST' });
       location.href = '/';

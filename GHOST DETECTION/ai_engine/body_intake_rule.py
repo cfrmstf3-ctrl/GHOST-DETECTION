@@ -425,6 +425,9 @@ class _WristTrack:
     touched_cashier: bool = False
     disardan_start_ts: float = -1.0
     origin_own: bool = False
+    # True only after a shelf grasp or a seen store item. A hand that left its own pocket
+    # and went back in, without this flag, is the person's own item.
+    took_store_item: bool = False
     handover_frames: int = 0
 
     def reset_to_bos(self, just_returned_own: bool = False) -> None:
@@ -447,6 +450,7 @@ class _WristTrack:
         self.touched_cashier = False
         self.disardan_start_ts = -1.0
         self.origin_own = False
+        self.took_store_item = False
         self.handover_frames = 0
 
 
@@ -594,6 +598,7 @@ class BodyIntakeState:
         wt.in_own_frames = 0
         wt.just_returned_own = False
         wt.origin_own = bool(origin_own)
+        wt.took_store_item = False
         wt.grasp_start_ts = -1.0
         wt.kendinden_start_ts = -1.0
         wt.kendinden_drop_start_ts = -1.0
@@ -626,7 +631,10 @@ class BodyIntakeState:
         return wt.hidden_streak >= 2 and (now - wt.hidden_first_ts) >= max(HIDDEN_MIN_SEC, 0.1 * need)
 
     def _fire_or_silence(self, wt: _WristTrack, now: float, cooldown_sec: float) -> Dict[str, Any]:
-        """Concealment confirmed: alert unless under the 20 s cooldown or a phone suppression."""
+        """Concealment confirmed: alert unless it is the person's own item, or under cooldown."""
+        if wt.origin_own and not wt.took_store_item:
+            wt.reset_to_bos(just_returned_own=True)
+            return _step_out("BOS", own_returned=True)
         cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
         phone_ok = now >= self.phone_suppress_until
         wt.reset_to_bos(just_returned_own=False)
@@ -716,6 +724,9 @@ class BodyIntakeState:
                     need = max(2.0 * need, WALKING_GRASP_MIN_SEC)
                 if wt.grasp_dwell >= need:
                     self._enter_disardan(wt, now, origin_own=True)
+                    # A reach to a shelf or out to a cabinet is a store item. A hand that only
+                    # leaves the pocket and goes back in never gets here.
+                    wt.took_store_item = True
                     needs_bag = not wt.bag_checked
                     wt.bag_checked = True
                     # needs_item_check lets the detector silence a person's OWN phone held at arm length.
@@ -785,9 +796,9 @@ class BodyIntakeState:
                 wt.grasp_dwell = 0.0
                 return _step_out("KENDINDEN")
 
-            # Slow outside grasp -> DISARDAN. Sources: a drawn shelf polygon (short dwell), a far reach
-            # anywhere (cabinets and fridges are often not drawn), or any point outside the body when
-            # no shelf is drawn at all.
+            # Slow outside grasp -> DISARDAN. A drawn shelf keeps a normal arm swing from counting.
+            # A far reach still counts (a cabinet that was not drawn). With no shelf at all, any
+            # slow hand outside the body counts, which is how an undrawn test clip is read.
             # Outside a drawn shelf zone the hand must not be at the face, and while walking the reach
             # must be held longer (see WALKING_GRASP_MIN_SEC).
             free_ok = not in_cashier and not face_touch
@@ -807,6 +818,7 @@ class BodyIntakeState:
                     need = max(2.0 * need, WALKING_GRASP_MIN_SEC)
                 if wt.grasp_dwell >= need:
                     self._enter_disardan(wt, now, origin_own=False)
+                    wt.took_store_item = True
                     needs_bag = not wt.bag_checked
                     wt.bag_checked = True
                     return _step_out("DISARDAN", needs_bag_check=needs_bag)
@@ -858,6 +870,7 @@ class BodyIntakeState:
         if track.state != "KENDINDEN":
             return
         self._enter_disardan(track, now, origin_own=True)
+        track.took_store_item = True
         track.bag_checked = True
         self.source = "DISARDAN"
         self.last_zone_label = "DISARDAN"
@@ -943,6 +956,7 @@ class BodyIntakeState:
                         dst.handover_frames += 1
                         if dst.handover_frames >= 2:
                             self._enter_disardan(dst, now, origin_own=src.origin_own)
+                            dst.took_store_item = src.took_store_item
                             dst.bag_checked = True
                     else:
                         dst.handover_frames = 0
@@ -1038,6 +1052,13 @@ class BodyIntakeState:
             "own_returned": any_own_returned,
             "reason": ALERT_MESSAGE if any_alert else "",
         }
+
+    def own_item_episode(self) -> bool:
+        """Hand left the person's own pocket and has not taken a store item."""
+        wrists = (self.left, self.right)
+        if any(w.took_store_item for w in wrists):
+            return False
+        return any(w.state == "KENDINDEN" or (w.state == "DISARDAN" and w.origin_own) for w in wrists)
 
     def has_external_carry(self) -> bool:
         """A wrist carries an item it grasped outside the body without starting at its own pocket/bag."""

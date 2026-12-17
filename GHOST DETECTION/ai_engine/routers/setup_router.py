@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
@@ -11,7 +12,7 @@ from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app_storage import ConfigStore
+from app_storage import ConfigStore, send_test_email
 from camera_discovery import discover_local_cameras, probe_source
 from server_state import state
 from system_setup import (
@@ -43,6 +44,7 @@ class ZonePayload(BaseModel):
     camera_name: str = "Kamera 1"
     kind: str = "exclude"
     polygons: List[List[List[float]]] = []
+    append: bool = False
 
 
 class CameraProbePayload(BaseModel):
@@ -134,6 +136,14 @@ class PartialConfigPayload(BaseModel):
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
+    notify_from: Optional[str] = None
+    notify_until: Optional[str] = None
+    email_sender: Optional[str] = None
+    email_password: Optional[str] = None
+    email_receiver: Optional[str] = None
+    smtp_server: Optional[str] = None
+    smtp_port: Optional[int] = None
+    loiter_seconds: Optional[float] = None
     performance_profile: Optional[str] = None
     focus_zoom_enabled: Optional[bool] = None
     fall_detection_enabled: Optional[bool] = None
@@ -225,6 +235,55 @@ async def api_probe_nvr_channels(payload: NvrProbePayload):
         ),
     )
     return {"ok": True, "channels": channels}
+
+
+class TelegramTestPayload(BaseModel):
+    bot_token: str = ""
+    chat_id: str = ""
+
+
+@router.post("/api/telegram/save")
+async def api_telegram_save(payload: TelegramTestPayload, request: Request):
+    if state.config_store is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    patch: Dict[str, Any] = {}
+    if payload.bot_token.strip():
+        patch["telegram_bot_token"] = payload.bot_token.strip()
+    if payload.chat_id.strip():
+        patch["telegram_chat_id"] = payload.chat_id.strip()
+    if not patch:
+        return JSONResponse({"ok": False, "error": "Bot anahtarı ve sohbet numarası gerekli."}, status_code=400)
+    merged = state.config_store.merge_partial(patch)
+    if state.detector is not None:
+        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+    state.audit(request, "telegram.save", summary="Telegram bildirim hedefi kaydedildi")
+    return {"ok": True, "telegram_configured": bool(merged.get("telegram_bot_token") and merged.get("telegram_chat_id"))}
+
+
+@router.post("/api/telegram/test")
+async def api_telegram_test(request: Request):
+    if state.config_store is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    cfg = state.config_store.load()
+    tok = str(cfg.get("telegram_bot_token") or "").strip()
+    cid = str(cfg.get("telegram_chat_id") or "").strip()
+    if not tok or not cid:
+        return JSONResponse({"ok": False, "error": "Önce bot anahtarını ve sohbet numarasını kaydedin."}, status_code=400)
+    from app_storage import send_telegram_alert_async
+
+    send_telegram_alert_async(
+        tok,
+        cid,
+        {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "camera_name": "Kurulum testi",
+            "confidence": 100,
+            "reason": "Test bildirimi. Kurulum tamam.",
+        },
+        logger=state.logger,
+    )
+    state.audit(request, "telegram.test", summary="Telegram test bildirimi gonderildi")
+    return {"ok": True}
 
 
 @router.post("/api/cameras/apply-selection")
@@ -494,6 +553,17 @@ async def update_config(payload: PartialConfigPayload, request: Request):
     return {"ok": ok, "config": ConfigStore.public_view(merged), "stats": state.detector.stats}
 
 
+@router.post("/config/test-email")
+async def test_email(request: Request):
+    """Send one test mail with the saved settings, so that a wrong password shows at once."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cfg = state.config_store.load()
+    err = await asyncio.get_running_loop().run_in_executor(None, lambda: send_test_email(cfg))
+    state.audit(request, "config.test_email", summary="Deneme e-postasi " + ("basarisiz" if err else "gonderildi"))
+    return {"ok": not err, "error": err}
+
+
 @router.post("/shelf")
 async def set_shelf(payload: ShelfPayload, request: Request):
     if state.detector is None:
@@ -536,7 +606,7 @@ async def get_shelf():
 async def set_zones(payload: ZonePayload, request: Request):
     if state.detector is None:
         return {"ok": False, "error": "Detector not initialized"}
-    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons)
+    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons, append=payload.append)
     state.audit(request, "zones.set", target=payload.camera_name, summary=f"Bolge guncellendi ({payload.kind})")
     return {"ok": True, "zones": state.detector.zone_manager.zones}
 

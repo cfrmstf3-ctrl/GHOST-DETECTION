@@ -5,8 +5,10 @@ Backup/Restore, Versioned Update/Rollback, and Multi-Store Fleet Management.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -295,6 +297,121 @@ async def api_video_lab_start(
         "video_lab.start",
         target=job.job_id,
         summary=f"Canli video testi baslatildi: {job.filename}",
+    )
+    return {"ok": True, "job": job.snapshot_status()}
+
+
+def _own_camera_source(url: str) -> bool:
+    """A test may open this PC's camera or a private-network RTSP address, nothing on the public internet."""
+    raw = str(url or "").strip()
+    if raw.isdigit():
+        return 0 <= int(raw) <= 8
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("rtsp", "rtsps"):
+        return False
+    host = parsed.hostname or ""
+    try:
+        return bool(ipaddress.ip_address(host).is_private)
+    except ValueError:
+        return False
+
+
+class CameraChannelPayload(BaseModel):
+    ip: str
+    port: int = 554
+    brand: str = "Hikvision"
+    username: str = "admin"
+    password: str = ""
+    max_channels: int = 8
+
+
+class CameraTestPayload(BaseModel):
+    stream_url: str
+    name: str = "Kamera"
+    sensitivity: float = 0.65
+
+
+@router.post("/api/admin/video-lab/cameras/scan")
+async def api_video_lab_camera_scan(request: Request):
+    """List this store's own cameras: the ones already saved, plus recorders found on the local network."""
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    from camera_discovery import discover_local_cameras
+    from system_setup import discover_network_cameras
+
+    loop = asyncio.get_running_loop()
+    net_devs, usb_cams = await asyncio.gather(
+        loop.run_in_executor(None, lambda: discover_network_cameras(timeout_sec=2.4)),
+        loop.run_in_executor(None, lambda: discover_local_cameras(max_index=4, timeout_sec=1.0)),
+    )
+    saved = []
+    if state.config_store is not None:
+        cfg = state.config_store.load()
+        first = str(cfg.get("source") or "").strip()
+        if first:
+            saved.append({"name": str(cfg.get("camera_name") or "Kamera 1"), "source": first})
+        for line in str(cfg.get("extra_cameras") or "").splitlines():
+            line = line.strip()
+            if not line or "|" not in line:
+                continue
+            name, source = line.split("|", 1)
+            source = source.strip()
+            if source:
+                saved.append({"name": name.strip() or "Kamera", "source": source})
+    return {"ok": True, "saved": saved, "network": net_devs, "usb": usb_cams}
+
+
+@router.post("/api/admin/video-lab/cameras/channels")
+async def api_video_lab_camera_channels(payload: CameraChannelPayload, request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    try:
+        ip = ipaddress.ip_address(payload.ip.strip())
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "Geçerli bir yerel IP yazın."}, status_code=400)
+    if not ip.is_private:
+        return JSONResponse({"ok": False, "error": "Yalnızca bu ağdaki kendi kayıt cihazınız seçilebilir."}, status_code=400)
+    from system_setup import probe_nvr_channels
+
+    loop = asyncio.get_running_loop()
+    channels = await loop.run_in_executor(
+        None,
+        lambda: probe_nvr_channels(
+            ip=str(ip),
+            port=int(payload.port or 554),
+            brand=payload.brand or "Hikvision",
+            username=payload.username or "admin",
+            password=payload.password or "",
+            max_channels=max(1, min(16, int(payload.max_channels or 8))),
+        ),
+    )
+    # Thumbnails stay; the stream address is what the test opens. Do not write the password to the audit log.
+    return {"ok": True, "channels": channels}
+
+
+@router.post("/api/admin/video-lab/cameras/start")
+async def api_video_lab_camera_start(payload: CameraTestPayload, request: Request):
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.video_lab is None:
+        return JSONResponse({"ok": False, "error": "Video Test Laboratuvarı hazır değil"}, status_code=503)
+    url = payload.stream_url.strip()
+    if not _own_camera_source(url):
+        return JSONResponse(
+            {"ok": False, "error": "Test yalnızca bu bilgisayarın kamerasını veya yerel ağdaki kendi kaydınızı açar."},
+            status_code=400,
+        )
+    name = (payload.name or "Kamera").strip()[:60] or "Kamera"
+    job = state.video_lab.start_live(url, name, sensitivity=float(payload.sensitivity or 0.65))
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "video_lab.camera_start",
+        target=job.job_id,
+        summary=f"Yerel kamera testi baslatildi: {name}",
     )
     return {"ok": True, "job": job.snapshot_status()}
 

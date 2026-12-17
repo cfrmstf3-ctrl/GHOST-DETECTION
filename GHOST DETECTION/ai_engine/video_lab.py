@@ -36,9 +36,11 @@ class VideoLabJob:
         playback_speed: float = 1.0,
         sensitivity: float = 0.65,
         logger: Any = None,
+        live_url: str = "",
     ) -> None:
         self.job_id = job_id
-        self.video_path = Path(video_path)
+        self.live_url = str(live_url or "").strip()
+        self.video_path = Path(video_path) if not self.live_url else Path(".")
         self.filename = filename
         self.playback_speed = max(0.25, min(4.0, float(playback_speed)))
         self.sensitivity = float(sensitivity)
@@ -94,21 +96,30 @@ class VideoLabJob:
         det: Optional[ShopliftingDetector] = None
         cap: Optional[cv2.VideoCapture] = None
         try:
-            cap = cv2.VideoCapture(str(self.video_path))
+            if self.live_url:
+                os_mod = __import__("os")
+                os_mod.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000"
+                cap = cv2.VideoCapture(self.live_url, cv2.CAP_FFMPEG)
+            else:
+                cap = cv2.VideoCapture(str(self.video_path))
             if not cap or not cap.isOpened():
                 with self._lock:
                     self.status = "error"
-                    self.error = "Video dosyası açılamadı (desteklenen biçimler: MP4, AVI, MOV, MKV)."
+                    self.error = (
+                        "Kamera akışı açılamadı. Adres, kullanıcı adı ve şifreyi kontrol edin."
+                        if self.live_url
+                        else "Video dosyası açılamadı (desteklenen biçimler: MP4, AVI, MOV, MKV)."
+                    )
                 return
 
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
             if fps < 5.0 or fps > 120.0:
                 fps = 25.0
-            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            total = 0 if self.live_url else int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             with self._lock:
                 self.video_fps = round(fps, 1)
                 self.total_frames = total
-                self.duration_sec = round(total / fps, 1) if total > 0 else 0.0
+                self.duration_sec = 0.0 if self.live_url else (round(total / fps, 1) if total > 0 else 0.0)
                 self.status = "running"
 
             # Isolated ShopliftingDetector instance (never touches live store cameras or live alerts.db)
@@ -150,17 +161,36 @@ class VideoLabJob:
 
             frame_idx = 0
             alert_flash_until = -1.0
-            target_dt = (1.0 / min(30.0, fps)) / self.playback_speed
             # Match Live Monitoring: analyze every 2nd frame (~15 analyze FPS), propagate boxes smoothly across all frames!
             analysis_stride = max(1, min(2, int(round(fps / 15.0))))
             preview_stride = max(1, int(round(fps / 18.0)))
+            wall0 = time.perf_counter()
 
             while not self._stop.is_set():
-                t0 = time.perf_counter()
-                ret, frame = cap.read()
-                if not ret or frame is None or frame.size == 0:
+                # Keep wall-clock playback at the chosen speed. If a frame's analysis runs long,
+                # drop the frames already behind instead of showing the video in slow motion.
+                target_idx = int((time.perf_counter() - wall0) * self.playback_speed * fps) + 1
+                if frame_idx >= target_idx:
+                    time.sleep(0.01)
+                    continue
+                frame = None
+                misses = 0
+                while frame_idx < target_idx and not self._stop.is_set():
+                    ret, nxt = cap.read()
+                    if not ret or nxt is None or getattr(nxt, "size", 0) == 0:
+                        if self.live_url and misses < 8:
+                            misses += 1
+                            time.sleep(0.08)
+                            continue
+                        break
+                    misses = 0
+                    frame_idx += 1
+                    frame = nxt
+                if frame is None:
+                    if self.live_url:
+                        time.sleep(0.2)
+                        continue
                     break
-                frame_idx += 1
                 cur_sec = frame_idx / fps
 
                 h, w = frame.shape[:2]
@@ -209,8 +239,15 @@ class VideoLabJob:
 
                 flash = cur_sec <= alert_flash_until
                 hud = (
-                    f"TEST LAB | {cur_sec:05.1f}s/{self.duration_sec:05.1f}s | Kare {frame_idx}/{total or '?'} | "
-                    f"Durum: {'UYARI!' if flash else top_state} | Skor: %{round(max_p * 100)} | Alarm: {len(self.alerts)}"
+                    (
+                        f"CANLI KAMERA | {cur_sec:05.1f}s | "
+                        f"Durum: {'UYARI!' if flash else top_state} | Skor: %{round(max_p * 100)} | Alarm: {len(self.alerts)}"
+                    )
+                    if self.live_url
+                    else (
+                        f"TEST LAB | {cur_sec:05.1f}s/{self.duration_sec:05.1f}s | Kare {frame_idx}/{total or '?'} | "
+                        f"Durum: {'UYARI!' if flash else top_state} | Skor: %{round(max_p * 100)} | Alarm: {len(self.alerts)}"
+                    )
                 )
                 jpg = self._encode_frame(annotated, hud, flash) if (
                     frame_idx == 1 or frame_idx % preview_stride == 0 or new_alert
@@ -233,10 +270,6 @@ class VideoLabJob:
                         })
                         if len(self.timeline) > 300:
                             self.timeline = self.timeline[-300:]
-
-                elapsed = time.perf_counter() - t0
-                if elapsed < target_dt:
-                    time.sleep(min(0.15, target_dt - elapsed))
 
             with self._lock:
                 self.status = "stopped" if self._stop.is_set() else "completed"
@@ -520,6 +553,29 @@ class VideoLabManager:
             if len(self._jobs) > 12:
                 oldest_id = next(iter(self._jobs))
                 self._jobs.pop(oldest_id, None)
+        multi = self.get_multi()
+        if multi is not None and multi.status == "running":
+            multi.stop()
+        job.start()
+        return job
+
+    def start_live(self, stream_url: str, filename: str, sensitivity: float = 0.65) -> VideoLabJob:
+        """Run the same theft test on a live camera the store already owns (RTSP or USB index)."""
+        job_id = uuid.uuid4().hex[:10]
+        job = VideoLabJob(
+            job_id=job_id,
+            video_path=Path("."),
+            filename=filename,
+            playback_speed=1.0,
+            sensitivity=sensitivity,
+            logger=self._logger,
+            live_url=stream_url,
+        )
+        with self._lock:
+            for old in list(self._jobs.values()):
+                if old.status == "running":
+                    old.stop()
+            self._jobs[job_id] = job
         multi = self.get_multi()
         if multi is not None and multi.status == "running":
             multi.stop()

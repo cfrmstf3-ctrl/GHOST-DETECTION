@@ -197,6 +197,11 @@ async def edge_auth_middleware(request: Request, call_next):
     if path in _PUBLIC_PATHS or path.startswith("/web_assets/"):
         return await call_next(request)
 
+    # The live <img> is requested with the page. On the store PC it must not wait for a cookie,
+    # or the browser draws a broken-camera icon while the camera itself is open.
+    if is_local and path in ("/video_feed", "/snapshot.jpg"):
+        return await call_next(request)
+
     if path in ("/", "/setup"):
         rbac_sess = state.get_rbac_session(request)
         if not is_local and not (rbac_sess and rbac_sess.get("role") == "admin"):

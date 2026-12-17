@@ -305,9 +305,30 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "notify_from": "09:00",
+    "notify_until": "22:00",
+    "email_sender": "",
+    "email_password": "",            # App password, DPAPI-encrypted on disk
+    "email_receiver": "",            # One or more addresses, comma separated
+    "smtp_server": "",               # Blank = found from the sender address
+    "smtp_port": 587,
+    "loiter_seconds": 60.0,          # How long in a "loitering" zone before staff are told
 }
 
-_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "cloudflare_tunnel_token")
+_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token")
+
+
+
+def _migrate_settings(cfg: Dict[str, Any], saved_schema: int) -> None:
+    """Schema 4: live view moves from the old single-frame model to the pose path.
+
+    Measured in the real live engine on 22 clips and 8 store cameras, the old path raised an alert for
+    2 of 27 thefts and the pose path for 12. Runs once; a later deliberate choice is kept.
+    """
+    if saved_schema < 4 and cfg.get("mode") == "custom" and Path(str(cfg.get("model_path"))).name == "shoplifting_model.pt":
+        for k in ("mode", "model_path", "imgsz", "tta_mode", "denoise", "adaptive_threshold"):
+            cfg[k] = DEFAULT_SETTINGS[k]
+    cfg["config_schema_version"] = CONFIG_SCHEMA_VERSION
 
 
 class ConfigStore:
@@ -344,6 +365,11 @@ class ConfigStore:
             elif k in _SECRET_FIELDS and f"{k}_dpapi" not in raw:
                 # Plaintext non-credential legacy value (e.g. "0")
                 cfg[k] = v
+        try:
+            saved_schema = int(raw.get("config_schema_version") or 0)
+        except (TypeError, ValueError):
+            saved_schema = 0
+        _migrate_settings(cfg, saved_schema)
         cfg["version"] = APP_VERSION
         return cfg
 
@@ -361,7 +387,7 @@ class ConfigStore:
                     s_val = str(v or "")
                     # Always encrypt Telegram token and any RTSP/HTTP URL or multi-camera string
                     needs_dpapi = (
-                        k == "telegram_bot_token"
+                        k in ("telegram_bot_token", "email_password")
                         or ("@" in s_val)
                         or ("rtsp://" in s_val.lower())
                         or (k == "extra_cameras" and bool(s_val.strip()))
@@ -400,10 +426,12 @@ class ConfigStore:
 
     @staticmethod
     def public_view(cfg: Dict[str, Any]) -> Dict[str, Any]:
-        """Safe UI view: never sends raw Telegram token back; indicates whether configured."""
+        """Safe UI view: never sends the raw Telegram token or mail password back; indicates whether configured."""
         out = dict(cfg)
         tok = str(out.pop("telegram_bot_token", "") or "")
         out["telegram_configured"] = bool(tok and str(out.get("telegram_chat_id", "")).strip())
+        pw = str(out.pop("email_password", "") or "")
+        out["email_configured"] = bool(pw and str(out.get("email_sender", "")).strip() and str(out.get("email_receiver", "")).strip())
         out["sensitivity_tier"] = tier_from_sensitivity(float(out.get("sensitivity", 0.65)))
         return out
 
@@ -453,3 +481,98 @@ def send_telegram_alert_async(
                 logger.warning("Telegram bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# Optional e-mail notifier (Body JPEG ONLY, non-blocking).
+# Adapted from TheftGuard backend.py (MIT, Copyright (c) 2026 Abdulvahap Öğüt; see THIRD_PARTY_NOTICES.txt).
+# ---------------------------------------------------------------------------
+_SMTP_BY_DOMAIN = {
+    "gmail.com": "smtp.gmail.com",
+    "googlemail.com": "smtp.gmail.com",
+    "yandex.com": "smtp.yandex.com",
+    "yandex.com.tr": "smtp.yandex.com.tr",
+    "yahoo.com": "smtp.mail.yahoo.com",
+    "icloud.com": "smtp.mail.me.com",
+}
+
+
+def _send_email(
+    sender: str, password: str, receiver: str, server: str, port: int, subject: str, body: str, image: Optional[Path] = None
+) -> None:
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    sender = sender.strip()
+    to = [a.strip() for a in receiver.replace(";", ",").split(",") if a.strip()]
+    host = server.strip() or _SMTP_BY_DOMAIN.get(sender.rpartition("@")[2].lower(), "")
+    if not host:
+        raise ValueError("Bu e-posta saglayicisi taninmiyor; SMTP sunucusu girilmeli.")
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = sender, ", ".join(to), subject
+    msg.set_content(body)
+    if image is not None and image.is_file():
+        msg.add_attachment(image.read_bytes(), maintype="image", subtype="jpeg", filename=image.name)
+    ctx = ssl.create_default_context()
+    # Gmail shows its app password in groups of four; the spaces are not part of it.
+    secret = password.replace(" ", "") if host == "smtp.gmail.com" else password
+    if int(port) == 465:
+        with smtplib.SMTP_SSL(host, 465, timeout=15, context=ctx) as s:
+            s.login(sender, secret)
+            s.send_message(msg)
+    else:
+        with smtplib.SMTP(host, int(port), timeout=15) as s:
+            s.starttls(context=ctx)
+            s.login(sender, secret)
+            s.send_message(msg)
+
+
+def send_email_alert_async(
+    sender: str,
+    password: str,
+    receiver: str,
+    server: str,
+    port: int,
+    event: Dict[str, Any],
+    body_image_path: Optional[Path] = None,
+    logger: Optional[logging.Logger] = None,
+) -> None:
+    if not (sender.strip() and password and receiver.strip()):
+        return
+    body = (
+        f"Saat: {event.get('timestamp', '')}\n"
+        f"Kamera: {event.get('camera_name', '')}\n"
+        f"{event.get('reason', '')}\n\n"
+        "Bu bir inceleme uyarisidir; karar personele aittir."
+    )
+    subject = f"Ghost Detection uyarisi - {event.get('camera_name', '')}".replace("\r", " ").replace("\n", " ")
+
+    def _worker() -> None:
+        try:
+            _send_email(sender, password, receiver, server, port, subject, body, body_image_path)
+        except (OSError, ValueError) as exc:  # smtplib errors are OSErrors
+            if logger is not None:
+                # The server's own text can quote the address; the error type is enough for support.
+                logger.warning("E-posta bildirimi gonderilemedi: %s", type(exc).__name__)
+
+    threading.Thread(target=_worker, daemon=True, name="ghost-email").start()
+
+
+def send_test_email(cfg: Dict[str, Any]) -> str:
+    """Returns an empty string, or a message the operator can act on."""
+    import smtplib
+
+    sender, pw, to = (str(cfg.get(k, "") or "") for k in ("email_sender", "email_password", "email_receiver"))
+    if not (sender.strip() and pw and to.strip()):
+        return "Once gonderen adresi, uygulama sifresini ve alici adresini kaydedin."
+    try:
+        _send_email(sender, pw, to, str(cfg.get("smtp_server", "")), int(cfg.get("smtp_port", 587)),
+                    "Ghost Detection deneme e-postasi", "E-posta bildirimi calisiyor.")
+    except smtplib.SMTPAuthenticationError:
+        return "Giris reddedildi. Normal sifre degil, uygulama sifresi gerekir."
+    except ValueError as exc:
+        return str(exc)
+    except OSError as exc:
+        return f"E-posta sunucusuna gonderilemedi ({type(exc).__name__})."
+    return ""

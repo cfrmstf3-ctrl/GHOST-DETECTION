@@ -114,9 +114,31 @@ function renderCamButtons() {
   }
 }
 
+function liveFeedUrl() {
+  const cam = S.activeCam ? `camera=${encodeURIComponent(S.activeCam)}&` : '';
+  return `/video_feed?${cam}_t=${Date.now()}`;
+}
+
+function armLivePicture() {
+  const img = $('liveImg');
+  if (!img || img.dataset.armed) return;
+  img.dataset.armed = '1';
+  img.onerror = () => {
+    if (img.dataset.snap === '1') return;
+    img.dataset.snap = '1';
+    const paint = () => {
+      const cam = S.activeCam ? `camera=${encodeURIComponent(S.activeCam)}&` : '';
+      img.src = `/snapshot.jpg?${cam}_t=${Date.now()}`;
+    };
+    paint();
+    setInterval(paint, 300);
+  };
+}
+
 function selectCamera(name) {
   S.activeCam = name;
-  $('liveImg').src = name ? `/video_feed?camera=${encodeURIComponent(name)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
+  const img = $('liveImg');
+  if (img) img.src = liveFeedUrl();
   renderCamButtons();
 }
 
@@ -134,7 +156,7 @@ function setLiveView(mode) {
   $('btnLiveGrid') && $('btnLiveGrid').classList.toggle('active', !single);
   $('btnLiveSingle') && $('btnLiveSingle').classList.toggle('active', single);
   // ROI drawing only makes sense on a single camera.
-  ['btnDrawShelf', 'btnDrawCashier', 'btnDrawExclude', 'btnClearShelf'].forEach(id => {
+  ['btnDrawShelf', 'btnDrawCashier', 'btnDrawExclude', 'btnDrawRestricted', 'btnDrawLoiter', 'btnDrawPrivacy', 'btnClearShelf'].forEach(id => {
     const b = $(id); if (b) b.disabled = !single;
   });
   if (single) $('liveImg').src = S.activeCam ? `/video_feed?camera=${encodeURIComponent(S.activeCam)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
@@ -197,7 +219,7 @@ function redrawRoi() {
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
   if (!S.drawPts.length) return;
-  const color = S.drawKind === 'shelf' ? '#38bdf8' : (S.drawKind === 'cashier' ? '#22c55e' : '#ef4444');
+  const color = { shelf: '#38bdf8', cashier: '#22c55e', restricted: '#f97316', loitering: '#a78bfa', privacy: '#94a3b8' }[S.drawKind] || '#ef4444';
   ctx.strokeStyle = color;
   ctx.lineWidth = 3;
   ctx.fillStyle = color + '33';
@@ -227,6 +249,9 @@ _on('btnLiveFull', toggleLiveFullscreen);
 $('btnDrawShelf').onclick = () => startDraw('shelf');
 $('btnDrawCashier').onclick = () => startDraw('cashier');
 $('btnDrawExclude').onclick = () => startDraw('exclude');
+_on('btnDrawRestricted', () => startDraw('restricted'));
+_on('btnDrawLoiter', () => startDraw('loitering'));
+_on('btnDrawPrivacy', () => startDraw('privacy'));
 $('btnCancelRoi').onclick = stopDraw;
 
 $('btnSaveRoi').onclick = async () => {
@@ -237,7 +262,8 @@ $('btnSaveRoi').onclick = async () => {
     const r = await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts, append: true }) });
     toast(`${cam}: raf alanı eklendi (toplam ${r?.data?.runs || 1}). Başka raf varsa yeniden "Raf Çiz".`);
   } else {
-    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts] }) });
+    const append = ['restricted', 'loitering', 'privacy'].includes(S.drawKind);
+    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts], append }) });
     toast(`${cam} için bölge kaydedildi.`);
   }
   stopDraw();
@@ -246,8 +272,9 @@ $('btnSaveRoi').onclick = async () => {
 $('btnClearShelf').onclick = async () => {
   const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
   await api('/shelf/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam }) });
-  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'exclude', polygons: [] }) });
-  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'cashier', polygons: [] }) });
+  for (const kind of ['exclude', 'cashier', 'restricted', 'loitering', 'privacy']) {
+    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind, polygons: [] }) });
+  }
   toast(`${cam} bölge çizimleri temizlendi.`);
 };
 
@@ -341,12 +368,16 @@ function renderInspector(alertId) {
         <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
         <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
       </div>
-      ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip"><svg class="ico" aria-hidden="true"><use href="#ic-download"/></svg>Vaka Tutanak ZIP İndir</a>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip"><svg class="ico" aria-hidden="true"><use href="#ic-download"/></svg>Vaka Tutanak ZIP İndir</a>` : ''}
+        <a class="btn btn-ghost btn-sm" href="/clips/${encodeURIComponent(a.id)}.mp4" download>MP4 indir</a>
+      </div>
     </div>
 
     <div class="grid-2" style="margin-bottom:14px">
       <div class="video-stage">
-        <video controls preload="metadata" src="/clips/${encodeURIComponent(a.id)}.mp4" poster="/media/alert/${encodeURIComponent(a.id)}/body.jpg"></video>
+        <video id="incidentClip" controls playsinline preload="auto" src="/clips/${encodeURIComponent(a.id)}.mp4" poster="/media/alert/${encodeURIComponent(a.id)}/body.jpg"></video>
+        <div id="incidentClipNote" style="font-size:0.82rem;color:var(--muted);padding:6px 8px">10 saniyelik olay kaydı</div>
       </div>
       <div class="video-stage">
         <img src="/media/alert/${encodeURIComponent(a.id)}/body.jpg" alt="Odak fotoğrafı">
@@ -380,6 +411,22 @@ function renderInspector(alertId) {
       </div>
     </div>
   `;
+  const clip = $('incidentClip');
+  const note = $('incidentClipNote');
+  if (clip && note) {
+    const tries = S.clipTries || (S.clipTries = {});
+    clip.onerror = () => {
+      const n = (tries[a.id] || 0) + 1;
+      tries[a.id] = n;
+      if (n <= 4 && (a.video_status === 'recording' || !a.video_status)) {
+        note.textContent = '10 saniyelik kayıt hazırlanıyor…';
+        setTimeout(() => { if (S.selectedAlertId === a.id) renderInspector(a.id); }, 1500);
+      } else {
+        note.textContent = 'Kayıt henüz oynatılamıyor. Fotoğraf sağda duruyor; listeyi yenileyin.';
+      }
+    };
+    clip.onloadeddata = () => { note.textContent = '10 saniyelik olay kaydı'; tries[a.id] = 0; };
+  }
 }
 
 async function claimAlert(id) {
@@ -472,6 +519,7 @@ async function loadPerformanceReport() {
     <div class="kpi"><div class="kpi-label">Bildirilen Kaçırılan Olay</div><div class="kpi-val">${st.missed_events || 0}</div><div class="kpi-hint">Personel bildirimi</div></div>
     <div class="kpi"><div class="kpi-label">Ort. Tespit Gecikmesi</div><div class="kpi-val">${st.avg_alert_latency_ms || 0} ms</div><div class="kpi-hint">Toplam kesinti: ${st.total_downtime_sec || 0} sn</div></div>
   `;
+  renderHourChart();
   $('perfCamRows').innerHTML = (r.data.cameras || []).map(c => `
     <tr>
       <td><b>${esc(c.camera_name)}</b></td>
@@ -548,16 +596,9 @@ async function loadMobilePanel() {
 
   const pill = $('mobTunnelPill');
   const topPill = $('remotePill');
-  if (t.running && t.public_url) {
-    pill.className = 'pill pill-green'; pill.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#ic-globe"/></svg>4G/5G Uzaktan Erişim AÇIK';
-    topPill.className = 'pill pill-green'; topPill.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#ic-globe"/></svg>4G/5G Uzaktan AÇIK';
-  } else if (t.running) {
-    pill.className = 'pill pill-cyan'; pill.textContent = '⏳ Tünel bağlanıyor…';
-    topPill.className = 'pill pill-cyan'; topPill.textContent = '⏳ Tünel Açılıyor';
-  } else {
-    pill.className = 'pill pill-amber'; pill.textContent = 'Tünel Kapalı (Sadece Wi-Fi)';
-    topPill.className = 'pill pill-amber'; topPill.textContent = '4G/5G Tünel Kapalı';
-  }
+  if (pill) { pill.className = 'pill pill-green'; pill.textContent = S.mobileUrl ? 'QR hazır' : 'QR bekleniyor'; }
+  if (topPill) { topPill.className = 'pill pill-green'; topPill.textContent = 'Yerel QR'; }
+  void t;
 
   $('pairedDevicesList').innerHTML = (d.devices || []).map(dev => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#0c1428;border:1px solid var(--border);border-radius:10px;margin-bottom:6px">
@@ -571,21 +612,6 @@ async function removeDevice(id) {
   await api(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   loadMobilePanel();
 }
-$('btnMobCopyLink').onclick = async () => {
-  if (!S.mobileUrl) return;
-  await navigator.clipboard.writeText(S.mobileUrl);
-  toast('Uzaktan bağlantı linki kopyalandı! Farklı ağdaki telefona WhatsApp ile gönderebilirsiniz.');
-};
-$('btnMobStartTunnel').onclick = async () => {
-  const r = await api('/api/tunnel/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  toast(r.ok ? '4G/5G tünel başlatıldı, adres alınıyor…' : (r.data?.tunnel?.error || 'Tünel başlatılamadı'));
-  setTimeout(loadMobilePanel, 2500);
-};
-$('btnMobStopTunnel').onclick = async () => {
-  await api('/api/tunnel/stop', { method: 'POST' });
-  toast('Uzaktan tünel durduruldu.');
-  loadMobilePanel();
-};
 $('btnMobRotate').onclick = async () => {
   await api('/api/devices/rotate', { method: 'POST' });
   toast('QR eşleştirme kodu yenilendi.');
@@ -599,6 +625,8 @@ async function loadBasicConfig() {
   $('cfgProfile').value = c.performance_profile || 'balanced';
   $('cfgRetention').value = c.retention_hours || 48;
   $('cfgFaceCrops').checked = !!c.save_face_crops;
+  if ($('cfgNotifyFrom')) $('cfgNotifyFrom').value = c.notify_from || '09:00';
+  if ($('cfgNotifyUntil')) $('cfgNotifyUntil').value = c.notify_until || '22:00';
   $('liveSensitivity').value = c.sensitivity_tier || 'medium';
   $('storeNamePill').textContent = c.store_name || 'Mağaza 1';
 }
@@ -620,6 +648,8 @@ $('btnSaveBasicCfg').onclick = async () => {
       performance_profile: $('cfgProfile').value,
       retention_hours: Number($('cfgRetention').value) || 48,
       save_face_crops: $('cfgFaceCrops').checked,
+      notify_from: ($('cfgNotifyFrom') && $('cfgNotifyFrom').value) || '09:00',
+      notify_until: ($('cfgNotifyUntil') && $('cfgNotifyUntil').value) || '22:00',
     }),
   });
   if (r.ok) toast('Ayarlar kaydedildi.');
@@ -731,6 +761,98 @@ async function loadVideoLabSamples() {
     (r.data.samples || []).map(s => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join('');
 }
 
+function beginVlabJob(job) {
+  S.vlabJobId = job.job_id;
+  $('vlabEmpty').style.display = 'none';
+  $('vlabImg').style.display = 'block';
+  $('vlabImg').src = `/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stream?_t=${Date.now()}`;
+  $('btnVlabStop').style.display = 'inline-flex';
+  $('vlabResultBanner').innerHTML = '';
+  $('vlabAlertsGrid').innerHTML = '';
+  pollVlab();
+}
+
+$('btnVlabScan').onclick = async () => {
+  $('btnVlabScan').disabled = true;
+  toast('Kameralar aranıyor…');
+  try {
+    const r = await api('/api/admin/video-lab/cameras/scan', { method: 'POST' });
+    if (!r.ok) { toast(r.data?.error || 'Kamera taraması yapılamadı'); return; }
+    const saved = r.data.saved || [];
+    const usb = r.data.usb || [];
+    const net = r.data.network || [];
+    const savedOpts = [];
+    saved.forEach(c => {
+      if (/^\d+$/.test(String(c.source)) || String(c.source).startsWith('rtsp://')) {
+        savedOpts.push(`<option value="${esc(c.source)}">${esc(c.name)}</option>`);
+      }
+    });
+    usb.forEach(c => savedOpts.push(`<option value="${esc(c.source)}">${esc(c.name)} (bilgisayar)</option>`));
+    $('vlabSavedCam').innerHTML = '<option value="">— Kayıtlı kamera seçin —</option>' + savedOpts.join('');
+    $('vlabNetCam').innerHTML = '<option value="">— Kayıt cihazı seçin —</option>' + net.map(d =>
+      `<option value="${esc(d.ip)}" data-port="${esc(d.port || 554)}" data-brand="${esc(d.brand || '')}">${esc(d.ip)} · ${esc(d.brand || 'Kayıt')}</option>`
+    ).join('');
+    toast(`${savedOpts.length} kamera, ${net.length} kayıt cihazı bulundu.`);
+  } finally {
+    $('btnVlabScan').disabled = false;
+  }
+};
+
+$('btnVlabChannels').onclick = async () => {
+  const sel = $('vlabNetCam');
+  const opt = sel.options[sel.selectedIndex];
+  if (!sel.value) { toast('Önce bir kayıt cihazı seçin.'); return; }
+  const brandGuess = (opt.dataset.brand || '').toLowerCase();
+  if (brandGuess.includes('dahua')) $('vlabCamBrand').value = 'Dahua';
+  else if (brandGuess.includes('uniview')) $('vlabCamBrand').value = 'Uniview';
+  else if (brandGuess.includes('xmeye')) $('vlabCamBrand').value = 'XMeye';
+  else if (brandGuess.includes('hik')) $('vlabCamBrand').value = 'Hikvision';
+  $('btnVlabChannels').disabled = true;
+  toast('Kanallar deneniyor…');
+  try {
+    const r = await api('/api/admin/video-lab/cameras/channels', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ip: sel.value,
+        port: Number(opt.dataset.port) || 554,
+        brand: $('vlabCamBrand').value,
+        username: $('vlabCamUser').value.trim() || 'admin',
+        password: $('vlabCamPass').value,
+        max_channels: 8,
+      }),
+    });
+    if (!r.ok) { toast(r.data?.error || 'Kanallar alınamadı'); return; }
+    const ch = r.data.channels || [];
+    $('vlabChannel').innerHTML = '<option value="">— Kanal seçin —</option>' + ch.map(c =>
+      `<option value="${esc(c.active_url)}">${esc(c.name)} · ${c.width}x${c.height}</option>`
+    ).join('');
+    toast(ch.length ? `${ch.length} kanal hazır.` : 'Görüntü veren kanal bulunamadı. Marka veya şifreyi kontrol edin.');
+  } finally {
+    $('btnVlabChannels').disabled = false;
+  }
+};
+
+$('btnVlabCamStart').onclick = async () => {
+  const saved = $('vlabSavedCam').value;
+  const channel = $('vlabChannel').value;
+  const stream = channel || saved;
+  if (!stream) { toast('Bir kamera veya kanal seçin.'); return; }
+  const name = channel
+    ? ($('vlabChannel').options[$('vlabChannel').selectedIndex].textContent || 'Kanal')
+    : ($('vlabSavedCam').options[$('vlabSavedCam').selectedIndex].textContent || 'Kamera');
+  $('btnVlabCamStart').disabled = true;
+  try {
+    const r = await api('/api/admin/video-lab/cameras/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stream_url: stream, name, sensitivity: Number($('vlabSens').value) || 0.65 }),
+    });
+    if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Kamera testi başlatılamadı'); return; }
+    beginVlabJob(r.data.job);
+  } finally {
+    $('btnVlabCamStart').disabled = false;
+  }
+};
+
 $('btnVlabStart').onclick = async () => {
   const f = $('vlabFile').files[0];
   const sp = $('vlabSample').value;
@@ -746,14 +868,7 @@ $('btnVlabStart').onclick = async () => {
   try {
     const r = await api('/api/admin/video-lab/start', { method: 'POST', body: fd });
     if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Video testi başlatılamadı'); return; }
-    S.vlabJobId = r.data.job.job_id;
-    $('vlabEmpty').style.display = 'none';
-    $('vlabImg').style.display = 'block';
-    $('vlabImg').src = `/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stream?_t=${Date.now()}`;
-    $('btnVlabStop').style.display = 'inline-flex';
-    $('vlabResultBanner').innerHTML = '';
-    $('vlabAlertsGrid').innerHTML = '';
-    pollVlab();
+    beginVlabJob(r.data.job);
   } finally {
     $('btnVlabStart').disabled = false;
   }
@@ -1159,6 +1274,46 @@ async function delUser(u) { await api(`/api/admin/users/${encodeURIComponent(u)}
 $('btnRefreshAudit').onclick = loadUsersAndAudit;
 
 /* ==================== LIVE WEBSOCKET & BOOT ==================== */
+function renderHourChart() {
+  const box = $('hourChart');
+  if (!box) return;
+  const hours = Array(24).fill(0);
+  (S.alerts || []).forEach(a => {
+    const m = String(a.timestamp || '').match(/(\d{1,2}):/);
+    if (m) hours[Number(m[1]) % 24] += 1;
+  });
+  const max = Math.max(1, ...hours);
+  const confirmed = (S.alerts || []).filter(a => a.status === 'confirmed' || a.status === 'caught').length;
+  box.innerHTML = hours.map((n, h) => `<div title="${h}:00 • ${n}" style="flex:1;min-width:6px;background:${n ? '#38bdf8' : '#1e293b'};height:${Math.max(4, Math.round(n / max * 72))}px;border-radius:3px 3px 0 0"></div>`).join('');
+  const hint = $('hourChartHint');
+  if (hint) hint.textContent = `Kayıtlı ${S.alerts.length} hareket, ${confirmed} tanesi ekip tarafından doğrulandı.`;
+}
+
+function enterFocusMode(a) {
+  document.body.classList.add('focus-live');
+  switchSection('live');
+  const exit = $('btnExitFocus');
+  if (exit) exit.style.display = 'inline-flex';
+  const quiet = $('liveQuietStatus');
+  if (quiet) quiet.textContent = `${a.camera_name || 'Kamera'}: ${a.reason || 'Şüpheli hareket'}`;
+  if (a.camera_name) selectCamera(a.camera_name);
+  const stage = $('liveStage');
+  if (stage && stage.requestFullscreen) {
+    stage.requestFullscreen().catch(() => {});
+  }
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.value = 0.04;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    setTimeout(() => { osc.stop(); ctx.close(); }, 260);
+  } catch (e) { /* sound is optional */ }
+}
+
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws/alerts`);
@@ -1178,6 +1333,8 @@ function connectWS() {
     } else if (msg.type === 'alert') {
       S.alerts.unshift(msg.data);
       renderLiveAlerts();
+      renderHourChart();
+      enterFocusMode(msg.data);
       toast(`${msg.data.camera_name}: ${msg.data.reason}`);
     } else if (msg.type === 'devices') {
       loadMobilePanel();
@@ -1226,4 +1383,10 @@ function updateStats(st) {
 loadBasicConfig();
 loadMobilePanel();
 refreshAdminSession();
+armLivePicture();
+if ($('btnExitFocus')) $('btnExitFocus').onclick = () => {
+  document.body.classList.remove('focus-live');
+  $('btnExitFocus').style.display = 'none';
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+};
 connectWS();

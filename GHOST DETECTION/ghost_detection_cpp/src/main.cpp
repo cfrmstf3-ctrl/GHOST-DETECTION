@@ -134,6 +134,9 @@ struct AppConfig {
     std::string extra_cameras;
     std::string telegram_chat_id;
     bool telegram_configured = false;
+    std::string email_sender;
+    std::string email_receiver;
+    bool email_configured = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -248,6 +251,14 @@ static Telemetry g_tel;
 static std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> g_shelf_polys;
 static std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> g_cashier_polys;
 static std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> g_exclude_polys;
+// Draw modes 4..6: alert and privacy zones. Several may be drawn per camera.
+struct ExtraZone { const char* kind; const wchar_t* name; const wchar_t* tag; const wchar_t* hint; };
+static const ExtraZone kExtraZones[3] = {
+    {"restricted", L"Yasak Bölge", L"YASAK", L"YASAK BÖLGE: Buraya giren veya elini uzatan olursa uyarılırsınız. Sağ tık / Enter: kaydet, Esc: iptal"},
+    {"loitering", L"Bekleme Bölgesi", L"BEKLEME", L"BEKLEME BÖLGESİ: Burada 1 dakikadan uzun kalan olursa uyarılırsınız. Sağ tık / Enter: kaydet, Esc: iptal"},
+    {"privacy", L"Gizlilik (Karart)", L"GİZLİ", L"GİZLİLİK: Bu alan görüntü ve kayıtlarda karartılır, burada tespit YAPILMAZ. Sağ tık / Enter: kaydet, Esc: iptal"},
+};
+static std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> g_extra_polys[3];
 static std::wstring g_runtime_launch_error;
 static std::unordered_map<std::wstring, std::shared_ptr<Image>> g_img_cache;
 
@@ -594,6 +605,9 @@ static void fetch_server_config_once() {
             g_config.extra_cameras = j.value("extra_cameras", "");
             g_config.telegram_chat_id = j.value("telegram_chat_id", "");
             g_config.telegram_configured = j.value("telegram_configured", false);
+            g_config.email_sender = j.value("email_sender", "");
+            g_config.email_receiver = j.value("email_receiver", "");
+            g_config.email_configured = j.value("email_configured", false);
             g_stats.save_face_crops = g_config.save_face_crops;
         }
         g_config_loaded.store(true);
@@ -693,7 +707,7 @@ static std::vector<std::vector<Gdiplus::PointF>> parse_polys_json(const json& v)
 static void fetch_zones_once() {
     auto sh = ghost::http_get(L"127.0.0.1", 8765, L"/shelf", 800);
     auto zn = ghost::http_get(L"127.0.0.1", 8765, L"/zones", 800);
-    std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> shelves, cashiers, excludes;
+    std::map<std::string, std::vector<std::vector<Gdiplus::PointF>>> shelves, cashiers, excludes, extras[3];
     try {
         if (sh.ok) {
             json j = json::parse(sh.text());
@@ -710,6 +724,9 @@ static void fetch_zones_once() {
                             cashiers[it.key()] = parse_polys_json(it.value()["cashier"]);
                         if (it.value().contains("exclude"))
                             excludes[it.key()] = parse_polys_json(it.value()["exclude"]);
+                        for (int z = 0; z < 3; ++z)
+                            if (it.value().contains(kExtraZones[z].kind))
+                                extras[z][it.key()] = parse_polys_json(it.value()[kExtraZones[z].kind]);
                     }
                 }
             }
@@ -721,6 +738,7 @@ static void fetch_zones_once() {
     if (zn.ok) {
         g_cashier_polys = std::move(cashiers);
         g_exclude_polys = std::move(excludes);
+        for (int z = 0; z < 3; ++z) g_extra_polys[z] = std::move(extras[z]);
     }
 }
 
@@ -917,7 +935,7 @@ static void draw_image_fit(Graphics& g, Image* img, float x, float y, float w, f
 enum Page { P_LIVE = 0, P_EVENTS, P_CAMERAS, P_ZONES, P_VIDEO, P_SETTINGS, P_SYSTEM, P_COUNT };
 enum IconId { IC_EYE, IC_BELL, IC_CAMERA, IC_ZONE, IC_FILM, IC_GEAR, IC_PULSE, IC_SHIELD };
 enum BtnKind { BK_PRIMARY, BK_DANGER, BK_SUCCESS, BK_GHOST, BK_SUBTLE, BK_WARN };
-enum EditId { ED_CAM_ADDR = 0, ED_CAM_NAME, ED_TG_TOKEN, ED_TG_CHAT, ED_VIDEO_NAME, ED_COUNT };
+enum EditId { ED_CAM_ADDR = 0, ED_CAM_NAME, ED_TG_TOKEN, ED_TG_CHAT, ED_MAIL_FROM, ED_MAIL_PASS, ED_MAIL_TO, ED_VIDEO_NAME, ED_COUNT };
 static constexpr UINT WM_UI_TOAST = WM_APP + 21;
 static constexpr UINT_PTR kUiTimer = 77;
 static const char* kVideoPrefix = "Video - ";
@@ -999,7 +1017,7 @@ static uint64_t g_frame_bmp_seq = 0;
 static RectF g_live_fit;  // logical rect where the current frame was drawn
 
 // Zone drawing
-static int g_draw_mode = 0;  // 0 = off, 1 = shelf, 2 = cashier, 3 = exclude (mask)
+static int g_draw_mode = 0;  // 0 = off, 1 = shelf, 2 = cashier, 3 = exclude (mask), 4.. = kExtraZones
 static bool g_dragging = false;
 static PointF g_drag_a, g_drag_b;
 static std::vector<PointF> g_poly_pts;
@@ -1453,7 +1471,10 @@ static void post_zone_points(std::vector<PointF> pts_norm, int mode, const std::
     json jpts = json::array();
     for (const auto& p : pts_norm) jpts.push_back({p.X, p.Y});
     ghost::HttpResponse r;
-    if (mode == 2 || mode == 3) {
+    if (mode >= 4) {
+        json body = {{"camera_name", cam}, {"kind", kExtraZones[mode - 4].kind}, {"polygons", json::array({jpts})}, {"append", true}};
+        r = ghost::http_post_json(L"127.0.0.1", 8765, L"/zones", body.dump());
+    } else if (mode == 2 || mode == 3) {
         const char* kind = (mode == 3) ? "exclude" : "cashier";
         json body = {{"camera_name", cam}, {"kind", kind}, {"polygons", json::array({jpts})}};
         r = ghost::http_post_json(L"127.0.0.1", 8765, L"/zones", body.dump());
@@ -1464,7 +1485,7 @@ static void post_zone_points(std::vector<PointF> pts_norm, int mode, const std::
     g_zones_dirty.store(true);
     const wchar_t* ok_msg = (mode == 3) ? L"Maskeleme (Hariç Tut) bölgesi kaydedildi: "
                                         : (mode == 2 ? L"Kasa bölgesi kaydedildi: " : L"Raf bölgesi kaydedildi: ");
-    push_toast(r.ok ? std::wstring(ok_msg) + utf8_to_wide(cam)
+    push_toast(r.ok ? (mode >= 4 ? std::wstring(kExtraZones[mode - 4].name) + L" kaydedildi: " : std::wstring(ok_msg)) + utf8_to_wide(cam)
                     : std::wstring(L"Bölge kaydedilemedi (motor bağlantısı yok)"), r.ok ? 1 : 2);
 }
 
@@ -1583,6 +1604,9 @@ static void choose_video_file() {
 static void save_settings() {
     std::string tok = wide_to_utf8(trim_w(get_edit_text(ED_TG_TOKEN)));
     std::string chat = wide_to_utf8(trim_w(get_edit_text(ED_TG_CHAT)));
+    std::string mfrom = wide_to_utf8(trim_w(get_edit_text(ED_MAIL_FROM)));
+    std::string mpass = wide_to_utf8(trim_w(get_edit_text(ED_MAIL_PASS)));
+    std::string mto = wide_to_utf8(trim_w(get_edit_text(ED_MAIL_TO)));
     json patch = {
         {"first_run_done", true},
         {"sensitivity_tier", g_draft.tier},
@@ -1594,7 +1618,10 @@ static void save_settings() {
         {"fall_detection_enabled", g_draft.fall_detect},
         {"heatmap_enabled", g_draft.heatmap},
         {"telegram_chat_id", chat},
+        {"email_sender", mfrom},
+        {"email_receiver", mto},
     };
+    if (!mpass.empty()) patch["email_password"] = mpass;
     if (!tok.empty()) patch["telegram_bot_token"] = tok;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
@@ -1608,6 +1635,9 @@ static void save_settings() {
         g_config.heatmap_enabled = g_draft.heatmap;
         g_config.telegram_chat_id = chat;
         if (!tok.empty()) g_config.telegram_configured = !chat.empty();
+        g_config.email_configured = (!mpass.empty() || g_config.email_configured) && !mfrom.empty() && !mto.empty();
+        g_config.email_sender = mfrom;
+        g_config.email_receiver = mto;
         g_stats.save_face_crops = g_draft.face;
         g_stats.focus_zoom_enabled = g_draft.focus_zoom;
         g_stats.fall_detection_enabled = g_draft.fall_detect;
@@ -1615,10 +1645,27 @@ static void save_settings() {
         g_stats.performance_profile = utf8_to_wide(g_draft.profile);
     }
     if (g_edits[ED_TG_TOKEN]) SetWindowTextW(g_edits[ED_TG_TOKEN], L"");
+    if (g_edits[ED_MAIL_PASS]) SetWindowTextW(g_edits[ED_MAIL_PASS], L"");
     std::string body = patch.dump();
     std::thread([body]() {
         auto r = ghost::http_post_json(L"127.0.0.1", 8765, L"/config", body, 4000);
         push_toast(r.ok ? L"Ayarlar kaydedildi ve motora uygulandı" : L"Ayarlar kaydedilemedi: motor bağlı değil", r.ok ? 1 : 2);
+    }).detach();
+}
+
+static void send_test_email() {
+    push_toast(L"Deneme e-postası gönderiliyor…");
+    std::thread([]() {
+        auto r = ghost::http_post_json(L"127.0.0.1", 8765, L"/config/test-email", "{}", 35000);
+        std::wstring err = L"E-posta gönderilemedi: motor bağlı değil";
+        bool ok = false;
+        try {
+            json j = json::parse(r.text());
+            ok = j.value("ok", false);
+            if (j.contains("error")) err = utf8_to_wide(j.value("error", ""));
+        } catch (...) {
+        }
+        push_toast(ok ? std::wstring(L"Deneme e-postası gönderildi. Gelen kutunuzu kontrol edin.") : err, ok ? 1 : 2);
     }).detach();
 }
 
@@ -1667,8 +1714,9 @@ struct Snapshot {
     std::wstring launch_err;
     std::string banner_id;
     Telemetry tel;
-    std::map<std::string, std::vector<std::vector<PointF>>> shelves, cashiers, excludes;
+    std::map<std::string, std::vector<std::vector<PointF>>> shelves, cashiers, excludes, extras[3];
 };
+static Color extra_zone_color(int z) { return z == 0 ? th::red : (z == 1 ? th::violet : th::muted); }
 
 static void camera_chips(Graphics& g, const Snapshot& s, float right, float y, bool include_all, float min_x) {
     std::vector<std::pair<std::string, std::wstring>> chips;
@@ -1719,6 +1767,7 @@ static void draw_zone_overlays(Graphics& g, const Snapshot& s, const std::string
     draw_set(s.shelves, th::amber, L"RAF");
     draw_set(s.cashiers, th::green, L"KASA");
     draw_set(s.excludes, th::rose, L"MASKE (HARİÇ)");
+    for (int z = 0; z < 3; ++z) draw_set(s.extras[z], extra_zone_color(z), kExtraZones[z].tag);
 }
 
 // Video surface used by the live, zone and video-analysis pages.
@@ -2084,7 +2133,7 @@ static void page_zones(Graphics& g, const Snapshot& s, const RectF& a) {
     video_surface(g, s, vr, true, false);
 
     // In-progress drawing
-    Color drawCol = (g_draw_mode == 3) ? th::rose : (g_draw_mode == 2 ? th::green : th::amber);
+    Color drawCol = (g_draw_mode >= 4) ? extra_zone_color(g_draw_mode - 4) : (g_draw_mode == 3) ? th::rose : (g_draw_mode == 2 ? th::green : th::amber);
     Pen pen(drawCol, 2.2f);
     SolidBrush dot(th::sky);
     if (g_dragging) {
@@ -2107,7 +2156,7 @@ static void page_zones(Graphics& g, const Snapshot& s, const RectF& a) {
         if (g_poly_pts.size() >= 2) g.DrawLine(&ghostPen, g_mouse, g_poly_pts.front());
     }
     if (g_draw_mode) {
-        std::wstring hint = g_draw_mode == 1 ? L"RAF ÇİZİMİ: Sürükleyerek dikdörtgen çizin veya köşelere tıklayıp sağ tık / Enter ile bitirin. Esc: iptal"
+        std::wstring hint = g_draw_mode >= 4 ? kExtraZones[g_draw_mode - 4].hint : g_draw_mode == 1 ? L"RAF ÇİZİMİ: Sürükleyerek dikdörtgen çizin veya köşelere tıklayıp sağ tık / Enter ile bitirin. Esc: iptal"
                           : (g_draw_mode == 2 ? L"KASA ÇİZİMİ: Sürükleyerek dikdörtgen çizin veya köşelere tıklayıp sağ tık / Enter ile bitirin. Esc: iptal"
                                               : L"MASKELEME (HARİÇ TUT): Kasa arkası/personel/kör duvar alanını çizin. Sağ tık / Enter: kaydet, Esc: iptal");
         RectF hr(vr.X + 14, vr.Y + 14, vr.Width - 28, 32);
@@ -2129,6 +2178,14 @@ static void page_zones(Graphics& g, const Snapshot& s, const RectF& a) {
     button(g, RectF(bx, y, bw, 38), g_draw_mode == 3 ? L"Maske çiziliyor… (iptal)" : L"+  Maskeleme (Hariç Tut)", g_draw_mode == 3 ? BK_DANGER : BK_SUBTLE,
            []() { int m = g_draw_mode; cancel_drawing(); if (m != 3) g_draw_mode = 3; }, alive);
     y += 44;
+    float half = (bw - 6) / 2;
+    for (int z = 0; z < 3; ++z) {
+        RectF zr = z < 2 ? RectF(bx + z * (half + 6), y, half, 34) : RectF(bx, y + 40, bw, 34);
+        bool on = g_draw_mode == 4 + z;
+        button(g, zr, on ? std::wstring(L"İptal") : L"+ " + std::wstring(kExtraZones[z].name), on ? BK_WARN : BK_SUBTLE,
+               [z]() { int m = g_draw_mode; cancel_drawing(); if (m != 4 + z) g_draw_mode = 4 + z; }, alive);
+    }
+    y += 80;
     if (g_draw_mode && g_poly_pts.size() >= 3) {
         button(g, RectF(bx, y, bw, 38), wfmt(L"Çokgeni Kaydet (%d nokta)", (int)g_poly_pts.size()), BK_PRIMARY, finish_polygon);
         y += 44;
@@ -2162,7 +2219,20 @@ static void page_zones(Graphics& g, const Snapshot& s, const RectF& a) {
             push_toast(L"Maskeleme bölgesi silindi", 1);
         }).detach();
     }, has_excl);
-    y += 48;
+    y += 40;
+    static const wchar_t* del_lbl[3] = {L"Yasak Sil", L"Bekleme Sil", L"Gizlilik Sil"};
+    for (int z = 0; z < 3; ++z) {
+        bool has = s.extras[z].count(cam) && !s.extras[z].at(cam).empty();
+        button(g, RectF(bx + z * (third + 6), y, third, 34), del_lbl[z], BK_GHOST, [cam, z]() {
+            std::thread([cam, z]() {
+                json body = {{"camera_name", cam}, {"kind", kExtraZones[z].kind}, {"polygons", json::array()}};
+                auto r = ghost::http_post_json(L"127.0.0.1", 8765, L"/zones", body.dump());
+                g_zones_dirty.store(true);
+                push_toast(std::wstring(kExtraZones[z].name) + (r.ok ? L" silindi" : L" silinemedi"), r.ok ? 1 : 2);
+            }).detach();
+        }, has);
+    }
+    y += 46;
     draw_text(g, L"DURUM", F.tiny.get(), th::dim, RectF(bx, y, bw, 14), 0, 1);
     y += 20;
     float pw = 0, pw2 = 0;
@@ -2291,6 +2361,8 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
         g_draft.fall_detect = s.cfg.fall_detection_enabled;
         g_draft.heatmap = s.cfg.heatmap_enabled;
         if (g_edits[ED_TG_CHAT]) SetWindowTextW(g_edits[ED_TG_CHAT], utf8_to_wide(s.cfg.telegram_chat_id).c_str());
+        if (g_edits[ED_MAIL_FROM]) SetWindowTextW(g_edits[ED_MAIL_FROM], utf8_to_wide(s.cfg.email_sender).c_str());
+        if (g_edits[ED_MAIL_TO]) SetWindowTextW(g_edits[ED_MAIL_TO], utf8_to_wide(s.cfg.email_receiver).c_str());
     }
     float gap = 14, colW = (a.Width - gap) / 2, barH = 60;
     float contentH = a.Height - barH - gap;
@@ -2353,7 +2425,7 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
     add_tog(L"Yüz yakın çekimi (KVKK)", L"Varsayılan KAPALI — açmak işletmecinin sorumluluğundadır", g_draft.face, []() { g_draft.face = !g_draft.face; });
 
     // Right column
-    RectF r1(a.X + colW + gap, a.Y, colW, 224);
+    RectF r1(a.X + colW + gap, a.Y, colW, 178);
     draw_card(g, r1);
     card_header(g, r1, L"Telegram Bildirimi", s.cfg.telegram_configured ? L"Yapılandırıldı — değiştirmek için yeni token girin" : L"İsteğe bağlı: olay anında telefona gövde fotoğrafı gönderir");
     float fw = (r1.Width - 36 - 12);
@@ -2361,9 +2433,19 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
     text_field(g, ED_TG_CHAT, RectF(r1.X + 18 + fw * 0.6f + 12, r1.Y + 68, fw * 0.4f, 62), L"SOHBET ID");
     float pw = 0;
     pill(g, r1.X + 18, r1.Y + 148, s.cfg.telegram_configured ? L"Telegram aktif" : L"Telegram kapalı", s.cfg.telegram_configured ? th::green : th::dim, &pw);
-    draw_text(g, L"Token Windows DPAPI ile şifreli saklanır ve arayüze geri gönderilmez.", F.small.get(), th::dim, RectF(r1.X + 18, r1.Y + 182, r1.Width - 36, 30), 0, 0, true);
+    draw_text(g, L"Token şifreli saklanır.", F.small.get(), th::dim, RectF(r1.X + 18 + pw + 12, r1.Y + 148, r1.Width - 48 - pw, 24), 0, 1);
 
-    RectF r2(r1.X, r1.Y + r1.Height + gap, colW, a.Y + contentH - (r1.Y + r1.Height + gap));
+    RectF rm(r1.X, r1.Y + r1.Height + gap, colW, 178);
+    draw_card(g, rm);
+    card_header(g, rm, L"E-posta Bildirimi", L"Gmail ve benzeri hesaplarda normal şifre değil, uygulama şifresi gerekir");
+    float mw = (rm.Width - 36 - 24) / 3;
+    text_field(g, ED_MAIL_FROM, RectF(rm.X + 18, rm.Y + 68, mw, 62), L"GÖNDEREN ADRES");
+    text_field(g, ED_MAIL_PASS, RectF(rm.X + 18 + mw + 12, rm.Y + 68, mw, 62), s.cfg.email_configured ? L"ŞİFRE (KAYITLI)" : L"UYGULAMA ŞİFRESİ");
+    text_field(g, ED_MAIL_TO, RectF(rm.X + 18 + 2 * (mw + 12), rm.Y + 68, mw, 62), L"ALICI ADRES");
+    pill(g, rm.X + 18, rm.Y + 146, s.cfg.email_configured ? L"E-posta aktif" : L"E-posta kapalı", s.cfg.email_configured ? th::green : th::dim, &pw);
+    button(g, RectF(rm.X + rm.Width - 168, rm.Y + 140, 150, 30), L"Deneme Gönder", BK_SUBTLE, send_test_email, s.cfg.email_configured && s.st.connected);
+
+    RectF r2(r1.X, rm.Y + rm.Height + gap, colW, a.Y + contentH - (rm.Y + rm.Height + gap));
     draw_card(g, r2);
     card_header(g, r2, wfmt(L"Hakkında — Ghost Detection Pro %s", kAppVersionW), L"4 Katmanlı Yerel AI • Buluta görüntü gitmez");
     std::vector<std::pair<std::wstring, std::wstring>> perf = {
@@ -2391,10 +2473,13 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
                  g_draft.skeleton != s.cfg.draw_skeleton || g_draft.focus_zoom != s.cfg.focus_zoom_enabled ||
                  g_draft.fall_detect != s.cfg.fall_detection_enabled || g_draft.heatmap != s.cfg.heatmap_enabled ||
                  GetWindowTextLengthW(g_edits[ED_TG_TOKEN]) > 0 ||
-                 wide_to_utf8(trim_w(get_edit_text(ED_TG_CHAT))) != s.cfg.telegram_chat_id;
+                 wide_to_utf8(trim_w(get_edit_text(ED_TG_CHAT))) != s.cfg.telegram_chat_id ||
+                 GetWindowTextLengthW(g_edits[ED_MAIL_PASS]) > 0 ||
+                 wide_to_utf8(trim_w(get_edit_text(ED_MAIL_FROM))) != s.cfg.email_sender ||
+                 wide_to_utf8(trim_w(get_edit_text(ED_MAIL_TO))) != s.cfg.email_receiver;
     draw_text(g, dirty ? L"Kaydedilmemiş değişiklikler var" : L"Tüm ayarlar güncel", F.bodyB.get(), dirty ? th::amber : th::muted, RectF(sb.X + 22, sb.Y, 400, barH), 0, 1);
     button(g, RectF(sb.X + sb.Width - 200, sb.Y + 10, 182, 40), L"Kaydet ve Uygula", BK_PRIMARY, save_settings, dirty && s.st.connected);
-    button(g, RectF(sb.X + sb.Width - 340, sb.Y + 10, 130, 40), L"Geri Al", BK_GHOST, []() { g_draft.loaded = false; if (g_edits[ED_TG_TOKEN]) SetWindowTextW(g_edits[ED_TG_TOKEN], L""); }, dirty);
+    button(g, RectF(sb.X + sb.Width - 340, sb.Y + 10, 130, 40), L"Geri Al", BK_GHOST, []() { g_draft.loaded = false; if (g_edits[ED_TG_TOKEN]) SetWindowTextW(g_edits[ED_TG_TOKEN], L""); if (g_edits[ED_MAIL_PASS]) SetWindowTextW(g_edits[ED_MAIL_PASS], L""); }, dirty);
 }
 
 static void page_system(Graphics& g, const Snapshot& s, const RectF& a) {
@@ -2655,6 +2740,7 @@ static void render_ui(HWND hwnd, HDC hdc) {
         s.shelves = g_shelf_polys;
         s.cashiers = g_cashier_polys;
         s.excludes = g_exclude_polys;
+        for (int z = 0; z < 3; ++z) s.extras[z] = g_extra_polys[z];
         if (!g_banner_alert_id.empty() && GetTickCount64() - g_banner_since > 45000) g_banner_alert_id.clear();
     }
     // Selected camera may have been removed
@@ -2749,7 +2835,7 @@ static void update_scale(HWND hwnd) {
 static void create_edits(HWND hwnd) {
     for (int i = 0; i < ED_COUNT; ++i) {
         DWORD style = WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP;
-        if (i == ED_TG_TOKEN) style |= ES_PASSWORD;
+        if (i == ED_TG_TOKEN || i == ED_MAIL_PASS) style |= ES_PASSWORD;
         g_edits[i] = CreateWindowExW(0, L"EDIT", L"", style, 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)(5000 + i), GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_edits[i], EM_SETLIMITTEXT, 1024, 0);
     }

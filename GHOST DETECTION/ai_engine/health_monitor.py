@@ -249,10 +249,10 @@ def run_step_by_step_diagnostics(
     t_ok = bool(t_st.get("running") and t_url)
     steps.append({
         "step": 5,
-        "title": "İnternet Üzerinden Uzaktan Mobil Erişim (4G/5G)",
-        "status": "pass" if t_ok else "warn",
-        "detail": f"Aktif uzaktan adres: {t_url}" if t_ok else (str(t_st.get("error") or "Cloudflare Tüneli kapalı — telefon şu an sadece aynı Wi-Fi'de bağlanabilir.")),
-        "fix": "Telefon farklı ağda veya mobil verideyken bile anında bağlanır." if t_ok else "Kurulum > Mobil sekmesinden 'Uzaktan Erişimi Başlat' butonuna tıklayın (ücretsiz, port açma gerektirmez).",
+        "title": "Telefon QR bağlantısı",
+        "status": "pass" if lan_ok else "warn",
+        "detail": f"QR adresi: http://{lan_ip}:{port}/mobile — aynı Wi-Fi, internet gerekmez." if lan_ok else "Bilgisayar yalnızca localhost görüyor.",
+        "fix": "Telefonu aynı Wi-Fi ağına alıp QR kodu okutun." if lan_ok else "Bilgisayarı mağaza Wi-Fi ağına bağlayın.",
     })
 
     # 6. Push Notifications (Firebase)

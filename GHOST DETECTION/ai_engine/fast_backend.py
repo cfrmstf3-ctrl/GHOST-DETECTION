@@ -102,6 +102,15 @@ def resolve_weights(model_path: str, target_imgsz: Optional[int] = None) -> Tupl
     stem = p.stem if p.suffix else p.name
     onnx_fp = p.with_suffix(".onnx")
 
+    # A local NVIDIA GPU reads the camera's full frame. CPU keeps the OpenVINO path.
+    if cuda_available() and os.environ.get("GHOST_GPU", "1") != "0":
+        engine = p.with_suffix(".engine")
+        if engine.is_file():
+            return str(engine), "tensorrt-fp16", True
+        weight = p if p.suffix.lower() == ".pt" and p.is_file() else p.with_suffix(".pt")
+        if weight.is_file():
+            return str(weight), "pytorch", True
+
     # 1) If explicit target_imgsz (e.g. 320 or 160) is requested and dynamic ONNX exists,
     #    compile directly via OpenVINO reshaped to [1, 3, target_imgsz, target_imgsz]!
     if target_imgsz is not None and onnx_fp.is_file():

@@ -65,8 +65,9 @@ class RamVideoRingBuffer:
     @staticmethod
     def _open_writer(out_path: Path, width: int, height: int, fps: float) -> Tuple[Optional[cv2.VideoWriter], str]:
         """Use H.265/HEVC when requested/available, falling back cleanly to mp4v/avc1."""
-        pref = os.environ.get("GHOST_VIDEO_CODEC", "mp4v").strip().lower()
-        codecs = ("hevc", "avc1", "mp4v") if pref in ("hevc", "h265") else ("mp4v", "avc1", "hevc")
+        pref = os.environ.get("GHOST_VIDEO_CODEC", "avc1").strip().lower()
+        # avc1 plays in the incidents page. mp4v often shows as a broken player in the browser.
+        codecs = ("hevc", "avc1", "H264", "mp4v") if pref in ("hevc", "h265") else ("avc1", "H264", "mp4v", "hevc")
         for codec in codecs:
             fourcc = cv2.VideoWriter_fourcc(*codec)
             writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))

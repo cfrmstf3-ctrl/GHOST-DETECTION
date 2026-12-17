@@ -93,8 +93,9 @@ def draw_skeleton(
         return
     cf = confs if confs is not None else np.ones(len(kps), dtype=np.float32)
 
-    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (210, 245, 220))
-    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (120, 255, 180))
+    # Orange skeleton while watching, red while the hands are concealing, matching a store alert clip.
+    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (20, 140, 255))
+    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (40, 170, 255))
 
     # Optional subtle pocket interaction band when hand is near/in pocket
     if pocket_box is not None and alert_state in ("alert", "suspicious"):
@@ -171,6 +172,8 @@ def _draw_pill(
 DISPLAY_TEXT: Dict[str, str] = {
     "Urun bedene alindi. Cikista kontrol edin.": "Ürün bedene alındı. Çıkışta kontrol edin.",
     "Dusme / Bayilma tespit edildi! Acil kontrol edin.": "Düşme / bayılma tespit edildi! Acil kontrol edin.",
+    "Yasak bolgeye giris. Kontrol edin.": "Yasak bölgeye giriş. Kontrol edin.",
+    "Bolgede uzun sure bekleme. Kontrol edin.": "Bölgede uzun süre bekleme. Kontrol edin.",
     "DUSME / BAYILMA!": "DÜŞME / BAYILMA!",
     "Kendi esyasi": "Kendi eşyası",
     "Elinde": "Elinde",

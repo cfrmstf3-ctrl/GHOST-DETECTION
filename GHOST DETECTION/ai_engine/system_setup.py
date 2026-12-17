@@ -473,7 +473,8 @@ def probe_nvr_channels(
         sub_url, main_url = build_nvr_channel_urls(ip, port, brand, username, password, ch)
         if cv2 is None:
             return None
-        for url_try in (sub_url, main_url):
+        # Main stream first (1080p/4K). The sub stream is only a fallback when the main one does not open.
+        for url_try in (main_url, sub_url):
             cap = None
             try:
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;2500000"
@@ -488,12 +489,14 @@ def probe_nvr_channels(
                         thumb = cv2.resize(frame, (320, max(120, int(h * 320 / max(1, w)))), interpolation=cv2.INTER_AREA)
                         ok_j, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                         b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_j else ""
+                        stream = "Ana akış" if url_try == main_url else "Alt akış"
                         return {
                             "channel": ch,
-                            "name": f"Kanal {ch} ({brand})",
+                            "name": f"Kanal {ch} · {stream}",
                             "sub_url": sub_url,
                             "main_url": main_url,
-                            "active_url": url_try,
+                            "active_url": main_url if url_try == main_url else url_try,
+                            "stream": stream,
                             "width": int(w),
                             "height": int(h),
                             "thumbnail_base64": b64,
@@ -580,11 +583,8 @@ class PairedDeviceManager:
                 dc["has_fcm"] = bool(dc.get("fcm_token"))
                 dc.pop("fcm_token", None)
                 devs.append(dc)
-        # Prefer public HTTPS tunnel URL as primary QR base when active so phones work on 4G/5G (no same-Wi-Fi needed!)
-        primary_base = tunnel_url.rstrip("/") if tunnel_url else lan_base
-        mob_url = f"{primary_base}/mobile?pair={quote(code, safe='')}&lan={quote(lan_base, safe='')}"
-        if tunnel_url and primary_base != tunnel_url.rstrip("/"):
-            mob_url += f"&tunnel={quote(tunnel_url.rstrip('/'), safe='')}"
+        # One QR, the store PC itself. The phone on the same Wi-Fi opens it with no internet and no tunnel.
+        mob_url = f"{lan_base}/mobile?pair={quote(code, safe='')}"
         if store_id:
             mob_url += f"&store={quote(store_id, safe='')}"
         return {

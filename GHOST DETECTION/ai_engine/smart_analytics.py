@@ -238,6 +238,62 @@ def render_oxania_focus_zoom(
     return cx, cy, rad
 
 
+def render_dual_hand_zooms(
+    raw_frame: np.ndarray,
+    annotated: np.ndarray,
+    bbox: Tuple[int, int, int, int],
+    kps: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+    alert: bool = False,
+) -> None:
+    """Two bottom insets on the hands, green while watching and red while concealing.
+
+    This is the store-alert picture: the person stays tracked, and both hand close-ups
+    sit on the floor of the frame so the pocket or bag action is visible.
+    """
+    if raw_frame is None or raw_frame.size == 0 or annotated is None or annotated.size == 0:
+        return
+    fh, fw = annotated.shape[:2]
+    rh, rw = raw_frame.shape[:2]
+    if fw < 160 or fh < 120:
+        return
+    x1, y1, x2, y2 = bbox
+    points: List[Tuple[int, int]] = []
+    if kps is not None and confs is not None and len(kps) > 10 and len(confs) > 10:
+        for idx in (9, 10):
+            if float(confs[idx]) >= 0.22 and float(kps[idx][0]) > 1.0 and float(kps[idx][1]) > 1.0:
+                points.append((int(kps[idx][0]), int(kps[idx][1])))
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    if len(points) < 2:
+        points = [
+            (int(x1 + 0.28 * bw), int(y1 + 0.42 * bh)),
+            (int(x1 + 0.72 * bw), int(y1 + 0.42 * bh)),
+        ]
+    pip_w = max(96, min(168, int(fw * 0.17)))
+    pip_h = max(72, min(126, int(fh * 0.23)))
+    gap = 18
+    left = max(8, (fw - (pip_w * 2 + gap)) // 2)
+    top = max(8, fh - pip_h - 10)
+    if top + pip_h > fh or left + pip_w * 2 + gap > fw:
+        return
+    color = (36, 36, 235) if alert else (70, 220, 80)
+    half = max(40, int(min(bw, bh) * 0.34))
+    sx = rw / float(max(1, fw))
+    sy = rh / float(max(1, fh))
+    for i, (cx, cy) in enumerate(points[:2]):
+        px, py = left + i * (pip_w + gap), top
+        rx, ry = int(cx * sx), int(cy * sy)
+        rhalf = max(28, int(half * sx))
+        sx1, sy1 = max(0, rx - rhalf), max(0, ry - rhalf)
+        sx2, sy2 = min(rw, rx + rhalf), min(rh, ry + rhalf)
+        crop = raw_frame[sy1:sy2, sx1:sx2]
+        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
+            continue
+        zoomed = cv2.resize(crop, (pip_w, pip_h), interpolation=cv2.INTER_LINEAR)
+        annotated[py:py + pip_h, px:px + pip_w] = zoomed
+        cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 3, cv2.LINE_AA)
+
+
 def highlight_body_evidence(
     body_crop: np.ndarray,
     bbox: Tuple[int, int, int, int],
@@ -324,14 +380,32 @@ class FallDetector:
         st.aspect_hist.append((now, aspect))
         st.head_hist.append((now, head_y))
 
+        # Shoulders above hips means the person is still upright. A wide box from
+        # outstretched arms is not a fall.
+        torso_upright = False
+        if kps is not None and confs is not None and len(kps) > KP_R_HIP and len(confs) > KP_R_HIP:
+            ok_j = [i for i in (KP_L_SHOULDER, KP_R_SHOULDER, KP_L_HIP, KP_R_HIP) if float(confs[i]) >= 0.35]
+            if len(ok_j) == 4:
+                sy = 0.5 * (float(kps[KP_L_SHOULDER][1]) + float(kps[KP_R_SHOULDER][1]))
+                hy = 0.5 * (float(kps[KP_L_HIP][1]) + float(kps[KP_R_HIP][1]))
+                sx = 0.5 * (float(kps[KP_L_SHOULDER][0]) + float(kps[KP_R_SHOULDER][0]))
+                hx = 0.5 * (float(kps[KP_L_HIP][0]) + float(kps[KP_R_HIP][0]))
+                torso_upright = (hy - sy) > 16.0 and (hy - sy) > abs(hx - sx) * 1.2
+
         # Track upright baseline when person is clearly standing
-        if aspect < 0.78 and bh > fh * 0.16:
-            st.standing_h = max(st.standing_h * 0.92, bh) if st.standing_h > 0 else bh
-            st.standing_head_y = head_y if st.standing_head_y <= 0 else (0.85 * st.standing_head_y + 0.15 * head_y)
+        if (aspect < 0.78 and bh > fh * 0.16) or torso_upright:
+            if aspect < 0.78 and bh > fh * 0.16:
+                st.standing_h = max(st.standing_h * 0.92, bh) if st.standing_h > 0 else bh
+                st.standing_head_y = head_y if st.standing_head_y <= 0 else (0.85 * st.standing_head_y + 0.15 * head_y)
             st.fall_started_at = 0.0
             st.still_anchor = None
             st.still_since = 0.0
             st.is_fallen = False
+            return {"alert": False, "fallen": False, "still_sec": 0.0}
+
+        # Never call a fall until this person was seen standing. A camera angle that
+        # always draws a wide box must not become "düşme / bayılma".
+        if st.standing_h < 20.0:
             return {"alert": False, "fallen": False, "still_sec": 0.0}
 
         # Check rapid aspect-ratio increase or head drop within last ~1.5s
@@ -344,10 +418,11 @@ class FallDetector:
             if now - ts <= 1.6:
                 prev_head_y = min(prev_head_y, hy)
 
-        ref_h = st.standing_h if st.standing_h > 20.0 else max(bh * 1.45, fh * 0.22)
-        aspect_jump = (aspect - prev_aspect) >= 0.40
-        head_dropped = (head_y - prev_head_y) >= (0.28 * ref_h)
-        is_horizontal = aspect >= 1.15
+        ref_h = st.standing_h
+        aspect_jump = (aspect - prev_aspect) >= 0.55
+        head_dropped = (head_y - prev_head_y) >= (0.34 * ref_h)
+        height_collapse = bh < 0.55 * st.standing_h
+        is_horizontal = aspect >= 1.45 and height_collapse
 
         if is_horizontal and (aspect_jump or head_dropped or st.fall_started_at > 0.0):
             if st.fall_started_at <= 0.0:

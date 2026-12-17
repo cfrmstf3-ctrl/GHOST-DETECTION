@@ -515,6 +515,9 @@ body { font-variant-numeric: tabular-nums; }
 .sw-shelf { background: var(--primary); }
 .sw-cash { background: var(--green); }
 .sw-excl { background: var(--red); }
+.sw-restr { background: #f97316; }
+.sw-loit { background: #a78bfa; }
+.sw-priv { background: #000; outline: 1px solid var(--muted); }
 
 /* Live/offline status dot used in camera pickers. */
 .sdot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; display: inline-block; vertical-align: 0; }
