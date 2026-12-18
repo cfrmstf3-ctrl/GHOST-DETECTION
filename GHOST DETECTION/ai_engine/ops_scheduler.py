@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 import urllib.error
 import urllib.request
 
+import vendor_signing
 from version import APP_VERSION
 
 
@@ -260,8 +261,12 @@ class EdgeOpsScheduler:
             try:
                 req = urllib.request.Request(
                     url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "User-Agent": f"GhostDetection-Heartbeat/{APP_VERSION}"},
+                    data=json.dumps({"store_id": payload.get("hwid", ""), "payload": payload}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": f"GhostDetection-Heartbeat/{APP_VERSION}",
+                        "X-Fleet-Token": str(cfg.get("heartbeat_token", "") or ""),
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=4.0) as resp:
@@ -292,10 +297,12 @@ class EdgeOpsScheduler:
         cfg = self._get_config() or {}
         url = str(cfg.get("update_manifest_url", "") or "").strip()
         utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if not url.startswith(("http://", "https://")):
+        if not url.startswith("https://"):
             with self._lock:
                 self.status["last_update_check_utc"] = utc_now
-                self.status["last_update_result"] = "Güncelleme sunucusu tanımlı değil (yerel mod)"
+                self.status["last_update_result"] = (
+                    "Güncelleme sunucusu tanımlı değil (yerel mod)" if not url else "Güncelleme adresi HTTPS olmalıdır; kontrol atlandı."
+                )
             return {"ok": True, "updated": [], "message": self.status["last_update_result"]}
 
         allowed_targets = {
@@ -309,11 +316,13 @@ class EdgeOpsScheduler:
         try:
             with urllib.request.urlopen(url, timeout=6.0) as resp:
                 manifest = json.loads(resp.read().decode("utf-8"))
+            if not vendor_signing.verify_manifest(manifest):
+                raise ValueError("model manifest satıcı imzası geçersiz")
             for item in manifest.get("models", []):
                 fname = Path(str(item.get("filename", ""))).name
                 dl_url = str(item.get("url", ""))
                 want_sha = str(item.get("sha256", "")).lower().strip()
-                if fname not in allowed_targets or not dl_url.startswith(("http://", "https://")) or len(want_sha) != 64:
+                if fname not in allowed_targets or not dl_url.startswith("https://") or len(want_sha) != 64:
                     continue
                 dst = self._models_dir / fname
                 if dst.is_file() and hashlib.sha256(dst.read_bytes()).hexdigest().lower() == want_sha:

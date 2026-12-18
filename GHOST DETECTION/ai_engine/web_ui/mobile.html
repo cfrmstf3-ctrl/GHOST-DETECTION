@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
   <meta name="theme-color" content="#6366f1">
   <link rel="manifest" href="/manifest.json">
-  <title>Ghost Detection — Personel Uyarıları</title>
+  <title>Ghost Detection Pro uyarıları</title>
   <link rel="icon" type="image/png" href="/web_assets/favicon.png">
   <link rel="stylesheet" href="/web_assets/style.css">
   <style>
     body { max-width: 520px; margin: 0 auto; padding: 14px; overflow-y: auto; }
     .m-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 4px 16px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
-    .m-alert { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-bottom: 14px; }
+    .m-alert { background: var(--card); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-bottom: 14px; }
     .m-alert.fresh { border-color: var(--rose); box-shadow: 0 0 0 2px rgba(225,29,72,.35); }
     .m-alert img, .m-alert video { width: 100%; max-height: 280px; object-fit: contain; background: #03050a; display: block; }
     .m-body { padding: 13px 14px; }
@@ -26,24 +26,25 @@
       <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection" style="width:38px;height:38px;object-fit:cover">
       <div>
         <div style="font-weight:800;font-size:15px" id="mStore">Ghost Detection Pro</div>
-        <div style="font-size:11.5px;color:var(--muted)" id="mDev">Personel PWA Bildirim Ekranı</div>
+        <div style="font-size:11.5px;color:var(--muted)" id="mDev">Personel uyarıları</div>
       </div>
     </div>
     <span class="pill pill-green" id="mStatus"><span class="dot"></span>Bağlanıyor</span>
   </div>
 
   <div class="card" id="pairCard" style="display:none">
-    <div class="card-title">Telefon Eşleştirme</div>
-    <div class="card-sub" style="margin-bottom:14px">Mağaza bilgisayarındaki QR kodu okutarak bağlanın; ekibinizin sizi görmesi için adınızı girin.</div>
-    <div class="field"><label>Adınız / Göreviniz</label><input class="input" id="devName" placeholder="Örn: Kasiyer Ahmet / Güvenlik 1"></div>
-    <div class="field"><label>Eşleştirme Kodu</label><input class="input" id="pairCode" placeholder="QR koddan otomatik dolar"></div>
-    <button class="btn btn-primary" style="width:100%" id="btnPair">Cihazı Bağla</button>
+    <div class="card-title">Telefonu eşleştir</div>
+    <div class="card-sub" style="margin-bottom:14px">Mağaza bilgisayarındaki kodu okutun. Adınız, uyarıyı üstlendiğinizde ekibe gösterilir.</div>
+    <div class="field"><label>Adınız</label><input class="input" id="devName" placeholder="Örn: Kasiyer Ahmet / Güvenlik 1"></div>
+    <div class="field"><label>Eşleştirme kodu</label><input class="input" id="pairCode" placeholder="QR koddan otomatik dolar"></div>
+    <button class="btn btn-primary" style="width:100%" id="btnPair">Eşleştir</button>
     <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
   <div id="alertsFeed"></div>
 
 <script>
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FA_REASONS = [
   'Müşteri kendi telefonunu/eşyasını koydu',
   'Ürünü rafa geri bıraktı',
@@ -135,11 +136,33 @@ async function doPair(code, name) {
 }
 document.getElementById('btnPair').onclick = () => doPair(document.getElementById('pairCode').value.trim(), document.getElementById('devName').value.trim());
 
+// Media/WebSocket URLs carry a 10-minute device-scoped ticket, never the long-lived device token.
+let mediaTicket = '', mediaTicketExp = 0, mediaTicketBase = '';
+async function ensureTicket(base) {
+  const now = Date.now() / 1000;
+  if (mediaTicket && mediaTicketBase === base && mediaTicketExp - now > 60) return mediaTicket;
+  const r = await fetch(`${base}/api/mobile/ticket`, { method: 'POST', headers: { 'X-Device-Token': devToken } });
+  if (r.status === 401) throw Object.assign(new Error('unpaired'), { unpaired: true });
+  const j = await r.json();
+  mediaTicket = j.ticket || ''; mediaTicketExp = j.expires_ts || 0; mediaTicketBase = base;
+  return mediaTicket;
+}
+setInterval(() => { if (devToken && activeBase) ensureTicket(activeBase).then(() => renderAlerts()).catch(() => {}); }, 8 * 60 * 1000);
+
 async function connectMobileWS() {
   if (activeWs) { try { activeWs.close(); } catch {} activeWs = null; }
   const base = await resolveWorkingBase(2400);
   const wsBase = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
-  const ws = new WebSocket(`${wsBase}/ws/mobile?device_token=${encodeURIComponent(devToken)}`);
+  let ticket = '';
+  try { ticket = await ensureTicket(base); }
+  catch (e) {
+    if (e.unpaired) {
+      localStorage.removeItem('ghost_device_token'); devToken = '';
+      document.getElementById('pairCard').style.display = 'block'; return;
+    }
+    setTimeout(connectMobileWS, 2500); return;
+  }
+  const ws = new WebSocket(`${wsBase}/ws/mobile?ticket=${encodeURIComponent(ticket)}`);
   activeWs = ws;
   ws.onopen = () => {
     const s = document.getElementById('mStatus');
@@ -187,14 +210,14 @@ async function connectMobileWS() {
 }
 
 window.claimAlert = async id => {
-  await fetch(`${activeBase}/alerts/${id}/claim?device_token=${encodeURIComponent(devToken)}`, {
+  await fetch(`${activeBase}/alerts/${id}/claim`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
     body: JSON.stringify({ staff_name: devName }),
   });
 };
 
 window.sendVerdict = async (id, verdict, reason='') => {
-  await fetch(`${activeBase}/alerts/${id}/feedback?device_token=${encodeURIComponent(devToken)}`, {
+  await fetch(`${activeBase}/alerts/${id}/feedback`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Device-Token': devToken},
     body: JSON.stringify({ verdict, reason }),
   });
@@ -208,42 +231,42 @@ window.sendFalseAlarm = id => {
 function renderAlerts(freshId='') {
   const root = document.getElementById('alertsFeed');
   if (!alerts.length) {
-    root.innerHTML = '<div class="card" style="text-align:center;padding:36px 18px;color:var(--muted)">Henüz uyarı yok. Şüpheli bir hareket olduğunda 10 sn yeşil odak klibiyle birlikte anında bildirim düşecektir.</div>';
+    root.innerHTML = '<div class="card" style="text-align:center;padding:36px 18px;color:var(--muted)">Uyarı yok. Şüpheli bir hareket algılandığında kanıt klibiyle birlikte burada görünür.</div>';
     return;
   }
   root.innerHTML = alerts.slice(0, 20).map(a => {
-    const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `${activeBase}/media/alert/${a.id}/body.jpg?device_token=${encodeURIComponent(devToken)}`;
-    const vidSrc = `${activeBase}/media/alert/${a.id}/video.mp4?device_token=${encodeURIComponent(devToken)}`;
+    const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `${activeBase}/media/alert/${esc(a.id)}/body.jpg?ticket=${encodeURIComponent(mediaTicket)}`;
+    const vidSrc = `${activeBase}/media/alert/${esc(a.id)}/video.mp4?ticket=${encodeURIComponent(mediaTicket)}`;
     const stLbl = a.status === 'caught' ? 'Doğrulandı' : (a.status === 'keep_evidence' ? 'Kanıt Saklandı' : (a.status === 'false_alarm' ? 'Yanlış Alarm' : 'Çıkışta Kontrol'));
     const stCls = (a.status === 'caught' || a.status === 'keep_evidence') ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red');
-    const caseTag = a.case_id ? `<span class="pill pill-violet">${a.case_id}${a.case_alert_count > 1 ? ' (' + a.case_alert_count + ' olay)' : ''}</span>` : '';
+    const caseTag = a.case_id ? `<span class="pill pill-violet">${esc(a.case_id)}${a.case_alert_count > 1 ? ' (' + a.case_alert_count + ' olay)' : ''}</span>` : '';
     return `
       <div class="m-alert ${a.id === freshId ? 'fresh' : ''}">
         <img src="${imgSrc}" onerror="this.style.display='none'">
         <div class="m-body">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <b>${a.camera_name || 'Kamera'} • %${Math.round(a.confidence || 0)}</b>
+            <b>${esc(a.camera_name || 'Kamera')} • %${Math.round(a.confidence || 0)}</b>
             <div style="display:flex;gap:5px">${caseTag}<span class="pill ${stCls}">${stLbl}</span></div>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin:4px 0 6px">${a.timestamp} • ${a.reason || ''}</div>
+          <div style="font-size:12px;color:var(--muted);margin:4px 0 6px">${esc(a.timestamp)} • ${esc(a.reason || '')}</div>
 
           <div class="claim-bar ${a.claimed_by ? 'taken' : ''}">
             ${a.claimed_by
-              ? `<span>✓ ${a.claimed_by} ilgileniyor (${a.claimed_at || ''})</span>`
-              : `<span>Ekip henüz üstlenmedi</span><button class="btn btn-primary btn-sm" onclick="claimAlert('${a.id}')">Ben İlgileniyorum</button>`}
+              ? `<span>${esc(a.claimed_by)} ilgileniyor (${esc(a.claimed_at || '')})</span>`
+              : `<span>Henüz üstlenen yok</span><button class="btn btn-primary btn-sm" onclick="claimAlert('${esc(a.id)}')">Üstlen</button>`}
           </div>
 
           ${a.video_status === 'ready'
             ? `<video controls playsinline preload="metadata" style="border-radius:8px;margin-top:6px" src="${vidSrc}"></video>`
-            : `<div style="font-size:11.5px;color:var(--amber);margin:6px 0">10 sn yeşil odak klibi hazırlanıyor (5 sn)…</div>`}
+            : `<div style="font-size:11.5px;color:var(--amber);margin:6px 0">Kanıt klibi hazırlanıyor.</div>`}
 
           <div class="m-actions">
-            <button class="btn btn-success btn-sm" onclick="sendVerdict('${a.id}','confirmed')" ${a.status==='caught'?'disabled':''}>Hırsızlık Doğrulandı</button>
-            <button class="btn btn-primary btn-sm" onclick="sendVerdict('${a.id}','keep_evidence')" ${a.keep_evidence?'disabled':''}>Kanıt Olarak Sakla</button>
+            <button class="btn btn-success btn-sm" onclick="sendVerdict('${esc(a.id)}','confirmed')" ${a.status==='caught'?'disabled':''}>Doğrulandı</button>
+            <button class="btn btn-primary btn-sm" onclick="sendVerdict('${esc(a.id)}','keep_evidence')" ${a.keep_evidence?'disabled':''}>Kanıtı sakla</button>
           </div>
           <div style="display:flex;gap:6px;margin-top:8px">
-            <select class="select" id="fa_${a.id}" style="padding:7px 9px;font-size:12px">${FA_REASONS.map(r => `<option>${r}</option>`).join('')}</select>
-            <button class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="sendFalseAlarm('${a.id}')">Yanlış Alarm</button>
+            <select class="select" id="fa_${esc(a.id)}" style="padding:7px 9px;font-size:12px">${FA_REASONS.map(r => `<option>${esc(r)}</option>`).join('')}</select>
+            <button class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="sendFalseAlarm('${esc(a.id)}')">Yanlış alarm</button>
           </div>
         </div>
       </div>`;

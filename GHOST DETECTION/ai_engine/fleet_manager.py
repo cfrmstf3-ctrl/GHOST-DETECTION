@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import secrets
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -63,13 +64,26 @@ class MultiStoreFleetManager:
         tmp.write_text(json.dumps({"stores": self._stores}, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
-    def ingest_heartbeat(self, store_id: str, payload: Dict[str, Any], is_local: bool = False) -> Dict[str, Any]:
-        """Record text-only store telemetry and return any pending store-specific desired config."""
+    def ingest_heartbeat(
+        self, store_id: str, payload: Dict[str, Any], is_local: bool = False, fleet_token: str = ""
+    ) -> Dict[str, Any]:
+        """Record text-only store telemetry and return any pending store-specific desired config.
+
+        Remote stores must be registered by an admin first and present that store's
+        `fleet_token`; unknown IDs or wrong tokens are rejected (no auto-registration).
+        """
         sid = str(store_id or payload.get("hwid") or "").strip()
         if not sid:
             return {"ok": False, "error": "store_id gerekli"}
         now_ts = time.time()
         with self._lock:
+            if not is_local:
+                entry = self._stores.get(sid)
+                expected = str((entry or {}).get("fleet_token") or "")
+                if entry is None or entry.get("is_local") or not expected or not secrets.compare_digest(
+                    str(fleet_token or ""), expected
+                ):
+                    return {"ok": False, "error": "Yetkisiz mağaza heartbeat'i", "unauthorized": True}
             cur = self._stores.get(sid, {
                 "store_id": sid,
                 "store_name": str(payload.get("store_name") or "Mağaza"),
@@ -143,6 +157,8 @@ class MultiStoreFleetManager:
             })
             entry["store_name"] = (store_name or sid).strip()[:80]
             entry["location"] = (location or "").strip()[:80]
+            if not entry.get("fleet_token"):
+                entry["fleet_token"] = secrets.token_urlsafe(24)
             if initial_config:
                 clean = {k: v for k, v in initial_config.items() if k in ALLOWED_STORE_CONFIG_KEYS}
                 if clean:
@@ -197,6 +213,7 @@ class MultiStoreFleetManager:
                 else:
                     item["status"] = "pending"
                 item["video_transport"] = "local_only"
+                item["has_fleet_token"] = bool(item.pop("fleet_token", ""))
                 item["version_up_to_date"] = item.get("version") == APP_VERSION
                 out.append(item)
             out.sort(key=lambda x: (not bool(x.get("is_local")), x.get("store_name", "")))

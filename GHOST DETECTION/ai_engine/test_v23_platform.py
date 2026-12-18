@@ -22,19 +22,27 @@ sys.path.insert(0, str(ENGINE_DIR))
 
 from alert_store import AlertStore
 from app_storage import APP_VERSION as STORAGE_VERSION, ConfigStore, load_or_create_api_token
-import auth_rbac
-from auth_rbac import DEFAULT_ADMIN_USER, LOOPBACK_CLIENT, RBACAuditManager, _hash_password
+from auth_rbac import DEFAULT_ADMIN_USER, DEFAULT_STAFF_USER, RBACAuditManager, read_initial_credentials
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
-import ed25519_pure
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore, build_service_health, build_store_camera_performance_report, run_step_by_step_diagnostics
-import license_manager
-from license_manager import verify_signed_license_key
+from license_manager import LicenseLedger, generate_signed_license_key, verify_signed_license_key
 from store_calibrator import StoreAutoCalibrator
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
 from video_lab import VideoLabManager
+import vendor_signing
+
+
+def _use_ephemeral_vendor_key() -> None:
+    """Tests sign with a throwaway Ed25519 pair; the real vendor key never leaves the vendor PC."""
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    os.environ["GHOST_VENDOR_PRIVATE_KEY"] = base64.b64encode(key.private_bytes_raw()).decode("ascii")
+    vendor_signing.VENDOR_PUBLIC_KEY_B64 = base64.b64encode(key.public_key().public_bytes_raw()).decode("ascii")
 
 
 def test_single_source_version_consistency() -> None:
@@ -52,210 +60,451 @@ def test_single_source_version_consistency() -> None:
     print(f"TEST_VERSION_CONSISTENCY_OK: {APP_VERSION}")
 
 
-ADMIN_TEST_PASS = "Magaza-Yonetici-2027"
-STAFF_TEST_PASS = "Personel2027x"
+def test_installer_ships_every_runtime_module() -> None:
+    """Every local module reachable from server.py at import time must be in the Inno Setup file list."""
+    import ast
+
+    iss = (APP_ROOT / "installer" / "GhostDetection.iss").read_text(encoding="utf-8")
+    shipped = set(re.findall(r"ai_engine\\([A-Za-z0-9_]+)\.py", iss))
+    local = {p.stem for p in ENGINE_DIR.glob("*.py")}
+    seen, todo = set(), ["server"]
+    while todo:
+        mod = todo.pop()
+        path = ENGINE_DIR / f"{mod}.py"
+        if mod in seen or not path.is_file():
+            continue
+        seen.add(mod)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # Only module-level imports: lazy imports inside functions belong to optional tooling paths.
+        for node in tree.body:
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module.split(".")[0]]
+            todo.extend(n for n in names if n in local and n not in seen)
+    missing = sorted(seen - shipped)
+    assert not missing, f"Installer is missing runtime modules: {missing}"
+    print("TEST_INSTALLER_MODULES_OK")
 
 
-def test_rbac_bootstrap_must_change_and_audit_log() -> None:
+def test_rbac_auth_and_audit_log() -> None:
     with tempfile.TemporaryDirectory() as td:
         mgr = RBACAuditManager(Path(td))
-        # Fresh install: admin exists but has NO usable password; nothing logs in.
-        assert mgr.is_bootstrap_required() is True
-        assert mgr.authenticate(DEFAULT_ADMIN_USER, "") is None
-        for legacy in ("Sm107138uu", "personel123"):
-            assert mgr.authenticate(DEFAULT_ADMIN_USER, legacy) is None
-            assert mgr.authenticate("personel", legacy) is None
-
-        # Weak / legacy passwords are rejected at bootstrap
-        assert mgr.bootstrap_admin("kisa1")["ok"] is False
-        assert mgr.bootstrap_admin("sadeceharfler")["ok"] is False
-        assert mgr.bootstrap_admin("Sm107138uu")["ok"] is False
-        assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
-        assert mgr.bootstrap_admin("Baska-Sifre-2027")["ok"] is False  # only once
-        assert mgr.is_bootstrap_required() is False
-
-        admin_s = mgr.authenticate(DEFAULT_ADMIN_USER, ADMIN_TEST_PASS, client_ip=LOOPBACK_CLIENT)
-        assert admin_s is not None and admin_s["role"] == "admin" and admin_s["must_change"] is False
+        creds = read_initial_credentials(Path(td))
+        assert creds is not None and len(creds[DEFAULT_ADMIN_USER]) >= 10
+        # No hard-coded default password is accepted
+        assert mgr.authenticate(DEFAULT_ADMIN_USER, "Sm107138uu") is None
+        assert mgr.authenticate(DEFAULT_ADMIN_USER, "wrong_pass") is None
+        admin_s = mgr.authenticate(DEFAULT_ADMIN_USER, creds[DEFAULT_ADMIN_USER])
+        assert admin_s is not None and admin_s["role"] == "admin"
+        assert admin_s["must_change_password"] is True
         assert mgr.verify_session(admin_s["token"])["username"] == "admin"
+
+        # Forced first-login password change; weak passwords rejected
+        assert mgr.change_password(DEFAULT_ADMIN_USER, creds[DEFAULT_ADMIN_USER], "short")["ok"] is False
+        assert mgr.change_password(DEFAULT_ADMIN_USER, creds[DEFAULT_ADMIN_USER], "NewAdminPass#2026")["ok"] is True
+        assert mgr.verify_session(admin_s["token"])["must_change_password"] is False
+        assert DEFAULT_ADMIN_USER not in (read_initial_credentials(Path(td)) or {})
+
+        staff_s = mgr.authenticate(DEFAULT_STAFF_USER, creds[DEFAULT_STAFF_USER])
+        assert staff_s is not None and staff_s["role"] == "staff"
         assert mgr.has_permission("admin", "license_manage") is True
         assert mgr.has_permission("staff", "license_manage") is False
         assert mgr.has_permission("staff", "alert_feedback") is True
 
-        # Password set by the admin for someone else -> must be changed at first login
-        assert mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password="kisa", actor="admin")["ok"] is False
-        up = mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password=STAFF_TEST_PASS, actor="admin")
+        up = mgr.upsert_user("guvenlik1", "Mehmet K.", "staff", password="StrongPass1", actor="admin")
         assert up["ok"] is True
-        staff_s = mgr.authenticate("guvenlik1", STAFF_TEST_PASS)
-        assert staff_s is not None and staff_s["must_change"] is True
-        assert mgr.change_password(staff_s["token"], "yanlis", "Yeni-Sifre-99")["ok"] is False
-        assert mgr.change_password(staff_s["token"], STAFF_TEST_PASS, STAFF_TEST_PASS)["ok"] is False
-        assert mgr.change_password(staff_s["token"], STAFF_TEST_PASS, "Yeni-Sifre-99")["ok"] is True
-        assert mgr.verify_session(staff_s["token"])["must_change"] is False
+        assert mgr.authenticate("guvenlik1", "StrongPass1") is not None
 
-        # The main admin account cannot be deactivated / demoted
-        assert mgr.upsert_user("admin", "X", "staff", actor="admin")["ok"] is False
+        # Brute-force lockout: 5 failures lock the account, even the right password is refused
+        for _ in range(5):
+            assert mgr.authenticate("guvenlik1", "Wrong-Guess-1", client_ip="203.0.113.7") is None
+        assert mgr.lockout_remaining("guvenlik1", "203.0.113.7") > 0
+        assert mgr.authenticate("guvenlik1", "StrongPass1", client_ip="203.0.113.7") is None
 
-        audit = mgr.list_audit(limit=50)
+        audit = mgr.list_audit(limit=20)
         actions = [e["action"] for e in audit]
-        for expected in ("auth.login_failed", "auth.login", "auth.bootstrap", "user.upsert", "auth.password_changed"):
-            assert expected in actions, expected
-    print("TEST_RBAC_BOOTSTRAP_AND_AUDIT_OK")
+        assert "auth.login_failed" in actions
+        assert "auth.login" in actions
+        assert "user.upsert" in actions
+    print("TEST_RBAC_AND_AUDIT_OK")
 
 
-def test_legacy_default_passwords_are_disabled_on_upgrade() -> None:
+def test_mobile_pair_code_single_use_and_media_tickets() -> None:
+    import system_setup
+    from system_setup import PairedDeviceManager
+
     with tempfile.TemporaryDirectory() as td:
-        db = Path(td) / "rbac_audit.db"
-        # Simulate a v2.3.0 database seeded with the public default passwords.
-        conn = sqlite3.connect(str(db))
-        conn.executescript(
-            "CREATE TABLE users (username TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL, "
-            "salt_hex TEXT NOT NULL, pass_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, "
-            "created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL);"
-        )
-        for uname, role, pw in (("admin", "admin", "Sm107138uu"), ("personel", "staff", "personel123"), ("kasa1", "staff", "KendiSifrem42")):
-            salt, h = _hash_password(pw)
-            conn.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?, 1, 'x', 'x')", (uname, uname, role, salt, h))
-        conn.commit()
-        conn.close()
+        mgr = PairedDeviceManager(Path(td))
+        code = mgr.get_pair_info()["pair_code"]
+        dev = mgr.pair_device(code, "Tel 1", "10.0.0.5")
+        assert dev is not None
+        # Leaked/old QR link cannot enrol a second phone
+        assert mgr.pair_device(code, "Saldirgan", "203.0.113.9") is None
+        assert all("token" not in d for d in mgr.get_pair_info()["devices"])
 
-        mgr = RBACAuditManager(Path(td))
-        assert mgr.authenticate("admin", "Sm107138uu") is None
-        assert mgr.authenticate("personel", "personel123") is None
-        assert mgr.is_bootstrap_required() is True  # owner must set a new one from the store PC
-        users = {u["username"]: u for u in mgr.list_users()}
-        assert users["personel"]["active"] is False
-        # Accounts with their own (non-default) password keep working
-        assert mgr.authenticate("kasa1", "KendiSifrem42") is not None
-        assert "auth.legacy_password_disabled" in [e["action"] for e in mgr.list_audit(limit=20)]
-    print("TEST_LEGACY_DEFAULT_PASSWORDS_DISABLED_OK")
+        # Expired code is refused and rotated
+        code2 = mgr.get_pair_info()["pair_code"]
+        mgr._state["pair_code_ts"] -= system_setup.PAIR_CODE_TTL_SEC + 5
+        assert mgr.pair_device(code2, "Gec", "10.0.0.6") is None
+        assert mgr.get_pair_info()["pair_code"] != code2
+
+        # Short-lived, device-scoped media tickets
+        t = mgr.issue_media_ticket(dev["token"])
+        assert t is not None and dev["token"] not in t["ticket"]
+        assert mgr.verify_media_ticket(t["ticket"])["id"] == dev["id"]
+        dev_id, exp, sig = t["ticket"].split(".")
+        assert mgr.verify_media_ticket(f"{dev_id}.{int(exp) + 999}.{sig}") is None
+        assert mgr.verify_media_ticket(f"{dev_id}.{int(time.time()) - 1}.{sig}") is None
+        assert mgr.issue_media_ticket("bogus") is None
+        mgr.remove_device(dev["id"])
+        assert mgr.verify_media_ticket(t["ticket"]) is None
+    print("TEST_MOBILE_PAIRING_AND_TICKETS_OK")
 
 
-def test_login_throttle_locks_brute_force() -> None:
+def test_camera_autoconnect_finds_nvr_channels_with_credentials() -> None:
+    from camera_autoconnect import find_all_cameras, merge_into_config
+
+    live = {
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/102",
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/202",
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/401",
+        "rtsp://192.168.1.60:554/stream2",
+    }
+    calls = []
+
+    def fake_probe(url: str, timeout: float) -> dict:
+        calls.append(url)
+        return {"ok": url in live, "preview_jpeg_base64": ""}
+
+    devices = [
+        {"ip": "192.168.1.50", "port": 554, "brand": "Generic ONVIF/RTSP"},  # brand unknown -> tries patterns
+        {"ip": "192.168.1.60", "port": 554, "brand": "Generic ONVIF/RTSP"},  # no-auth single camera
+        {"ip": "192.168.1.70", "port": 554, "brand": "Dahua"},               # wrong password -> unreachable
+    ]
+    res = find_all_cameras(
+        "admin", "Kamera!23", max_channels=4, include_local=False, probe=fake_probe, network_devices=devices, prefer_main=False
+    )
+    srcs = [c["source"] for c in res["cameras"]]
+    assert srcs[:3] == [
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/102",
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/202",
+        "rtsp://admin:Kamera%2123@192.168.1.50:554/Streaming/Channels/401",  # sub failed -> main stream
+    ]
+    assert "rtsp://192.168.1.60:554/stream2" in srcs
+    assert [u["ip"] for u in res["unreachable"]] == ["192.168.1.70"]
+    # Never guesses passwords: only the operator-supplied credentials appear in probed URLs
+    assert all("@" not in u or "admin:Kamera%2123@" in u for u in calls)
+
+    cfg, added = merge_into_config({"source": "0", "camera_name": "Kamera 1", "extra_cameras": ""}, res["cameras"])
+    assert added == 4 and cfg["source"].endswith("/Streaming/Channels/102") and cfg["extra_cameras"].count("\n") == 2
+    # Default (prefer_main=True): full-resolution main stream first for zoom/pose crops
+    res_main = find_all_cameras(
+        "admin", "Kamera!23", max_channels=2, include_local=False,
+        probe=lambda u, t: {"ok": "/Streaming/Channels/" in u and u.endswith("01")}, network_devices=devices[:1],
+    )
+    assert [c["source"][-3:] for c in res_main["cameras"]] == ["101", "201"]
+    print("TEST_CAMERA_AUTOCONNECT_OK")
+
+
+def test_zone_zoom_finds_distant_person_and_maps_coordinates() -> None:
+    from fast_backend import NativeResult, _BoxesResult, _KeypointsResult
+    from zone_zoom import zone_zoom_pass, zoom_rect_for_zone
+
+    raw = np.zeros((1080, 1920, 3), np.uint8)
+    work_shape = (540, 960)  # work frame is half size
+    # Full-frame pass found one person far from the shelf, missed the small one at the shelf.
+    main = NativeResult(
+        _BoxesResult(np.array([[10, 10, 60, 160]], np.float32), np.array([0.9], np.float32), np.array([0], np.float32)),
+        {0: "person"}, work_shape,
+        keypoints=_KeypointsResult(np.zeros((1, 17, 2), np.float32), np.full((1, 17), 0.6, np.float32)),
+    )
+    zone = [0.60, 0.40, 0.80, 0.60]  # normalized shelf rect
+    rect = zoom_rect_for_zone(zone, 1920, 1080)
+    assert rect is not None and rect[0] < 0.60 * 1920 and rect[2] > 0.80 * 1920  # padded
+    calls = []
+
+    def fake_predict(crop):
+        calls.append(crop.shape)
+        kxy = np.tile(np.array([[50.0, 60.0]], np.float32), (17, 1))[None]
+        return [NativeResult(
+            _BoxesResult(np.array([[40, 30, 80, 150]], np.float32), np.array([0.7], np.float32), np.array([0], np.float32)),
+            {0: "person"}, crop.shape[:2],
+            keypoints=_KeypointsResult(kxy, np.full((1, 17), 0.8, np.float32)),
+        )]
+
+    merged, ran = zone_zoom_pass(fake_predict, raw, work_shape, main, [zone])
+    assert ran == 1 and calls[0][:2] == (rect[3] - rect[1], rect[2] - rect[0])  # crop taken from full-res raw
+    boxes = merged.boxes.xyxy.cpu().numpy()
+    assert len(boxes) == 2  # distant shopper added
+    assert np.allclose(boxes[1], [(40 + rect[0]) / 2, (30 + rect[1]) / 2, (80 + rect[0]) / 2, (150 + rect[1]) / 2])
+    assert np.allclose(merged.keypoints.xy.cpu().numpy()[1][0], [(50 + rect[0]) / 2, (60 + rect[1]) / 2])
+
+    # Same person seen in both passes is not duplicated; better keypoints win.
+    main2 = NativeResult(
+        _BoxesResult(boxes[1:2].copy(), np.array([0.5], np.float32), np.array([0], np.float32)),
+        {0: "person"}, work_shape,
+        keypoints=_KeypointsResult(np.zeros((1, 17, 2), np.float32), np.full((1, 17), 0.3, np.float32)),
+    )
+    merged2, _ = zone_zoom_pass(fake_predict, raw, work_shape, main2, [zone])
+    assert len(merged2.boxes) == 1 and float(merged2.keypoints.conf.cpu().numpy()[0].mean()) > 0.7
+    # A shelf zone covering most of the frame gives no zoom benefit -> skipped.
+    assert zoom_rect_for_zone([0.0, 0.0, 0.95, 0.95], 1920, 1080) is None
+    print("TEST_ZONE_ZOOM_OK")
+
+
+def test_auto_calibration_is_bounded_and_respects_missed_thefts() -> None:
     with tempfile.TemporaryDirectory() as td:
-        mgr = RBACAuditManager(Path(td))
-        assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
-        attacker = "203.0.113.7"
-        for _ in range(auth_rbac.MAX_FAILURES_PER_CLIENT):
-            assert mgr.authenticate("admin", "tahmin123", client_ip=attacker) is None
-        # Locked: even the correct password is refused from that client
-        assert mgr.login_retry_after("admin", attacker) > 0
-        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip=attacker) is None
-        # Other clients and the store PC itself are unaffected
-        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip="198.51.100.9") is not None
+        root = Path(td)
+        cal = StoreAutoCalibrator(root / "config", root / "alerts")
+        advisor = CalibrationAdvisor(cal, root / "config")
+        # 20 alerts on "Reyon 1", 85% false alarms -> proposal wants a big tightening
+        for k in range(20):
+            cal.record_verdict(f"a{k}", "false_alarm" if k < 17 else "confirmed", alert_record={"camera_name": "Reyon 1", "confidence": 70})
+        for k in range(20):
+            cal.record_verdict(f"b{k}", "false_alarm" if k < 17 else "confirmed", alert_record={"camera_name": "Kasa", "confidence": 70})
+        t0 = 1_800_000_000.0
+        r1 = advisor.auto_apply({"Kasa": 3}, now_ts=t0)
+        assert r1["applied"] is True
+        assert r1["cameras"]["Reyon 1"]["threshold_offset"] == 0.03      # one bounded step, not the full jump
+        assert r1["cameras"]["Kasa"]["threshold_offset"] <= 0.0           # missed thefts: never tightened
+        assert advisor.auto_apply({}, now_ts=t0 + 3600)["applied"] is False  # at most once per day
+        for day in range(1, 10):
+            advisor.auto_apply({}, now_ts=t0 + day * 86400 + 1)
+        assert cal.get_threshold_offset("Reyon 1") <= CalibrationAdvisor.AUTO_MAX_TIGHTEN  # hard ceiling
+        assert advisor.rollback(actor="admin")["ok"] is True             # every automatic step is reversible
+    print("TEST_AUTO_CALIBRATION_OK")
 
-        # Distributed guessing from many IPs locks remote logins for that user...
-        for i in range(auth_rbac.MAX_FAILURES_PER_USER):
-            mgr.authenticate("admin", "tahmin123", client_ip=f"10.9.{i}.1")
-        assert mgr.login_retry_after("admin", "192.0.2.50") > 0
-        # ...but never the owner sitting at the store PC
-        assert mgr.login_retry_after("admin", LOOPBACK_CLIENT) == 0
-        assert mgr.authenticate("admin", ADMIN_TEST_PASS, client_ip=LOOPBACK_CLIENT) is not None
-    print("TEST_LOGIN_THROTTLE_OK")
 
+def test_exit_without_checkout_rule() -> None:
+    from decision_engine import ZoneMaskManager
+    from exit_trajectory import ExitWithoutCheckoutRule
 
-def test_vendor_developer_master_admin() -> None:
-    """A hash-only vendor admin logs in on any store, stays invisible to the store user list, and
-    is rejected on a wrong password. The plaintext never touches source or the per-store DB."""
+    def walk(rule, tid, steps):
+        fired = None
+        for t, shelf, till, exit_, ev in steps:
+            r = rule.update("Kamera 1", tid, t, at_shelf=shelf, in_cashier=till, in_exit=exit_, evidence=ev)
+            fired = fired or r
+        return fired
+
+    rule = ExitWithoutCheckoutRule(evidence_threshold=0.5, min_shelf_dwell_sec=1.0)
+    # 1) Took something (video model 0.7 while at shelf), skipped the till, walked to the exit -> alert once
+    thief = [(0.0, True, False, False, 0.1), (1.5, True, False, False, 0.7), (4.0, False, False, False, 0.2), (9.0, False, False, True, 0.1)]
+    hit = walk(rule, 1, thief)
+    assert hit is not None and hit["evidence"] == 0.7
+    assert rule.update("Kamera 1", 1, 9.5, at_shelf=False, in_cashier=False, in_exit=True, evidence=0.1) is None  # only once
+    # 2) Same, but paid at the till first -> no alert
+    payer = [(0.0, True, False, False, 0.1), (1.5, True, False, False, 0.7), (5.0, False, True, False, 0.0), (9.0, False, False, True, 0.0)]
+    assert walk(rule, 2, payer) is None
+    # 3) Browsed the shelf, nothing suspicious, left -> no alert (empty-handed customers are not flagged)
+    browser = [(0.0, True, False, False, 0.1), (2.0, True, False, False, 0.2), (8.0, False, False, True, 0.1)]
+    assert walk(rule, 3, browser) is None
+    # 4) Walked past the shelf for 0.3 s only -> not an engagement
+    passer = [(0.0, True, False, False, 0.9), (0.3, False, False, False, 0.9), (5.0, False, False, True, 0.9)]
+    assert walk(rule, 4, passer) is None
+    # 5) Shelf dwell triggers the video model periodically (rate-limited), regardless of first-stage cues
+    r2 = ExitWithoutCheckoutRule(temporal_trigger_every_sec=3.0)
+    r2.update("Kamera 1", 7, 0.0, at_shelf=True, in_cashier=False, in_exit=False, evidence=0.0)
+    assert r2.wants_temporal("Kamera 1", 7, 0.5) is False   # not long enough yet
+    r2.update("Kamera 1", 7, 1.2, at_shelf=True, in_cashier=False, in_exit=False, evidence=0.0)
+    assert r2.wants_temporal("Kamera 1", 7, 1.2) is True
+    assert r2.wants_temporal("Kamera 1", 7, 2.0) is False   # rate limit
+    r2.update("Kamera 1", 7, 4.5, at_shelf=True, in_cashier=False, in_exit=False, evidence=0.0)
+    assert r2.wants_temporal("Kamera 1", 7, 4.5) is True
+
     with tempfile.TemporaryDirectory() as td:
-        vfile = Path(td) / "vendor_admin.json"
-        salt_hex, pass_hash = auth_rbac._hash_password("vendor-master-pass-9z")
-        vfile.write_text(
-            json.dumps({"username": "KPOJK", "display_name": "Gelistirici", "salt_hex": salt_hex, "pass_hash": pass_hash}),
-            encoding="utf-8",
-        )
-        original = auth_rbac.VENDOR_ADMIN_FILE
-        auth_rbac.VENDOR_ADMIN_FILE = vfile
+        zm = ZoneMaskManager(path=Path(td) / "zones.json")
+        zm.set_zone("Kamera 1", "cikis", [[[0.8, 0.0], [1.0, 0.0], [1.0, 1.0], [0.8, 1.0]]])
+        assert len(zm.get_exit_polygons("Kamera 1", 100, 100)) == 1
+        assert ZoneMaskManager(path=Path(td) / "zones.json").get_exit_polygons("Kamera 1", 100, 100)  # persisted
+    print("TEST_EXIT_RULE_OK")
+
+
+def test_alert_levels_alarm_vs_panel_only_suspect() -> None:
+    from types import SimpleNamespace
+    from detector import ShopliftingDetector
+    from server_state import ServerRuntimeState
+
+    det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det._profile_key = "balanced"
+    det._active_camera_name = "Kamera 1"
+    det.temporal_verifier = SimpleNamespace(available=True)
+    det.config = SimpleNamespace(sensitivity=0.65)  # medium -> temporal confirmation 0.60
+    det.calibrator = SimpleNamespace(get_threshold_offset=lambda cam: 0.0)
+    lvl = det._alert_level
+    assert lvl("exit_without_checkout", {}) == "alarm"
+    assert lvl("bag_rule+temporal", {}) == "alarm"
+    assert lvl("visual_sustained", {"t_shop": 0.70, "s_peak": 0.80}) == "alarm"         # video model + crop model
+    assert lvl("visual_sustained+temporal", {"t_shop": 0.62, "s_peak": 0.80}) == "suspect"  # crop model only
+    assert lvl("pose_rule+temporal", {"t_shop": 0.66}) == "alarm"
+    det._profile_key = "eco"                                                              # no video model on eco
+    assert lvl("visual_hit", {"t_shop": 0.9, "s_peak": 0.9}) == "suspect"
+
+    pushed = []
+    st = ServerRuntimeState()
+    st.firebase_bridge = SimpleNamespace(configured=True, send_alert_async=lambda **kw: pushed.append(kw["alert"]["id"]))
+    st.device_mgr = SimpleNamespace(get_all_fcm_tokens=lambda: ["tok"])
+    st.broadcast_alert_sync({"id": "s1", "level": "suspect"})
+    st.broadcast_alert_sync({"id": "a1", "level": "alarm"})
+    st.broadcast_alert_sync({"id": "old"})                                                # pre-level events still push
+    assert pushed == ["a1", "old"]
+
+    with tempfile.TemporaryDirectory() as td:
+        store = AlertStore(Path(td))
+        store.save_alert({"id": "s1", "timestamp": "t", "camera_name": "K", "track_id": 1, "confidence": 70, "reason": "r", "level": "suspect"})
+        store.save_alert({"id": "a1", "timestamp": "t", "camera_name": "K", "track_id": 2, "confidence": 90, "reason": "r"})
+        assert {r["id"]: r["level"] for r in store.load_recent()} == {"s1": "suspect", "a1": "alarm"}
+    print("TEST_ALERT_LEVELS_OK")
+
+
+def test_camera_pacing_merges_track_churn_and_limits_phone_pushes() -> None:
+    from types import SimpleNamespace
+    from detector import ShopliftingDetector
+
+    det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det._active_camera_name = "Kamera 1"
+    det.config = SimpleNamespace(camera_name="Kamera 1")
+    det._camera_alert_times = {}
+    pace = det._camera_paced_level
+    assert pace("alarm", 100.0) == "alarm"
+    assert pace("suspect", 104.0) is None        # same incident re-fired under a new track ID
+    assert pace("alarm", 106.0) is None          # second push inside a minute -> panel, merged
+    assert pace("alarm", 130.0) == "suspect"     # later in the minute: panel only
+    assert pace("alarm", 161.0) == "alarm"       # a minute after the last push
+    det._active_camera_name = "Kamera 2"
+    assert pace("alarm", 162.0) == "alarm"       # other cameras are paced on their own
+    det._active_camera_name = "Kamera 1"
+    assert pace("alarm", 5.0) == "alarm"         # clock went back (new lab video): start fresh
+    print("TEST_CAMERA_PACING_OK")
+
+
+def test_training_package_has_labelled_clips_without_faces() -> None:
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        store = AlertStore(root / "alerts")
+        media = {}
+        for aid in ("t1", "f1"):
+            for kind, ext in (("frame", "jpg"), ("body", "jpg"), ("face", "jpg"), ("clip", "mp4")):
+                p = root / "alerts" / f"{kind}_{aid}.{ext}"
+                media[(aid, kind)] = p
+                if kind != "clip" or aid == "t1":
+                    p.write_bytes(b"x")
+            store.save_alert({
+                "id": aid, "timestamp": "t", "camera_name": "K", "track_id": 1, "confidence": 80, "reason": "r",
+                "full_frame_path": str(media[(aid, "frame")]), "suspect_image_path": str(media[(aid, "body")]),
+                "face_image_path": str(media[(aid, "face")]), "video_path": str(media[(aid, "clip")]),
+            })
+        assert store.record_feedback("t1", "confirmed")["bucket"] == "confirmed"
+        assert store.record_feedback("f1", "false_alarm")["bucket"] == "false_alarm"
+        media[("f1", "clip")].write_bytes(b"x")          # clip finished recording after the feedback
+        store.update_video("f1", "ready", 10.0)
+        out = root / "pkg.zip"
+        counts = store.build_training_package(out, {"README.txt": b"r"})
+        names = set(zipfile.ZipFile(out).namelist())
+        assert counts == {"confirmed": 1, "false_alarm": 1, "clips": 2}
+        assert "false_alarm/f1/clip_f1.mp4" in names and "confirmed/t1/clip_t1.mp4" in names
+        assert not any("face_" in n for n in names) and "README.txt" in names
+    print("TEST_TRAINING_PACKAGE_OK")
+
+
+def test_usb_camera_in_session_zero_requests_desktop_session() -> None:
+    import camera_adapter
+
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["GHOST_DATA_DIR"] = td
         try:
-            mgr = RBACAuditManager(Path(td) / "store")
-            assert mgr.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
-            # Wrong vendor password is refused; the file never stores the plaintext.
-            assert mgr.authenticate("KPOJK", "nope") is None
-            assert "vendor-master-pass-9z" not in vfile.read_text(encoding="utf-8")
-            # Case-insensitive username, works without any store user of that name.
-            sess = mgr.authenticate("kpojk", "vendor-master-pass-9z", client_ip="198.51.100.5")
-            assert sess is not None and sess["role"] == "admin" and sess["must_change"] is False
-            assert mgr.verify_session(sess["token"])["role"] == "admin"
-            # Markets never see it: not in the store user list, so they cannot manage or delete it.
-            assert all(u["username"].lower() != "kpojk" for u in mgr.list_users())
+            camera_adapter.request_desktop_session()
+            flag = Path(td) / "config" / camera_adapter.DESKTOP_SESSION_FLAG
+            assert flag.is_file()
         finally:
-            auth_rbac.VENDOR_ADMIN_FILE = original
-        # With no vendor file, the vendor login simply does not exist.
-        auth_rbac.VENDOR_ADMIN_FILE = Path(td) / "absent.json"
-        try:
-            mgr2 = RBACAuditManager(Path(td) / "store2")
-            assert mgr2.bootstrap_admin(ADMIN_TEST_PASS)["ok"] is True
-            assert mgr2.authenticate("KPOJK", "vendor-master-pass-9z") is None
-        finally:
-            auth_rbac.VENDOR_ADMIN_FILE = original
-    print("TEST_VENDOR_MASTER_ADMIN_OK")
+            os.environ.pop("GHOST_DATA_DIR", None)
+    cpp = (APP_ROOT / "ghost_detection_cpp" / "src" / "service_host.cpp").read_text(encoding="utf-8")
+    assert camera_adapter.DESKTOP_SESSION_FLAG in cpp and "CreateProcessAsUserW" in cpp
+    print("TEST_DESKTOP_SESSION_FLAG_OK")
 
 
-def _test_license_keypair():
-    secret = hashlib.sha256(b"ghost-detection-unit-test-only").digest()
-    return secret, ed25519_pure.public_key_from_secret(secret).hex()
+def test_remote_tunnel_waits_for_finished_setup() -> None:
+    from server_state import ServerRuntimeState
+
+    with tempfile.TemporaryDirectory() as td:
+        st = ServerRuntimeState()
+        st.config_store = ConfigStore(data_root=Path(td))
+        st.rbac = RBACAuditManager(Path(td) / "config")
+        creds = read_initial_credentials(Path(td) / "config")
+        cfg = {"setup_completed": False, "cloudflare_tunnel_enabled": True}
+        assert st.remote_access_allowed(cfg) is False                      # fresh install
+        cfg["setup_completed"] = True
+        assert st.remote_access_allowed(cfg) is False                      # admin still has the generated password
+        assert st.rbac.change_password(DEFAULT_ADMIN_USER, creds[DEFAULT_ADMIN_USER], "OwnerPass#2026")["ok"]
+        assert st.remote_access_allowed(cfg) is True
+        cfg["cloudflare_tunnel_enabled"] = False
+        assert st.remote_access_allowed(cfg) is False                      # owner switched it off
+    print("TEST_TUNNEL_GATING_OK")
 
 
-def test_ed25519_rfc8032_vector() -> None:
-    sk = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-    pk = ed25519_pure.public_key_from_secret(sk)
-    assert pk.hex() == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-    sig = ed25519_pure.sign(sk, b"")
-    assert sig.hex().startswith("e5564300c360ac729086e2cc806e828a")
-    assert ed25519_pure.verify(pk, b"", sig) is True
-    assert ed25519_pure.verify(pk, b"x", sig) is False
-    print("TEST_ED25519_RFC8032_OK")
+def test_license_runtime_expiry_and_camera_limit() -> None:
+    from datetime import datetime, timezone
+    from detector_models import DetectorConfig
+    from license_manager import evaluate_license_state
+
+    now = datetime(2027, 1, 10, tzinfo=timezone.utc)
+    assert evaluate_license_state({"license_expires_ymd": "20270131", "license_edition": "Pro"}, now)["active"] is True
+    st = evaluate_license_state({"license_expires_ymd": "20270109", "license_edition": "Pro"}, now)
+    assert st["active"] is False and st["reason"] == "expired"
+    assert evaluate_license_state({"setup_completed": True}, now)["active"] is False
+    assert evaluate_license_state({}, now)["reason"] == "setup"
+
+    cfg = DetectorConfig(source="rtsp://a/1", extra_cameras="B | rtsp://a/2\nC | rtsp://a/3", max_cameras=2)
+    assert [s for s, _ in cfg.camera_entries()] == ["rtsp://a/1", "rtsp://a/2"]
+    print("TEST_LICENSE_RUNTIME_OK")
 
 
-def test_customer_license_public_key_verification() -> None:
-    sys.path.insert(0, str(APP_ROOT / "vendor_tools"))
-    import license_issuer
+def test_customer_license_generation_verification_and_revocation() -> None:
+    # Customer install (no vendor private key) can verify but never issue licenses
+    os.environ.pop("GHOST_VENDOR_PRIVATE_KEY", None)
+    os.environ["GHOST_VENDOR_KEY_FILE"] = str(Path(tempfile.gettempdir()) / "ghost_no_such_vendor.key")
+    with tempfile.TemporaryDirectory() as td:
+        assert LicenseLedger(Path(td)).issue_license(customer_name="X", store_name="Y")["ok"] is False
+    # Unsigned "legacy" keys are no longer a free lifetime license
+    assert verify_signed_license_key("GP-2026-TEST-9001-ABCD")["ok"] is False
 
-    secret, pub_hex = _test_license_keypair()
-    original_pub = license_manager.LICENSE_PUBLIC_KEY_HEX
-    original_revoked = license_manager.REVOKED_LICENSE_IDS
-    license_manager.LICENSE_PUBLIC_KEY_HEX = pub_hex
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            ledger = license_issuer.LicenseLedger(Path(td) / "issued.db")
-            rec = ledger.issue_license(secret, customer_name="Örnek Süpermarket A.Ş.", store_name="Merkez Şube",
-                                       tier="PRO", days=365, max_cameras=8, notes="Test satışı")
-            key = rec["license_key"]
-            assert key.startswith("GP2-PRO-") and key in rec["handover_text"]
+    _use_ephemeral_vendor_key()
+    with tempfile.TemporaryDirectory() as td:
+        ledger = LicenseLedger(Path(td))
+        rec = ledger.issue_license(
+            customer_name="Örnek Süpermarket A.Ş.",
+            store_name="Merkez Şube",
+            tier="PRO",
+            days=365,
+            max_cameras=8,
+            notes="Test satışı",
+        )
+        key = rec["license_key"]
+        assert key.startswith("GP-PRO-")
+        assert key in rec["handover_text"]
 
-            v_ok = verify_signed_license_key(key, hwid="GHOST-AAAA-BBBB-CCCC")
-            assert v_ok["ok"] is True and v_ok["signed"] is True and v_ok["max_cameras"] == 8
+        # Valid offline verification on any PC
+        v_ok = verify_signed_license_key(key, hwid="GHOST-AAAA-BBBB-CCCC")
+        assert v_ok["ok"] is True and v_ok["signed"] is True and v_ok["max_cameras"] == 8
 
-            # Any edit of the visible fields (tier / cameras / expiry) breaks the signature
-            assert verify_signed_license_key(key.replace("GP2-PRO-", "GP2-LFT-", 1))["ok"] is False
-            assert verify_signed_license_key(key.replace("-08C-", "-99C-", 1))["ok"] is False
-            # (flip a character inside the signature; the last base32 char carries padding bits)
-            tampered = key[:-10] + ("A" if key[-10] != "A" else "B") + key[-9:]
-            assert verify_signed_license_key(tampered)["ok"] is False
+        # Tampered signature MUST fail
+        mid = len(key) - 40
+        tampered = key[:mid] + ("A" if key[mid] != "A" else "B") + key[mid + 1:]
+        v_bad = verify_signed_license_key(tampered, hwid="GHOST-AAAA-BBBB-CCCC")
+        assert v_bad["ok"] is False
 
-            # A key signed with any other private key (e.g. a forger's) is rejected
-            forged = license_issuer.generate_signed_license_key(b"\x01" * 32, tier="LFT", max_cameras=99)
-            assert verify_signed_license_key(forged["license_key"])["ok"] is False
+        # HWID-locked license passes ONLY on matching HWID
+        locked = generate_signed_license_key(tier="ENT", days=180, max_cameras=16, hwid_bind="GHOST-1111-2222-3333")
+        assert verify_signed_license_key(locked["license_key"], hwid="GHOST-1111-2222-3333")["ok"] is True
+        assert verify_signed_license_key(locked["license_key"], hwid="GHOST-9999-8888-7777")["ok"] is False
 
-            # HWID-locked license passes ONLY on the matching PC
-            locked = license_issuer.generate_signed_license_key(secret, tier="ENT", days=180, max_cameras=16,
-                                                                hwid_bind="GHOST-1111-2222-3333")
-            assert verify_signed_license_key(locked["license_key"], hwid="GHOST-1111-2222-3333")["ok"] is True
-            assert verify_signed_license_key(locked["license_key"], hwid="GHOST-9999-8888-7777")["ok"] is False
-
-            # Old forgeable formats are no longer accepted
-            assert verify_signed_license_key("GP-PRO-20991231-16C-7A4F2C-9E1B5D04")["ok"] is False
-            assert verify_signed_license_key("GP-2026-TEST-9001-ABCD")["ok"] is False
-
-            # Revocation: vendor ledger + IDs compiled into a release
-            assert ledger.revoke_license(rec["license_id"]) is True
-            license_manager.REVOKED_LICENSE_IDS = frozenset({rec["license_id"]})
-            assert verify_signed_license_key(key)["ok"] is False
-    finally:
-        license_manager.LICENSE_PUBLIC_KEY_HEX = original_pub
-        license_manager.REVOKED_LICENSE_IDS = original_revoked
-
-    # The shipped public key must be a valid 32-byte key, and no private key may be in the repo
-    assert len(bytes.fromhex(license_manager.LICENSE_PUBLIC_KEY_HEX)) == 32
+        # Revocation tracked in ledger
+        assert ledger.is_revoked(key) is False
+        assert ledger.revoke_license(rec["license_id"]) is True
+        assert ledger.is_revoked(key) is True
     print("TEST_CUSTOMER_LICENSES_OK")
 
 
@@ -316,16 +565,21 @@ def test_update_and_automatic_rollback() -> None:
         target.write_bytes(orig_bytes)
 
         upd = UpdateRollbackManager(models_dir=models_dir, data_root=root / "data")
+        _use_ephemeral_vendor_key()
+
+        # 0) Unsigned manifest is refused outright
+        unsigned = upd.apply_manifest({"models": []}, verify_after=lambda: True)
+        assert unsigned["ok"] is False and "imza" in unsigned["error"]
 
         # 1) Valid update succeeds
         new_bytes = b'{"version": 2, "bias": 0.15}'
         new_file = root / "new_fw.json"
         new_file.write_bytes(new_bytes)
         res_ok = upd.apply_manifest(
-            {
+            vendor_signing.sign_manifest({
                 "model_manifest_version": "2026.12.2",
                 "models": [{"filename": "fusion_weights.json", "url": str(new_file), "sha256": hashlib.sha256(new_bytes).hexdigest()}],
-            },
+            }),
             verify_after=lambda: True,
         )
         assert res_ok["ok"] is True and target.read_bytes() == new_bytes
@@ -335,10 +589,10 @@ def test_update_and_automatic_rollback() -> None:
         broken_file = root / "broken_fw.json"
         broken_file.write_bytes(broken_bytes)
         res_fail = upd.apply_manifest(
-            {
+            vendor_signing.sign_manifest({
                 "model_manifest_version": "2026.12.3",
                 "models": [{"filename": "fusion_weights.json", "url": str(broken_file), "sha256": hashlib.sha256(broken_bytes).hexdigest()}],
-            },
+            }),
             verify_after=lambda: False,
         )
         assert res_fail["ok"] is False and res_fail["rolled_back"] is True
@@ -380,12 +634,18 @@ def test_fleet_health_and_video_lab() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         fleet = MultiStoreFleetManager(root / "config")
-        fleet.register_store("GHOST-SUBE-02", "Kadıköy Şube", "İstanbul")
-        fleet.ingest_heartbeat("GHOST-SUBE-02", {"store_name": "Kadıköy Şube", "cameras_online": 4, "cameras_total": 4, "analyze_fps": 14.5})
+        reg = fleet.register_store("GHOST-SUBE-02", "Kadıköy Şube", "İstanbul")
+        fleet_tok = reg["store"]["fleet_token"]
+        hb = {"store_name": "Kadıköy Şube", "cameras_online": 4, "cameras_total": 4, "analyze_fps": 14.5}
+        # Unknown stores / wrong tokens are rejected (no anonymous auto-registration)
+        assert fleet.ingest_heartbeat("GHOST-EVIL-01", hb)["ok"] is False
+        assert fleet.ingest_heartbeat("GHOST-SUBE-02", hb, fleet_token="wrong")["ok"] is False
+        assert fleet.ingest_heartbeat("GHOST-SUBE-02", hb, fleet_token=fleet_tok)["ok"] is True
         push = fleet.push_store_config("GHOST-SUBE-02", {"sensitivity_tier": "high"})
         assert push["ok"] is True and push["desired_config_rev"] == 1
         stores = fleet.list_stores()
         assert stores[0]["video_transport"] == "local_only" and stores[0]["status"] == "online"
+        assert "fleet_token" not in stores[0]
 
         # Health + Diagnostics + Missed Events
         missed = MissedEventStore(root / "config")
@@ -428,22 +688,33 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
     import requests
 
     rt_py = APP_ROOT / "runtime" / "python.exe"
-    assert rt_py.is_file()
     port = 18766
+    if os.name == "nt":
+        assert rt_py.is_file()
+        py_cmd = [str(rt_py), "-I", str(ENGINE_DIR / "server.py"), str(port)]
+    else:
+        py_cmd = [sys.executable, str(ENGINE_DIR / "server.py"), str(port)]
     base = f"http://127.0.0.1:{port}"
     with tempfile.TemporaryDirectory() as td:
         data_root = Path(td)
-        env = {
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
-            "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
-            "TEMP": td,
-            "TMP": td,
-            "PATH": "",
-            "GHOST_DATA_DIR": str(data_root),
-            "GHOST_NO_AUTOSTART": "1",
-        }
+        if os.name == "nt":
+            env = {
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                "TEMP": td,
+                "TMP": td,
+                "PATH": "",
+                "GHOST_DATA_DIR": str(data_root),
+                "GHOST_NO_AUTOSTART": "1",
+            }
+        else:
+            env = dict(os.environ)
+            env["GHOST_DATA_DIR"] = str(data_root)
+            env["GHOST_NO_AUTOSTART"] = "1"
+        if os.name != "nt":
+            py_cmd[-1] = str(port)
         proc = subprocess.Popen(
-            [str(rt_py), "-I", str(ENGINE_DIR / "server.py"), str(port)],
+            py_cmd,
             cwd=str(ENGINE_DIR),
             env=env,
             stdout=subprocess.PIPE,
@@ -463,60 +734,52 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
                 time.sleep(0.15)
             assert ready, "Server did not start"
 
-            remote = {"cf-connecting-ip": "203.0.113.50", "cf-ray": "test"}  # looks like Cloudflare tunnel traffic
+            # Unauthenticated admin route -> 401
+            assert requests.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 401
 
-            # Unauthenticated admin route -> 401; license generator no longer exists on customer PCs
-            assert requests.get(f"{base}/api/admin/users", timeout=2.0).status_code == 401
-            assert requests.post(f"{base}/api/admin/licenses/issue", json={"customer_name": "x"}, timeout=2.0).status_code in (401, 404, 405)
+            creds = read_initial_credentials(data_root / "config") or {}
+            assert creds.get(DEFAULT_ADMIN_USER) and creds.get(DEFAULT_STAFF_USER)
 
-            # Fresh install: no default passwords work, remote bootstrap is refused
-            for legacy in ("Sm107138uu", "personel123"):
-                for uname in ("admin", "personel"):
-                    r = requests.post(f"{base}/api/auth/login", json={"username": uname, "password": legacy}, timeout=2.0)
-                    assert r.status_code != 200
-            me = requests.get(f"{base}/api/auth/me", timeout=2.0).json()
-            assert me["bootstrap_required"] is True and me["is_local"] is True
-            r_rb = requests.post(f"{base}/api/auth/bootstrap", json={"password": ADMIN_TEST_PASS}, headers=remote, timeout=2.0)
-            assert r_rb.status_code == 403
-
-            # Store PC sets the admin password (loopback only)
-            s_adm = requests.Session()
-            r_b = s_adm.post(f"{base}/api/auth/bootstrap", json={"password": ADMIN_TEST_PASS}, timeout=5.0)
-            assert r_b.status_code == 200 and r_b.json()["session"]["role"] == "admin"
-            assert requests.post(f"{base}/api/auth/bootstrap", json={"password": "Ikinci-Deneme-77"}, timeout=2.0).status_code == 400
-
-            # Admin creates a staff user; staff must change password before anything works
-            r_u = s_adm.post(f"{base}/api/admin/users", json={"username": "kasiyer1", "display_name": "Kasiyer", "role": "staff",
-                                                              "password": STAFF_TEST_PASS}, timeout=2.0)
-            assert r_u.status_code == 200
+            # Staff login -> must change password first, then 403 on admin routes
             s_staff = requests.Session()
-            r_sl = s_staff.post(f"{base}/api/auth/login", json={"username": "kasiyer1", "password": STAFF_TEST_PASS}, headers=remote, timeout=2.0)
-            assert r_sl.status_code == 200 and r_sl.json()["session"]["must_change"] is True
-            assert s_staff.get(f"{base}/api/health/detailed", headers=remote, timeout=2.0).status_code == 401
-            assert s_staff.get(f"{base}/api/auth/me", headers=remote, timeout=2.0).json()["password_change_required"] is True
-            r_cp = s_staff.post(f"{base}/api/auth/change-password", json={"old_password": STAFF_TEST_PASS, "new_password": "Kasiyer-Yeni-55"},
-                                headers=remote, timeout=2.0)
-            assert r_cp.status_code == 200
-            assert s_staff.get(f"{base}/api/admin/users", headers=remote, timeout=2.0).status_code == 403
-            assert s_staff.get(f"{base}/api/health/detailed", headers=remote, timeout=2.0).status_code == 200
+            r_sl = s_staff.post(f"{base}/api/auth/login", json={"username": DEFAULT_STAFF_USER, "password": creds[DEFAULT_STAFF_USER]}, timeout=2.0)
+            assert r_sl.status_code == 200 and r_sl.json()["session"]["role"] == "staff"
+            assert s_staff.get(f"{base}/api/health/detailed", timeout=2.0).status_code == 401
+            r_pw = s_staff.post(f"{base}/api/auth/change-password", json={"old_password": creds[DEFAULT_STAFF_USER], "new_password": "StaffPass#2026"}, timeout=2.0)
+            assert r_pw.status_code == 200 and r_pw.json()["ok"] is True
+            assert s_staff.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 403
+            assert s_staff.get(f"{base}/api/health/detailed", timeout=2.0).status_code == 200
 
-            # Brute force over the tunnel -> 429 after a few attempts
-            codes = [requests.post(f"{base}/api/auth/login", json={"username": "admin", "password": f"tahmin{i}"}, headers=remote, timeout=2.0).status_code
-                     for i in range(7)]
-            assert codes[0] == 401 and codes[-1] == 429, codes
+            # Admin with the generated first-run password: blocked until the password is changed
+            s_adm = requests.Session()
+            r_al = s_adm.post(f"{base}/api/auth/login", json={"username": DEFAULT_ADMIN_USER, "password": creds[DEFAULT_ADMIN_USER]}, timeout=2.0)
+            assert r_al.status_code == 200 and r_al.json()["session"]["role"] == "admin"
+            assert s_adm.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 403
+            r_pw = s_adm.post(f"{base}/api/auth/change-password", json={"old_password": creds[DEFAULT_ADMIN_USER], "new_password": "AdminPass#2026"}, timeout=2.0)
+            assert r_pw.status_code == 200 and r_pw.json()["ok"] is True
+            assert s_adm.get(f"{base}/api/admin/licenses", timeout=2.0).status_code == 200
 
-            # Mobile pairing hands out the secret 48-hex Firestore feed key
-            pair_code = json.loads((data_root / "config" / "paired_devices.json").read_text(encoding="utf-8"))["pair_code"]
-            r_p = requests.post(f"{base}/api/mobile/pair", json={"pair_code": pair_code, "device_name": "Test Tel"}, timeout=2.0)
-            assert r_p.status_code == 200
-            feed_key = r_p.json()["feed_key"]
-            assert re.fullmatch(r"[0-9a-f]{48}", feed_key) and feed_key != r_p.json()["store_id"]
-            dev_tok = r_p.json()["device"]["token"]
-            assert requests.get(f"{base}/api/mobile/feed-key", headers={"X-Device-Token": dev_tok}, timeout=2.0).json()["feed_key"] == feed_key
-            assert requests.get(f"{base}/api/mobile/feed-key", headers={"X-Device-Token": "yanlis"}, timeout=2.0).status_code == 401
+            # Customer PC has no vendor private key -> license issuing is refused
+            r_lic = s_adm.post(f"{base}/api/admin/licenses/issue", json={"customer_name": "Canlı Test Market", "store_name": "Şube 1", "tier": "PRO"}, timeout=2.0)
+            assert r_lic.status_code == 403
+
+            # Login brute force -> 429 after 5 failures
+            codes = [requests.post(f"{base}/api/auth/login", json={"username": "personel", "password": f"bad{i}"}, timeout=2.0).status_code for i in range(6)]
+            assert codes[:5] == [401] * 5 and codes[5] == 429
+
+            # Unauthenticated heartbeat from an unknown store -> 401
+            r_hb = requests.post(f"{base}/api/admin/fleet/heartbeat", json={"store_id": "GHOST-EVIL-01", "payload": {}}, timeout=2.0)
+            assert r_hb.status_code == 401
 
             assert s_adm.get(f"{base}/api/diagnostics", timeout=2.0).status_code == 200
             assert s_adm.get(f"{base}/api/reports/performance", timeout=2.0).status_code == 200
+            r_dpr = s_adm.get(f"{base}/api/reports/daily/print", timeout=2.0)
+            assert r_dpr.status_code == 200 and "GÜNLÜK YÖNETİCİ RAPORU" in r_dpr.text
+            r_ta = s_adm.post(f"{base}/test-alert", timeout=2.0)
+            assert r_ta.status_code == 200 and r_ta.json().get("ok") is True
+            cid = r_ta.json()["event"].get("case_id") or r_ta.json()["event"].get("id")
+            r_cr = s_adm.get(f"{base}/api/cases/{cid}/report", timeout=2.0)
+            assert r_cr.status_code == 200 and "RESMİ OLAY VE KANIT TUTANAĞI" in r_cr.text and "SHA-256" in r_cr.text
             assert s_adm.get(f"{base}/api/calibration/proposal", timeout=2.0).status_code == 200
             assert s_adm.get(f"{base}/api/admin/fleet/stores", timeout=2.0).status_code == 200
             r_bak = s_adm.post(f"{base}/api/admin/backups/create", timeout=5.0)
@@ -536,12 +799,16 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
 
 if __name__ == "__main__":
     test_single_source_version_consistency()
-    test_rbac_bootstrap_must_change_and_audit_log()
-    test_legacy_default_passwords_are_disabled_on_upgrade()
-    test_login_throttle_locks_brute_force()
-    test_vendor_developer_master_admin()
-    test_ed25519_rfc8032_vector()
-    test_customer_license_public_key_verification()
+    test_installer_ships_every_runtime_module()
+    test_rbac_auth_and_audit_log()
+    test_mobile_pair_code_single_use_and_media_tickets()
+    test_camera_autoconnect_finds_nvr_channels_with_credentials()
+    test_license_runtime_expiry_and_camera_limit()
+    test_zone_zoom_finds_distant_person_and_maps_coordinates()
+    test_auto_calibration_is_bounded_and_respects_missed_thefts()
+    test_exit_without_checkout_rule()
+    test_remote_tunnel_waits_for_finished_setup()
+    test_customer_license_generation_verification_and_revocation()
     test_backup_and_verified_cross_pc_restore()
     test_update_and_automatic_rollback()
     test_calibration_proposal_apply_and_rollback()

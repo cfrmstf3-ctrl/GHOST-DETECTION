@@ -109,10 +109,11 @@ class TemporalActionVerifier:
 
     def _ensure_dual_output_onnx(self, src_path: Path) -> Path:
         """Expose penultimate 512-dim R(2+1)D-18 embedding (`/Flatten_output_0`) at zero extra cost."""
-        if self.onnx_emb_path.is_file():
-            return self.onnx_emb_path
         if not src_path.is_file():
             return src_path
+        # Cached copy is only valid for the INT8 model it was cut from (model updates replace that file).
+        if self.onnx_emb_path.is_file() and self.onnx_emb_path.stat().st_mtime >= src_path.stat().st_mtime:
+            return self.onnx_emb_path
         try:
             import onnx
             from onnx import TensorProto, helper
@@ -139,14 +140,7 @@ class TemporalActionVerifier:
 
             load_path = self._ensure_dual_output_onnx(path) if "int8" in path.name.lower() else path
             opts = ort.SessionOptions()
-            try:
-                from fast_backend import inference_threads
-
-                opts.intra_op_num_threads = inference_threads()
-            except Exception:
-                opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 2)
-            # Idle ORT threads must sleep, not spin: spinning workers starve the live view.
-            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             sess = ort.InferenceSession(str(load_path), sess_options=opts, providers=["CPUExecutionProvider"])
             self.ort_session = sess

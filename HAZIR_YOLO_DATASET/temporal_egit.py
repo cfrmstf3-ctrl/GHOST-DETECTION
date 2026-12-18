@@ -93,7 +93,7 @@ def extract_tubes(
             old.unlink()
     tube_dir.mkdir(parents=True, exist_ok=True)
 
-    person_model = YOLO(str(AI_ENGINE / "yolo26n.pt"))
+    person_model = YOLO(str(AI_ENGINE / "yolov8n.pt"))
     det_path = AI_ENGINE / "shoplifting_model.pt"
     det_model = YOLO(str(det_path)) if det_path.is_file() else None
     preprocessor = FramePreprocessor(max_width=960, enable_clahe=True, enable_denoise=True)

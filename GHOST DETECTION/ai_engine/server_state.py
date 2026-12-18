@@ -13,47 +13,19 @@ from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from app_storage import ConfigStore
-from auth_rbac import LOOPBACK_CLIENT, RBACAuditManager
+from auth_rbac import DEFAULT_ADMIN_USER, RBACAuditManager, read_initial_credentials
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
 from detector import DetectorConfig, ShopliftingDetector
-from detector_models import migrate_model_path
+from smart_analytics import resolve_performance_profile
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
+from license_manager import LicenseLedger, evaluate_license_state
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
 from system_setup import PairedDeviceManager, get_hardware_id, get_local_lan_ip
 from update_manager import UpdateRollbackManager
 from video_lab import VideoLabManager
-
-
-_LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
-
-
-def is_loopback_request(request_or_ws: Any) -> bool:
-    """True only for requests made on the store PC itself (not via LAN or Cloudflare tunnel)."""
-    try:
-        host = request_or_ws.client.host if request_or_ws.client else ""
-    except AttributeError:
-        host = ""
-    # cloudflared connects from 127.0.0.1, so tunnel traffic is recognised by Cloudflare headers.
-    try:
-        hdrs = request_or_ws.headers
-        if hdrs.get("cf-connecting-ip") or hdrs.get("cf-ray"):
-            return False
-    except AttributeError:
-        pass
-    return host in _LOOPBACK_HOSTS
-
-
-def client_ip_of(request: Request) -> str:
-    """Best-effort client identity for login throttling."""
-    if is_loopback_request(request):
-        return LOOPBACK_CLIENT
-    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
-    if cf_ip:
-        return cf_ip
-    return request.client.host if request.client else "unknown"
 
 
 class ServerRuntimeState:
@@ -71,6 +43,7 @@ class ServerRuntimeState:
         self.tunnel_mgr: Optional[CloudflareTunnelManager] = None
         self.firebase_bridge: Optional[FirebasePushBridge] = None
         self.rbac: Optional[RBACAuditManager] = None
+        self.license_ledger: Optional[LicenseLedger] = None
         self.backup_mgr: Optional[BackupRestoreManager] = None
         self.update_mgr: Optional[UpdateRollbackManager] = None
         self.calibration_advisor: Optional[CalibrationAdvisor] = None
@@ -83,6 +56,8 @@ class ServerRuntimeState:
         self.active_port: int = 8080
         self.hw_profile_cache: Optional[Dict[str, Any]] = None
         self.logger: Any = None
+        self.license_state: Dict[str, Any] = {}
+        self.autostart_enabled: bool = True
 
     def check_admin_token(self, provided: Optional[str]) -> bool:
         if not self.api_token or not provided:
@@ -94,26 +69,30 @@ class ServerRuntimeState:
             return None
         return self.device_mgr.verify_device_token(provided)
 
-    @staticmethod
-    def rbac_token_from(request: Request) -> Optional[str]:
-        return (
-            request.headers.get("X-RBAC-Token")
-            or request.cookies.get("ghost_rbac")
-            or request.query_params.get("rbac_token")
-        )
-
-    def get_raw_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
-        """Session even if a password change is pending (only for /api/auth/* endpoints)."""
+    def get_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
         if self.rbac is None:
             return None
-        return self.rbac.verify_session(self.rbac_token_from(request))
+        # Session tokens are accepted only from headers/cookies, never the URL (proxy/history logs).
+        tok = request.headers.get("X-RBAC-Token") or request.cookies.get("ghost_rbac")
+        return self.rbac.verify_session(tok)
 
-    def get_rbac_session(self, request: Request) -> Optional[Dict[str, Any]]:
-        """Session usable for access control: refused while a password change is pending."""
-        sess = self.get_raw_rbac_session(request)
-        if sess is None or sess.get("must_change"):
-            return None
-        return sess
+    @staticmethod
+    def is_local_request(request: Request) -> bool:
+        """True only for requests from this PC itself (not via the cloudflared tunnel)."""
+        host = request.client.host if request.client else ""
+        if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
+            return False
+        return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+    @staticmethod
+    def client_ip(request: Request) -> str:
+        """Real client IP; trusts CF-Connecting-IP only when the hop is the local cloudflared process."""
+        host = request.client.host if request.client else ""
+        if host in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            fwd = request.headers.get("cf-connecting-ip", "").strip()
+            if fwd:
+                return fwd[:64]
+        return host
 
     def require_admin_session(self, request: Request) -> tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
         sess = self.get_rbac_session(request)
@@ -121,17 +100,18 @@ class ServerRuntimeState:
             return None, JSONResponse({"ok": False, "error": "Yönetici oturumu gereklidir."}, status_code=401)
         if sess.get("role") != "admin":
             return None, JSONResponse({"ok": False, "error": "Bu işlem için Yönetici (admin) yetkisi gereklidir."}, status_code=403)
+        if sess.get("must_change_password"):
+            return None, JSONResponse(
+                {"ok": False, "error": "Devam etmeden önce şifrenizi değiştirmelisiniz.", "code": "must_change_password"},
+                status_code=403,
+            )
         return sess, None
 
     def actor_info(self, request: Request) -> tuple[str, str]:
         sess = self.get_rbac_session(request)
         if sess is not None:
             return str(sess["username"]), str(sess["role"])
-        dev_tok = (
-            request.headers.get("X-Device-Token")
-            or request.query_params.get("device_token")
-            or request.cookies.get("ghost_device")
-        )
+        dev_tok = request.headers.get("X-Device-Token") or request.cookies.get("ghost_device")
         dev = self.check_device_token(dev_tok)
         if dev is not None:
             return str(dev.get("name") or "Mobil Personel"), "staff"
@@ -148,15 +128,17 @@ class ServerRuntimeState:
         return DetectorConfig(
             source=str(saved.get("source", "0")),
             camera_name=str(saved.get("camera_name", "Kamera 1")),
-            model_path=migrate_model_path(saved.get("model_path")),
+            max_cameras=int(saved.get("license_max_cameras", 0) or 0),
+            model_path=str(saved.get("model_path", "yolov8n-pose.pt")),
             mode=str(saved.get("mode", "pose")),
             sensitivity=float(saved.get("sensitivity", 0.65)),
             conf_threshold=float(saved.get("conf_threshold", 0.30)),
             nms_iou=float(saved.get("nms_iou", 0.50)),
             agnostic_nms=bool(saved.get("agnostic_nms", True)),
             tta_mode=str(saved.get("tta_mode", "off")),
-            imgsz=int(saved.get("imgsz", 448)),
-            process_every_n=int(saved.get("process_every_n", 2)),
+            imgsz=int(saved.get("imgsz", 320)),
+            # Cadence comes from the performance profile so existing installs pick up profile changes.
+            process_every_n=int(resolve_performance_profile(str(saved.get("performance_profile", "balanced")))[1]["process_every_n"]),
             cooldown_seconds=max(20.0, float(saved.get("cooldown_seconds", 20.0))),
             denoise=bool(saved.get("denoise", False)),
             legacy_enhance=bool(saved.get("legacy_enhance", True)),
@@ -169,6 +151,7 @@ class ServerRuntimeState:
             dynamic_frame_skip=bool(saved.get("dynamic_frame_skip", True)),
             smoothing_votes=int(saved.get("smoothing_votes", 3)),
             active_learning_enabled=bool(saved.get("active_learning_enabled", False)),
+            vlm_check_enabled=bool(saved.get("vlm_check_enabled", False)),
             clip_pre_seconds=int(saved.get("clip_pre_seconds", 5)),
             clip_post_seconds=int(saved.get("clip_post_seconds", 5)),
             clip_fps=int(saved.get("clip_fps", 8)),
@@ -176,14 +159,6 @@ class ServerRuntimeState:
             save_face_crops=bool(saved.get("save_face_crops", False)),
             telegram_bot_token=str(saved.get("telegram_bot_token", "")),
             telegram_chat_id=str(saved.get("telegram_chat_id", "")),
-            notify_from=str(saved.get("notify_from", "09:00")),
-            notify_until=str(saved.get("notify_until", "22:00")),
-            email_sender=str(saved.get("email_sender", "")),
-            email_password=str(saved.get("email_password", "")),
-            email_receiver=str(saved.get("email_receiver", "")),
-            smtp_server=str(saved.get("smtp_server", "")),
-            smtp_port=int(saved.get("smtp_port", 587)),
-            loiter_seconds=max(5.0, float(saved.get("loiter_seconds", 60.0))),
             alerts_dir=alerts_dir,
             extra_cameras=str(saved.get("extra_cameras", "")),
             performance_profile=str(saved.get("performance_profile", "balanced")),
@@ -191,6 +166,67 @@ class ServerRuntimeState:
             fall_detection_enabled=bool(saved.get("fall_detection_enabled", True)),
             heatmap_enabled=bool(saved.get("heatmap_enabled", False)),
         )
+
+    def remote_access_allowed(self, cfg: Optional[Dict[str, Any]] = None) -> bool:
+        """Automatic remote tunnel only after setup is finished and the admin chose a password.
+
+        A fresh install must never be reachable from the internet before its owner has secured it.
+        """
+        c = cfg if cfg is not None else (self.config_store.load() if self.config_store else {})
+        if not c.get("setup_completed") or not c.get("cloudflare_tunnel_enabled", True):
+            return False
+        if self.rbac is not None and DEFAULT_ADMIN_USER in (read_initial_credentials(self.rbac.config_dir) or {}):
+            return False
+        return True
+
+    def maybe_start_tunnel(self) -> bool:
+        if self.tunnel_mgr is None or self.tunnel_mgr.running or not self.remote_access_allowed():
+            return False
+        if not self.tunnel_mgr.find_binary():
+            return False
+        saved = self.config_store.load() if self.config_store else {}
+        self.tunnel_mgr.start(
+            self.active_port,
+            str(saved.get("cloudflare_tunnel_token", "")),
+            str(saved.get("cloudflare_custom_url", "")),
+        )
+        return True
+
+    def auto_calibrate(self) -> Dict[str, Any]:
+        """Bounded per-camera threshold update from staff feedback + reported missed thefts (14 days)."""
+        if self.calibration_advisor is None or self.config_store is None:
+            return {"applied": False}
+        if not self.config_store.load().get("auto_calibration_enabled", True):
+            return {"applied": False, "reason": "disabled"}
+        missed: Dict[str, int] = {}
+        if self.missed_store is not None:
+            cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 14 * 86400))
+            for ev in self.missed_store.list_events():
+                if str(ev.get("utc", "")) >= cutoff:
+                    cam = str(ev.get("camera_name") or "Kamera 1")
+                    missed[cam] = missed.get(cam, 0) + 1
+        res = self.calibration_advisor.auto_apply(missed)
+        if res.get("applied") and self.rbac is not None:
+            self.rbac.record_audit("otomatik", "system", "calibration.auto_apply", target=str(res.get("revision_id", "")),
+                                   summary="Kamera eşikleri personel geri bildirimine göre sınırlı adımla güncellendi")
+        return res
+
+    def apply_license_state(self) -> Dict[str, Any]:
+        """Re-evaluate the license; stop analysis when expired, (re)start it once valid again."""
+        cfg = self.config_store.load() if self.config_store else {}
+        st = evaluate_license_state(cfg)
+        prev_active = self.license_state.get("active")
+        self.license_state = st
+        if self.detector is not None:
+            if not st["active"] and self.detector.running:
+                if self.logger:
+                    self.logger.warning("Lisans gecersiz (%s): analiz durduruldu.", st["reason"])
+                self.detector.stop()
+            elif st["active"] and not self.detector.running and self.autostart_enabled and prev_active is False:
+                if self.logger:
+                    self.logger.info("Lisans gecerli: analiz yeniden baslatiliyor.")
+                self.detector.start()
+        return st
 
     def current_pair_info(self) -> Dict[str, Any]:
         if self.device_mgr is None:
@@ -224,9 +260,12 @@ class ServerRuntimeState:
                 self.device_mgr.set_online(dev_id, False)
 
     def broadcast_alert_sync(self, event: Dict[str, Any]) -> None:
+        # "suspect" level (single-cue) events are listed on the admin panel only: no phone push.
+        is_alarm = str(event.get("level", "alarm")) != "suspect"
         if self.loop_ref is not None:
-            asyncio.run_coroutine_threadsafe(self.broadcast_all({"type": "alert", "data": event}), self.loop_ref)
-        if self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
+            send = self.broadcast_all if is_alarm else self.broadcast_admin
+            asyncio.run_coroutine_threadsafe(send({"type": "alert", "data": event}), self.loop_ref)
+        if is_alarm and self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
             lan_url = f"http://{get_local_lan_ip()}:{self.active_port}"
             t_url = self.tunnel_mgr.public_url if (self.tunnel_mgr and self.tunnel_mgr.running) else ""
             sname = self.config_store.load().get("store_name", "Mağaza") if self.config_store else "Mağaza"
@@ -237,31 +276,22 @@ class ServerRuntimeState:
                 alert=event,
                 lan_url=lan_url,
                 tunnel_url=t_url,
-                feed_key=self.device_mgr.feed_key,
             )
 
     def broadcast_video_ready_sync(self, event: Dict[str, Any]) -> None:
-        # Phones on the local websocket get the live update...
-        if self.loop_ref is not None:
-            asyncio.run_coroutine_threadsafe(
-                self.broadcast_all(
-                    {
-                        "type": "video_ready",
-                        "id": str(event.get("id", "")),
-                        "video_status": str(event.get("video_status", "ready")),
-                        "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
-                    }
-                ),
-                self.loop_ref,
-            )
-        # ...and locked phones on 4G/5G get a silent FCM data push so the finished 10s clip downloads.
-        if self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
-            self.firebase_bridge.send_clip_ready_async(
-                fcm_tokens=self.device_mgr.get_all_fcm_tokens(),
-                store_id=get_hardware_id(),
-                event=event,
-                feed_key=self.device_mgr.feed_key,
-            )
+        if self.loop_ref is None:
+            return
+        asyncio.run_coroutine_threadsafe(
+            self.broadcast_all(
+                {
+                    "type": "video_ready",
+                    "id": str(event.get("id", "")),
+                    "video_status": str(event.get("video_status", "ready")),
+                    "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
+                }
+            ),
+            self.loop_ref,
+        )
 
     def broadcast_devices_sync(self) -> None:
         if self.loop_ref is None or self.device_mgr is None:
@@ -271,9 +301,9 @@ class ServerRuntimeState:
 
     def on_tunnel_url_ready(self, public_url: str) -> None:
         self.broadcast_devices_sync()
-        if self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
+        if self.firebase_bridge is not None and self.firebase_bridge.configured:
             sname = self.config_store.load().get("store_name", "Mağaza") if self.config_store else "Mağaza"
-            self.firebase_bridge.sync_tunnel_url_async(self.device_mgr.feed_key, public_url, store_name=sname)
+            self.firebase_bridge.sync_tunnel_url_async(get_hardware_id(), public_url, store_name=sname)
 
 
 state = ServerRuntimeState()

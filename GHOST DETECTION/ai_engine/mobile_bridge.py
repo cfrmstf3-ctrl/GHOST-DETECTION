@@ -141,6 +141,30 @@ class CloudflareTunnelManager:
             self.public_url = ""
             self._mode = "off"
 
+    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
+        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
+        if not self.configured or not store_id or not tunnel_url:
+            return
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            if not oauth:
+                return
+            fields = {
+                "tunnel_url": str(tunnel_url).rstrip("/"),
+                "tunnel_updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            if store_name:
+                fields["store_name"] = store_name
+            self._write_firestore_doc(
+                oauth,
+                f"stores/{store_id}",
+                fields,
+                update_mask=tuple(fields.keys()),
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -340,12 +364,11 @@ class FirebasePushBridge:
         alert: Dict[str, Any],
         lan_url: str,
         tunnel_url: str = "",
-        feed_key: str = "",
     ) -> None:
         if not self.configured:
             return
         tokens = [t.strip() for t in fcm_tokens if t and t.strip()]
-        if not tokens and not feed_key:
+        if not tokens and not store_id:
             return
 
         def _worker() -> None:
@@ -411,12 +434,11 @@ class FirebasePushBridge:
                     if self._logger:
                         self._logger.warning("FCM bildirim gonderimi basarisiz: %s", exc)
 
-            # 2) Sync text-only document to Cloud Firestore Spark (0 bytes of video uploaded!).
-            #    Written under the secret feed key, never under the guessable HWID.
-            if feed_key and aid:
+            # 2) Sync text-only document to Cloud Firestore Spark (0 bytes of video uploaded!)
+            if store_id and aid:
                 self._write_firestore_doc(
                     oauth,
-                    f"feeds/{feed_key}/alerts/{aid}",
+                    f"stores/{store_id}/alerts/{aid}",
                     {
                         "id": aid,
                         "case_id": case_id,
@@ -434,76 +456,8 @@ class FirebasePushBridge:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def send_clip_ready_async(
-        self,
-        fcm_tokens: List[str],
-        store_id: str,
-        event: Dict[str, Any],
-        feed_key: str = "",
-    ) -> None:
-        """Second, SILENT push once the 10s MP4 is fully written.
-
-        The first alert push fires the instant a theft is confirmed, but the clip keeps recording the
-        post-event seconds, so a phone that fetched immediately could hit a half-written file. This
-        data-only message (no sound, no banner) tells the app the finished clip is now downloadable.
-        """
-        if not self.configured:
-            return
-        aid = str(event.get("id", ""))
-        if not aid:
-            return
-        status = str(event.get("video_status", "ready"))
-        tokens = [t.strip() for t in fcm_tokens if t and t.strip()]
-        clip_rel = f"/clips/{aid}.mp4"
-        dur = str(round(float(event.get("video_duration_sec", 0.0)), 1))
-
-        def _worker() -> None:
-            oauth = self._get_oauth_token()
-            if not oauth:
-                return
-            fcm_url = f"https://fcm.googleapis.com/v1/projects/{self._project_id}/messages:send"
-            for tok in tokens:
-                msg = {
-                    "message": {
-                        "token": tok,
-                        # Data-only: wakes the app to refresh the clip without a second alarm sound.
-                        "android": {"priority": "HIGH"},
-                        "apns": {"headers": {"apns-priority": "5"}, "payload": {"aps": {"content-available": 1}}},
-                        "data": {
-                            "type": "video_ready",
-                            "alert_id": aid,
-                            "clip_path": clip_rel,
-                            "video_status": status,
-                            "video_duration_sec": dur,
-                        },
-                    }
-                }
-                try:
-                    req = urllib.request.Request(
-                        fcm_url,
-                        data=json.dumps(msg).encode("utf-8"),
-                        headers={"Authorization": f"Bearer {oauth}", "Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=5.0):
-                        pass
-                except (urllib.error.URLError, OSError, TimeoutError) as exc:
-                    self.last_error = str(exc)
-                    if self._logger:
-                        self._logger.warning("FCM video-hazir gonderimi basarisiz: %s", exc)
-            # Mark the clip downloadable in the phone-facing Firestore mirror too.
-            if feed_key and aid:
-                self._write_firestore_doc(
-                    oauth,
-                    f"feeds/{feed_key}/alerts/{aid}",
-                    {"id": aid, "video_status": status, "video_duration_sec": dur, "clip_path": clip_rel},
-                    update_mask=("video_status", "video_duration_sec", "clip_path"),
-                )
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def sync_claim_async(self, feed_key: str, alert_id: str, claimed_by: str, claimed_at: str) -> None:
-        if not self.configured or not feed_key or not alert_id:
+    def sync_claim_async(self, store_id: str, alert_id: str, claimed_by: str, claimed_at: str) -> None:
+        if not self.configured or not store_id or not alert_id:
             return
 
         def _worker() -> None:
@@ -512,7 +466,7 @@ class FirebasePushBridge:
                 return
             self._write_firestore_doc(
                 oauth,
-                f"feeds/{feed_key}/alerts/{alert_id}",
+                f"stores/{store_id}/alerts/{alert_id}",
                 {"claimed_by": claimed_by, "claimed_at": claimed_at},
                 update_mask=("claimed_by", "claimed_at"),
             )
@@ -592,10 +546,9 @@ class FirebasePushBridge:
             if self._logger:
                 self._logger.warning("Firestore yazma hatasi (%s): %s", doc_path, exc)
 
-    def sync_tunnel_url_async(self, feed_key: str, tunnel_url: str, store_name: str = "") -> None:
-        """Publish refreshed Cloudflare Tunnel HTTPS URL to the store's secret feed doc
-        (`feeds/{feed_key}`) so paired 4G/5G phones auto-reconnect."""
-        if not self.configured or not feed_key or not tunnel_url:
+    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
+        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
+        if not self.configured or not store_id or not tunnel_url:
             return
 
         def _worker() -> None:
@@ -610,10 +563,44 @@ class FirebasePushBridge:
                 fields["store_name"] = store_name
             self._write_firestore_doc(
                 oauth,
-                f"feeds/{feed_key}",
+                f"stores/{store_id}",
                 fields,
                 update_mask=tuple(fields.keys()),
             )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def set_member_async(self, store_id: str, firebase_uid: str, device_id: str = "", present: bool = True) -> None:
+        """Grant/revoke Firestore read access for a paired phone (`stores/{storeId}/members/{uid}`).
+
+        Firestore rules only let signed-in members read a store's documents, so the HWID alone
+        (visible in QR codes / WhatsApp links) is no longer enough to read alerts.
+        """
+        uid = str(firebase_uid or "").strip()
+        if not self.configured or not store_id or not uid or "/" in uid:
+            return
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            if not oauth:
+                return
+            doc_path = f"stores/{store_id}/members/{uid}"
+            if present:
+                self._write_firestore_doc(
+                    oauth,
+                    doc_path,
+                    {"device_id": str(device_id), "added_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                )
+                return
+            url = f"https://firestore.googleapis.com/v1/projects/{self._project_id}/databases/(default)/documents/{doc_path}"
+            try:
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {oauth}"}, method="DELETE")
+                with urllib.request.urlopen(req, timeout=5.0):
+                    pass
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                self.last_error = str(exc)
+                if self._logger:
+                    self._logger.warning("Firestore uye silme hatasi (%s): %s", doc_path, exc)
 
         threading.Thread(target=_worker, daemon=True).start()
 

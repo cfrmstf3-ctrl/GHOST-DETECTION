@@ -3,391 +3,602 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Ghost Detection Pro — Kolay 3 Adımlı Kurulum</title>
+  <title>Ghost Detection Pro kurulumu</title>
   <link rel="icon" type="image/png" href="/web_assets/favicon.png">
   <link rel="stylesheet" href="/web_assets/style.css">
-  <style>
-    .wiz-wrap { max-width: 920px; margin: 26px auto; padding: 0 18px 50px; }
-    .wiz-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0 22px; }
-    .wiz-step {
-      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-      padding: 12px 14px; display: flex; align-items: center; gap: 10px; cursor: pointer;
-    }
-    .wiz-step.active { border-color: var(--cyan); background: rgba(56,189,248,0.12); }
-    .wiz-step.done { border-color: var(--green); }
-    .step-num {
-      width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-      font-weight: 900; background: var(--card-2); border: 1px solid var(--border-strong); flex-shrink: 0;
-    }
-    .wiz-step.active .step-num { background: var(--primary); border-color: transparent; }
-    .wiz-step.done .step-num { background: var(--green); color: #052e16; border-color: transparent; }
-    .sector-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
-    .sector-card {
-      background: var(--card-2); border: 2px solid var(--border); border-radius: 12px;
-      padding: 12px; cursor: pointer; text-align: left; color: var(--text);
-    }
-    .sector-card.selected { border-color: var(--cyan); background: rgba(56,189,248,0.12); }
-    .cam-pick {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      background: #0c1428; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
-    }
-  </style>
 </head>
 <body>
-  <div class="wiz-wrap">
-    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+  <a class="skip-link" href="#wizMain">Ana içeriğe geç</a>
+  <div class="wiz-wrap" id="wizMain">
+    <div class="wiz-head">
       <div style="display:flex;align-items:center;gap:12px">
-        <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro Logo" style="width:46px;height:46px;object-fit:cover">
+        <img class="brand-logo" src="/web_assets/logo.png" alt="" style="object-fit:cover">
         <div>
-          <h1 style="margin:0;font-size:1.35rem">Ghost Detection Pro — Kolay Kurulum</h1>
-          <div style="color:var(--muted);font-size:0.88rem">Dört kısa adım. Elektrik gelince servis kendiliğinden açılır.</div>
+          <h1>Kurulum</h1>
+          <div class="card-sub" id="hwBadge">Donanım bilgisi okunuyor</div>
         </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn btn-ghost btn-sm" id="btnFont">A+ Büyük Yazı</button>
-        <a class="btn btn-ghost btn-sm" href="/">Panele Geç</a>
-      </div>
+      <button class="btn btn-ghost btn-sm" id="btnFont" aria-pressed="false">Büyük yazı</button>
     </div>
 
-    <div class="wiz-steps" role="tablist" aria-label="Kurulum Adımları">
-      <button class="wiz-step active" id="st1Btn" onclick="goStep(1)">
-        <span class="step-num">1</span>
-        <div><b>Mağaza &amp; Lisans</b><div class="brand-sub">İsim, sektör ve anahtar</div></div>
-      </button>
-      <button class="wiz-step" id="st2Btn" onclick="goStep(2)">
-        <span class="step-num">2</span>
-        <div><b>Kameraları Bağla</b><div class="brand-sub">Tek tıkla otomatik bul</div></div>
-      </button>
-      <button class="wiz-step" id="st3Btn" onclick="goStep(3)">
-        <span class="step-num">3</span>
-        <div><b>Raf ve Hassasiyet</b><div class="brand-sub">Yeşil raf, kırmızı hariç</div></div>
-      </button>
-      <button class="wiz-step" id="st4Btn" onclick="goStep(4)">
-        <span class="step-num">4</span>
-        <div><b>Telegram Bildirimi</b><div class="brand-sub">Test mesajı</div></div>
-      </button>
-    </div>
+    <nav class="wiz-steps" aria-label="Kurulum adımları">
+      <div class="wiz-step active" id="st1Btn"><span class="step-num">1</span>Mağaza ve lisans</div>
+      <div class="wiz-step" id="st2Btn"><span class="step-num">2</span>Yönetici şifresi</div>
+      <div class="wiz-step" id="st3Btn"><span class="step-num">3</span>Kameralar</div>
+      <div class="wiz-step" id="st4Btn"><span class="step-num">4</span>Bölgeler</div>
+      <div class="wiz-step" id="st5Btn"><span class="step-num">5</span>Personel telefonları</div>
+    </nav>
 
-    <!-- ADIM 1 -->
+    <!-- 1. Mağaza ve lisans -->
     <section class="card" id="step1">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">1. Mağaza Bilgileri ve Lisans</h2>
-          <div class="card-sub">Bilgisayar donanımınız otomatik algılandı. Deneme için lisans alanını boş bırakabilir veya size verilen anahtarı yapıştırabilirsiniz.</div>
-        </div>
-        <span class="pill pill-cyan" id="hwBadge">Donanım ölçülüyor…</span>
-      </div>
+      <h2 class="card-title">Mağaza ve lisans</h2>
+      <div class="card-sub" style="margin-bottom:16px">Mağaza adı uyarılarda ve raporlarda görünür. Mağaza türü, uyarı hassasiyetinin başlangıç ayarını belirler.</div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="wStoreName">Mağaza Adı</label>
-          <input class="input" id="wStoreName" value="Mağaza 1" placeholder="Örn: Kadıköy Merkez Şube">
-        </div>
-        <div class="field">
-          <label for="wLicense">Lisans Anahtarı (Deneme için boş bırakın veya DEMO yazın)</label>
-          <input class="input" id="wLicense" placeholder="GP-PRO-20271211-08C-XXXXXX-XXXXXXXX">
-        </div>
+      <div class="field">
+        <label for="wStoreName">Mağaza adı</label>
+        <input class="input" id="wStoreName" placeholder="Kadıköy şubesi" maxlength="64">
       </div>
 
       <div class="field">
-        <label>Mağaza Sektörü (Önerilen hassasiyeti otomatik seçer)</label>
+        <label>Mağaza türü</label>
         <div class="sector-grid" id="sectorGrid"></div>
       </div>
 
-      <div style="font-size:0.82rem;color:var(--muted);margin-bottom:14px">
-        Bu bilgisayarın Cihaz Kimliği (HWID): <code id="wHwid" style="color:var(--cyan)">—</code>
+      <div class="field">
+        <label>Lisans</label>
+        <div class="choice-row" role="radiogroup">
+          <button type="button" class="choice selected" id="licModeKey" role="radio" aria-checked="true">Lisans anahtarım var<small>Satıcınızdan aldığınız GP-... anahtarı</small></button>
+          <button type="button" class="choice" id="licModeTrial" role="radio" aria-checked="false">14 günlük deneme<small>Bu bilgisayarda bir kez kullanılabilir, 2 kamera</small></button>
+        </div>
+      </div>
+      <div class="field" id="licKeyField">
+        <label for="wLicense">Lisans anahtarı</label>
+        <textarea id="wLicense" rows="3" spellcheck="false" style="font-family:var(--mono);font-size:0.85rem" placeholder="GP-PRO-..."></textarea>
       </div>
 
-      <div id="step1Msg" style="margin-bottom:12px"></div>
-      <div style="display:flex;justify-content:flex-end;gap:10px">
-        <button class="btn btn-primary btn-lg" id="btnStep1Next">Kaydet ve Kameralara Geç →</button>
-      </div>
-    </section>
-
-    <!-- ADIM 2 -->
-    <section class="card" id="step2" style="display:none">
-      <div class="card-head">
+      <div class="kpi" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div>
-          <h2 class="card-title">2. Kameraları Otomatik Bul ve Seç</h2>
-          <div class="card-sub">USB kameralar ve mağaza ağındaki IP/NVR kameralar tek tıkla bulunur. İsterseniz doğrudan RTSP/video adresi de yapıştırabilirsiniz.</div>
+          <div class="kpi-label">Bu bilgisayarın cihaz kimliği</div>
+          <div style="font-family:var(--mono);font-size:1.05rem;margin-top:2px" id="wHwid">—</div>
+          <div class="kpi-hint">Lisans almak için bu kodu satıcınıza iletin.</div>
         </div>
-        <button class="btn btn-primary" id="btnScanCams">🔍 Kameraları Otomatik Tara</button>
+        <button class="btn btn-sm" id="btnCopyHwid">Kodu kopyala</button>
       </div>
 
-      <div id="camListBox" style="margin:12px 0"></div>
-
-      <div class="card" style="background:#0c1428;margin-top:14px">
-        <div class="card-title" style="font-size:0.95rem;margin-bottom:8px">Manuel Kamera / RTSP / Video Ekle (3 sn Canlı Test)</div>
-        <div class="grid-3">
-          <input class="input" id="mCamName" placeholder="Kamera Adı (Örn: Kozmetik Reyon)">
-          <input class="input" id="mCamSrc" placeholder="0 veya rtsp://admin:sifre@192.168.1.10:554/stream1">
-          <button class="btn btn-success" id="btnAddManualCam">Test Et &amp; Ekle</button>
-        </div>
-        <div id="mCamMsg" style="margin-top:8px;font-size:0.86rem"></div>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;margin-top:18px;gap:10px">
-        <button class="btn btn-ghost" onclick="goStep(1)">← Geri</button>
-        <button class="btn btn-primary btn-lg" id="btnStep2Next">Kameraları Kaydet ve Raf Çizimine Geç →</button>
+      <div id="step1Msg" style="margin-top:14px"></div>
+      <div class="wiz-actions">
+        <span></span>
+        <button class="btn btn-primary btn-lg" id="btnStep1Next">Etkinleştir ve devam et</button>
       </div>
     </section>
 
-    <!-- ADIM 3 -->
+    <!-- 2. Yönetici şifresi -->
+    <section class="card" id="step2" style="display:none">
+      <h2 class="card-title">Yönetici şifresi</h2>
+      <div id="pwPending">
+        <div class="card-sub" style="margin-bottom:16px">Yönetim ekranı, lisans ve kullanıcı işlemleri bu şifreyle korunur. En az 10 karakter; harf ve rakam veya sembol içermeli.</div>
+        <div class="grid-2">
+          <div class="field"><label for="wAdminPw">Yönetici şifresi</label><input class="input" id="wAdminPw" type="password" autocomplete="new-password"></div>
+          <div class="field"><label for="wAdminPw2">Yönetici şifresi (tekrar)</label><input class="input" id="wAdminPw2" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="field">
+          <label for="wStaffPw">Personel şifresi (isteğe bağlı)</label>
+          <input class="input" id="wStaffPw" type="password" autocomplete="new-password">
+          <span class="hint">"personel" hesabı canlı izleme ve uyarı yanıtlama içindir. Boş bırakırsanız ilk girişte belirlenir.</span>
+        </div>
+      </div>
+      <div id="pwDone" style="display:none">
+        <div class="banner banner-ok" style="margin:12px 0 0"><span>Yönetici şifresi belirlenmiş. Değiştirmek için Yönetim ekranını kullanın.</span></div>
+      </div>
+      <div id="step2Msg" style="margin-top:12px"></div>
+      <div class="wiz-actions">
+        <button class="btn btn-ghost" data-go="1">Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnStep2Next">Kaydet ve devam et</button>
+      </div>
+    </section>
+
+    <!-- 3. Kameralar -->
     <section class="card" id="step3" style="display:none">
       <div class="card-head">
         <div>
-          <h2 class="card-title">3. Raf ve hariç bölge</h2>
-          <div class="card-sub">Yanlış alarmın çoğu burada kesilir. Yeşil alan raflar, kırmızı alan kasa arkası, depo ve camdır.</div>
+          <h2 class="card-title">Kameralar</h2>
+          <div class="card-sub">USB kameralar ve yerel ağdaki IP kameralar / kayıt cihazları (NVR, DVR) otomatik aranır. Şifreli cihazlar için kamera kullanıcı adı ve şifresini girip yeniden tarayın.</div>
         </div>
+        <span class="pill" id="camLimitPill" style="display:none"></span>
       </div>
-      <div class="banner banner-ok" style="margin-bottom:12px">
-        <span>Kurulum bitince canlı izlemede <b>Raf Çiz</b> yeşil reyonu, <b>Hariç Tut</b> kasa ve camı işaretler. Çizim kaydolunca yalnızca raftan alınıp gizlenen ürün alarm olur.</span>
+
+      <div class="grid-3" style="align-items:end">
+        <div class="field"><label for="wCamUser">Kamera kullanıcı adı</label><input class="input" id="wCamUser" placeholder="admin" autocomplete="off"></div>
+        <div class="field"><label for="wCamPass">Kamera şifresi</label><input class="input" id="wCamPass" type="password" autocomplete="off"></div>
+        <div class="field"><button class="btn btn-primary" id="btnScanCams" style="width:100%">Ağı tara</button></div>
       </div>
-      <div class="field">
-        <label for="wSens">Hassasiyet</label>
-        <select class="input" id="wSens">
-          <option value="low">Düşük — sakin mağaza, az bildirim</option>
-          <option value="medium" selected>Dengeli — önerilen</option>
-          <option value="high">Yüksek — yoğun reyon, daha çok bildirim</option>
-        </select>
+
+      <div id="scanProgress" style="display:none;margin:4px 0 12px">
+        <div class="progress"><div></div></div>
+        <div class="card-sub" style="margin-top:6px">Ağ taranıyor. Kayıt cihazlarındaki kanallar tek tek deneniyor; bu işlem bir dakika sürebilir.</div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-top:18px;gap:10px">
-        <button class="btn btn-ghost" onclick="goStep(2)">← Geri</button>
-        <button class="btn btn-primary btn-lg" id="btnStep3Next">Kaydet ve Telegram’a Geç →</button>
+      <div id="scanSummary" class="card-sub" style="margin-bottom:8px"></div>
+      <div id="camListBox"></div>
+
+      <details style="margin-top:14px">
+        <summary style="cursor:pointer;color:var(--text-soft)">Adresi bilinen kamerayı elle ekle</summary>
+        <div class="grid-3" style="margin-top:10px;align-items:end">
+          <div class="field"><label for="mCamName">Kamera adı</label><input class="input" id="mCamName" placeholder="Kasa önü"></div>
+          <div class="field"><label for="mCamSrc">Adres</label><input class="input" id="mCamSrc" placeholder="rtsp://kullanici:sifre@192.168.1.10:554/..." style="font-family:var(--mono);font-size:0.85rem"></div>
+          <div class="field"><button class="btn" id="btnAddManualCam" style="width:100%">Test et ve ekle</button></div>
+        </div>
+        <div id="mCamMsg" class="card-sub"></div>
+      </details>
+
+      <div id="step3Msg" style="margin-top:12px"></div>
+      <div class="wiz-actions">
+        <button class="btn btn-ghost" data-go="2">Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnStep3Next">Seçili kameraları bağla</button>
       </div>
     </section>
 
-    <!-- ADIM 4 -->
+    <!-- 4. Mağaza bölgeleri -->
     <section class="card" id="step4" style="display:none">
+      <h2 class="card-title">Mağaza bölgeleri</h2>
+      <div class="card-sub" style="margin-bottom:14px">Her kamerada ürünlerin bulunduğu <b>rafı</b> işaretleyin (zorunlu): uyarılar yalnızca raf önündeki hareketler için verilir ve sistem bu bölgeyi yüksek çözünürlükte ayrıca tarar. Kamera kasayı veya mağaza çıkışını görüyorsa <b>kasa</b> ve <b>çıkış</b> bölgelerini de çizin: raftan ürün alıp kasaya uğramadan çıkışa giden kişi için ayrıca uyarı verilir. Görüntü üzerinde bölgenin köşelerine sırayla tıklayın (en az 3 nokta).</div>
+      <div class="choice-row" role="radiogroup" aria-label="Bölge türü" style="margin-bottom:12px">
+        <button type="button" class="choice selected" data-zone-kind="shelf" role="radio" aria-checked="true">Raf<small>Zorunlu</small></button>
+        <button type="button" class="choice" data-zone-kind="cashier" role="radio" aria-checked="false">Kasa<small>Görüyorsa</small></button>
+        <button type="button" class="choice" data-zone-kind="exit" role="radio" aria-checked="false">Çıkış<small>Görüyorsa</small></button>
+      </div>
+      <div style="display:grid;grid-template-columns:220px 1fr;gap:16px" class="shelf-layout">
+        <div id="shelfCamList"></div>
+        <div>
+          <div class="video-stage" id="shelfStage" style="aspect-ratio:16/9">
+            <img id="shelfImg" alt="Seçili kameranın anlık görüntüsü">
+            <canvas id="shelfCanvas"></canvas>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-primary btn-sm" id="btnShelfSave">Bölgeyi kaydet</button>
+            <button class="btn btn-ghost btn-sm" id="btnShelfUndo">Son noktayı sil</button>
+            <button class="btn btn-ghost btn-sm" id="btnShelfReset">Temizle</button>
+            <button class="btn btn-ghost btn-sm" id="btnShelfRefresh">Görüntüyü yenile</button>
+            <span class="card-sub" id="shelfPtsInfo">0 nokta</span>
+          </div>
+        </div>
+      </div>
+      <div id="step4Msg" style="margin-top:12px"></div>
+      <div class="wiz-actions">
+        <button class="btn btn-ghost" data-go="3">Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnStep4Next">Devam et</button>
+      </div>
+    </section>
+
+    <!-- 5. Personel telefonları -->
+    <section class="card" id="step5" style="display:none">
       <div class="card-head">
         <div>
-          <h2 class="card-title">4. Telegram bildirimi</h2>
-          <div class="card-sub">Alarmlar bu sohbete gider. Botu gruba ekleyin, sohbet numarasını yazın, test mesajını gönderin.</div>
+          <h2 class="card-title">Personel telefonları</h2>
+          <div class="card-sub">Uyarıları telefonda almak için Ghost Detection uygulamasında bu kodu okutun. Kod tek kullanımlıktır; her telefon için yeni kod otomatik üretilir.</div>
         </div>
-        <span class="pill pill-green" id="wTunnelBadge">QR hazır</span>
+        <span class="pill" id="wTunnelBadge">Uzaktan erişim kontrol ediliyor</span>
       </div>
-
-      <div class="grid-2" style="align-items:center">
-        <div style="text-align:center">
-          <div class="qr-box"><canvas id="wQrCanvas" width="220" height="220"></canvas></div>
-          <div style="margin-top:10px;font-size:0.86rem;color:var(--muted)">Aynı Wi-Fi • tek QR</div>
-        </div>
-        <div>
-          <div class="field"><label for="wTgToken">Telegram bot anahtarı</label><input class="input" id="wTgToken" placeholder="123456:AA..." autocomplete="off"></div>
-          <div class="field"><label for="wTgChat">Sohbet numarası</label><input class="input" id="wTgChat" placeholder="-1001234567890" autocomplete="off"></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-            <button class="btn btn-primary btn-sm" id="btnSaveTg" type="button">Telegram’ı kaydet</button>
-            <button class="btn btn-success btn-sm" id="btnTestTg" type="button">Test bildirimi gönder</button>
-          </div>
-          <div class="banner banner-ok" style="margin-bottom:12px">
-            <span>İsterseniz aynı Wi-Fi’deki telefon uygulaması da bu QR ile bağlanır. Asıl alarm Telegram’a gider.</span>
-          </div>
+      <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
+        <div class="qr-box"><canvas id="wQrCanvas" width="220" height="220"></canvas></div>
+        <div style="flex:1;min-width:260px">
           <div class="field">
-            <label>Bağlantı Adresi</label>
-            <div class="code-box" id="wMobUrl" style="font-size:0.82rem">—</div>
+            <label>Eşleştirme bağlantısı</label>
+            <div class="code-box" id="wMobUrl" style="font-size:0.8rem">—</div>
           </div>
-          <div style="font-size:0.88rem;color:var(--text-soft)">
-            Eşleşen Telefon Sayısı: <b id="wDevCount">0</b>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" id="btnCopyRemoteLink">Bağlantıyı kopyala</button>
+            <button class="btn btn-ghost btn-sm" id="btnStartTunnel" style="display:none">Uzaktan erişimi aç</button>
+          </div>
+          <div class="kpi" style="margin-top:14px">
+            <div class="kpi-label">Eşleşen telefon</div>
+            <div class="kpi-val" id="wDevCount">0</div>
           </div>
         </div>
       </div>
-
-      <div style="display:flex;justify-content:space-between;margin-top:22px;gap:10px">
-        <button class="btn btn-ghost" onclick="goStep(3)">← Geri</button>
-        <button class="btn btn-success btn-lg" id="btnFinishSetup">Kurulumu tamamla ve panele geç</button>
+      <div class="wiz-actions">
+        <button class="btn btn-ghost" data-go="4">Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnFinishSetup">Kurulumu tamamla</button>
       </div>
     </section>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/web_assets/qr.js"></script>
   <script>
-    if (localStorage.getItem('ghost_large_text') === '1') document.documentElement.classList.add('large-text');
-    document.getElementById('btnFont').onclick = () => {
+    const $ = id => document.getElementById(id);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    try { if (localStorage.getItem('ghost_large_text') === '1') document.documentElement.classList.add('large-text'); } catch {}
+    $('btnFont').onclick = () => {
       const on = document.documentElement.classList.toggle('large-text');
-      localStorage.setItem('ghost_large_text', on ? '1' : '0');
+      $('btnFont').setAttribute('aria-pressed', on ? 'true' : 'false');
+      try { localStorage.setItem('ghost_large_text', on ? '1' : '0'); } catch {}
     };
 
     function toast(msg) {
-      const t = document.getElementById('toast');
+      const t = $('toast');
       t.textContent = msg; t.style.display = 'block';
-      clearTimeout(t._tm); t._tm = setTimeout(() => t.style.display = 'none', 3200);
+      clearTimeout(t._tm); t._tm = setTimeout(() => { t.style.display = 'none'; }, 3600);
     }
+    function banner(el, kind, msg) { $(el).innerHTML = msg ? `<div class="banner banner-${kind}"><span>${esc(msg)}</span></div>` : ''; }
+    async function api(url, opts = {}) {
+      const r = await fetch(url, opts);
+      let data = null;
+      try { data = await r.json(); } catch {}
+      return { ok: r.ok, status: r.status, data: data || {} };
+    }
+    const postJson = (url, body) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
     let selectedSector = 'market';
-    let foundCams = [];
+    let licMode = 'key';
+    let cams = [];
+    let camLimit = 0;
+    let passwordPending = true;
     let currentMobileUrl = '';
+    let scannedOnce = false;
 
     function goStep(n) {
-      [1,2,3,4].forEach(i => {
-        document.getElementById('step' + i).style.display = i === n ? 'block' : 'none';
-        const b = document.getElementById('st' + i + 'Btn');
+      [1, 2, 3, 4, 5].forEach(i => {
+        $('step' + i).style.display = i === n ? 'block' : 'none';
+        const b = $('st' + i + 'Btn');
         b.classList.toggle('active', i === n);
         b.classList.toggle('done', i < n);
+        if (i === n) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
       });
-      if (n === 2) loadCurrentCams();
-      if (n === 4) refreshMobileStep();
+      if (n === 2) renderPasswordStep();
+      if (n === 3) enterCameraStep();
+      if (n === 4) enterShelfStep();
+      if (n === 5) refreshMobileStep();
+      window.scrollTo({ top: 0 });
     }
+    document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => goStep(Number(b.dataset.go)); });
 
+    /* ---------- Step 1 ---------- */
     async function init() {
-      const r = await fetch('/api/system/profile');
-      const d = await r.json();
-      document.getElementById('wHwid').textContent = d.hwid || '—';
+      const r = await api('/api/system/profile');
+      const d = r.data;
+      $('wHwid').textContent = d.hwid || '—';
       const hw = d.hardware || {};
-      document.getElementById('hwBadge').textContent = `${hw.cpu_name || 'CPU'} • ${hw.ram_gb || '?'} GB RAM (${hw.recommended_profile || 'balanced'})`;
-      if (d.config && d.config.store_name) document.getElementById('wStoreName').value = d.config.store_name;
-      if (d.config && d.config.sector) selectedSector = d.config.sector;
+      $('hwBadge').textContent = `${hw.cpu_name || 'İşlemci'}, ${hw.ram_gb || '?'} GB bellek. Önerilen performans profili: ${({ eco: 'ekonomik', balanced: 'dengeli', pro: 'yüksek' })[hw.recommended_profile] || 'dengeli'}.`;
+      const cfg = d.config || {};
+      $('wStoreName').value = cfg.store_name || '';
+      if (cfg.sector) selectedSector = cfg.sector;
+      passwordPending = !!d.setup_password_pending;
+      camLimit = Number((d.license || {}).max_cameras || 0);
 
-      const sg = document.getElementById('sectorGrid');
+      const sg = $('sectorGrid');
       sg.innerHTML = '';
       Object.entries(d.sectors || {}).forEach(([k, v]) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'sector-card' + (k === selectedSector ? ' selected' : '');
-        btn.innerHTML = `<div style="font-weight:800">${v.label}</div><div style="font-size:0.78rem;color:var(--muted);margin-top:4px">${v.desc}</div>`;
+        btn.setAttribute('aria-pressed', k === selectedSector ? 'true' : 'false');
+        btn.innerHTML = `<div style="font-weight:600">${esc(v.label)}</div><div class="card-sub" style="margin-top:2px">${esc(v.desc)}</div>`;
         btn.onclick = () => {
           selectedSector = k;
-          sg.querySelectorAll('.sector-card').forEach(x => x.classList.remove('selected'));
-          btn.classList.add('selected');
+          sg.querySelectorAll('.sector-card').forEach(x => { x.classList.remove('selected'); x.setAttribute('aria-pressed', 'false'); });
+          btn.classList.add('selected'); btn.setAttribute('aria-pressed', 'true');
         };
         sg.appendChild(btn);
       });
     }
 
-    document.getElementById('btnStep1Next').onclick = async () => {
-      const msg = document.getElementById('step1Msg');
-      msg.innerHTML = '';
-      const r = await fetch('/api/setup/activate', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          store_name: document.getElementById('wStoreName').value.trim() || 'Mağaza 1',
-          sector: selectedSector,
-          license_key: document.getElementById('wLicense').value.trim(),
-        }),
-      });
-      const j = await r.json();
-      if (!j.ok) {
-        msg.innerHTML = `<div class="banner banner-error">${j.error || 'Aktivasyon hatası'}</div>`;
-        return;
-      }
-      toast(`Aktif edildi: ${j.license.edition}`);
-      goStep(2);
+    function setLicMode(mode) {
+      licMode = mode;
+      $('licModeKey').classList.toggle('selected', mode === 'key');
+      $('licModeTrial').classList.toggle('selected', mode === 'trial');
+      $('licModeKey').setAttribute('aria-checked', mode === 'key' ? 'true' : 'false');
+      $('licModeTrial').setAttribute('aria-checked', mode === 'trial' ? 'true' : 'false');
+      $('licKeyField').style.display = mode === 'key' ? 'flex' : 'none';
+    }
+    $('licModeKey').onclick = () => setLicMode('key');
+    $('licModeTrial').onclick = () => setLicMode('trial');
+
+    $('btnCopyHwid').onclick = async () => {
+      try { await navigator.clipboard.writeText($('wHwid').textContent.trim()); toast('Cihaz kimliği kopyalandı.'); } catch { toast('Kopyalanamadı; kodu elle seçin.'); }
     };
 
-    async function loadCurrentCams() {
-      const r = await fetch('/cameras');
-      const j = await r.json();
-      foundCams = (j.cameras || []).map(c => ({ name: c.name, source: c.source, connected: c.connected, selected: true }));
-      renderCamList();
-    }
-
-    function renderCamList() {
-      const box = document.getElementById('camListBox');
-      if (!foundCams.length) {
-        box.innerHTML = '<div class="banner banner-warn">Henüz kamera bulunmadı. "Kameraları Otomatik Tara" butonuna basın veya aşağıdan adres ekleyin.</div>';
-        return;
-      }
-      box.innerHTML = foundCams.map((c, idx) => `
-        <div class="cam-pick">
-          <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1">
-            <input type="checkbox" ${c.selected ? 'checked' : ''} onchange="foundCams[${idx}].selected=this.checked">
-            <div>
-              <b>${c.name}</b>
-              <div style="font-size:0.8rem;color:var(--muted)">${c.source}</div>
-            </div>
-          </label>
-          <span class="pill ${c.connected ? 'pill-green' : 'pill-amber'}">${c.connected ? 'Bağlı' : 'Hazır'}</span>
-        </div>
-      `).join('');
-    }
-
-    document.getElementById('btnScanCams').onclick = async () => {
-      const btn = document.getElementById('btnScanCams');
-      btn.disabled = true; btn.textContent = 'Taranıyor…';
+    $('btnStep1Next').onclick = async () => {
+      banner('step1Msg', '', '');
+      const key = licMode === 'trial' ? 'TRIAL' : $('wLicense').value.replace(/\s+/g, '');
+      if (licMode === 'key' && !key) { banner('step1Msg', 'error', 'Lisans anahtarını girin ya da 14 günlük denemeyi seçin.'); return; }
+      const btn = $('btnStep1Next'); btn.disabled = true;
       try {
-        const r = await fetch('/api/discovery/network', { method: 'POST' });
-        const j = await r.json();
-        const usb = (j.usb_cameras || []).map(u => ({ name: u.name, source: u.source, connected: true, selected: true }));
-        const net = (j.network_devices || []).map(n => ({ name: `${n.brand} (${n.ip})`, source: `rtsp://${n.ip}:${n.port}/stream1`, connected: false, selected: false }));
-        const existing = new Set(foundCams.map(x => x.source));
-        [...usb, ...net].forEach(c => { if (!existing.has(c.source)) foundCams.push(c); });
-        renderCamList();
-        toast(`${usb.length} USB ve ${net.length} ağ cihazı bulundu.`);
-      } finally {
-        btn.disabled = false; btn.textContent = '🔍 Kameraları Otomatik Tara';
-      }
-    };
-
-    document.getElementById('btnAddManualCam').onclick = async () => {
-      const src = document.getElementById('mCamSrc').value.trim();
-      const name = document.getElementById('mCamName').value.trim() || `Kamera ${foundCams.length + 1}`;
-      const msg = document.getElementById('mCamMsg');
-      if (!src) return;
-      msg.textContent = 'Bağlantı test ediliyor (maks. 3 sn)…';
-      const r = await fetch('/cameras/probe', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ source: src, camera_name: name, save_if_ok: true }),
-      });
-      const j = await r.json();
-      if (j.ok) {
-        msg.innerHTML = '<span style="color:var(--green)">✅ Görüntü alındı ve eklendi!</span>';
-        document.getElementById('mCamSrc').value = '';
-        await loadCurrentCams();
-      } else {
-        msg.innerHTML = `<span style="color:var(--red)">❌ ${j.error || 'Görüntü gelmedi'}</span>`;
-      }
-    };
-
-    document.getElementById('btnStep2Next').onclick = async () => {
-      const picked = foundCams.filter(c => c.selected).map(c => ({ name: c.name, source: c.source }));
-      if (picked.length) {
-        await fetch('/api/cameras/apply-selection', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ cameras: picked }),
+        const r = await postJson('/api/setup/activate', {
+          store_name: $('wStoreName').value.trim() || 'Mağaza 1',
+          sector: selectedSector,
+          license_key: key,
         });
-      }
+        if (!r.data.ok) { banner('step1Msg', 'error', r.data.error || 'Lisans etkinleştirilemedi.'); return; }
+        camLimit = Number(r.data.license?.max_cameras || 0);
+        toast(`Lisans etkinleştirildi: ${r.data.license.edition}`);
+        goStep(passwordPending ? 2 : 3);
+      } finally { btn.disabled = false; }
+    };
+
+    /* ---------- Step 2 ---------- */
+    function renderPasswordStep() {
+      $('pwPending').style.display = passwordPending ? 'block' : 'none';
+      $('pwDone').style.display = passwordPending ? 'none' : 'block';
+      $('btnStep2Next').textContent = passwordPending ? 'Kaydet ve devam et' : 'Devam et';
+    }
+    $('btnStep2Next').onclick = async () => {
+      banner('step2Msg', '', '');
+      if (!passwordPending) { goStep(3); return; }
+      const pw = $('wAdminPw').value;
+      if (pw !== $('wAdminPw2').value) { banner('step2Msg', 'error', 'Yönetici şifreleri eşleşmiyor.'); return; }
+      const r = await postJson('/api/setup/admin-password', { new_password: pw, staff_password: $('wStaffPw').value });
+      if (!r.data.ok) { banner('step2Msg', 'error', r.data.error || 'Şifre kaydedilemedi.'); return; }
+      ['wAdminPw', 'wAdminPw2', 'wStaffPw'].forEach(id => { $(id).value = ''; });
+      passwordPending = false;
+      toast('Şifre kaydedildi.');
       goStep(3);
     };
 
-    async function refreshMobileStep() {
-      const r = await fetch('/api/devices');
-      const d = await r.json();
-      const badge = document.getElementById('wTunnelBadge');
-      badge.className = 'pill pill-green';
-      badge.textContent = d.mobile_url ? 'QR hazır' : 'QR bekleniyor';
-      currentMobileUrl = d.mobile_url || '';
-      document.getElementById('wMobUrl').textContent = currentMobileUrl || '—';
-      document.getElementById('wDevCount').textContent = d.device_count || 0;
-      if (currentMobileUrl && window.drawQrCode) {
-        window.drawQrCode(document.getElementById('wQrCanvas'), currentMobileUrl);
-      }
+    /* ---------- Step 3 ---------- */
+    function renderCamLimit() {
+      const pill = $('camLimitPill');
+      if (camLimit > 0) {
+        pill.style.display = 'inline-flex';
+        pill.textContent = `Lisans: en fazla ${camLimit} kamera`;
+      } else { pill.style.display = 'none'; }
     }
 
-    document.getElementById('btnStep3Next').onclick = async () => {
-      await fetch('/config', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ sensitivity_tier: document.getElementById('wSens').value }),
+    function renderCamList() {
+      const box = $('camListBox');
+      if (!cams.length) {
+        box.innerHTML = scannedOnce
+          ? '<div class="banner banner-warn"><span>Kamera bulunamadı. Kameralar şifreliyse kullanıcı adı ve şifreyi girip yeniden tarayın veya adresi elle ekleyin.</span></div>'
+          : '';
+        return;
+      }
+      const selCount = cams.filter(c => c.selected).length;
+      box.innerHTML = cams.map((c, idx) => `
+        <label class="cam-pick">
+          <input type="checkbox" data-idx="${idx}" ${c.selected ? 'checked' : ''} aria-label="${esc(c.name)} seç">
+          ${c.preview ? `<img src="data:image/jpeg;base64,${c.preview}" alt="">` : '<span class="thumb"></span>'}
+          <span>
+            <input class="input" data-name="${idx}" value="${esc(c.name)}" style="padding:4px 8px;font-size:0.9rem" aria-label="Kamera adı">
+            <span class="src">${esc(maskSource(c.source))}</span>
+          </span>
+          <span class="pill ${c.connected ? 'pill-green' : ''}">${c.connected ? 'Bağlı' : esc(c.kind || 'Bulundu')}</span>
+        </label>`).join('');
+      box.querySelectorAll('input[type=checkbox]').forEach(cb => {
+        cb.onchange = () => {
+          const i = Number(cb.dataset.idx);
+          if (cb.checked && camLimit > 0 && cams.filter(c => c.selected).length >= camLimit) {
+            cb.checked = false; toast(`Lisansınız en fazla ${camLimit} kameraya izin veriyor.`); return;
+          }
+          cams[i].selected = cb.checked;
+          updateStep3Button();
+        };
       });
-      goStep(4);
-    };
-    document.getElementById('btnSaveTg').onclick = async () => {
-      const r = await fetch('/api/telegram/save', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          bot_token: document.getElementById('wTgToken').value.trim(),
-          chat_id: document.getElementById('wTgChat').value.trim(),
-        }),
+      box.querySelectorAll('input[data-name]').forEach(inp => {
+        inp.onchange = () => { cams[Number(inp.dataset.name)].name = inp.value.trim() || cams[Number(inp.dataset.name)].name; };
+        inp.onclick = e => e.preventDefault();
       });
-      const j = await r.json();
-      toast(j.ok ? 'Telegram kaydedildi.' : (j.error || 'Kaydedilemedi'));
+      updateStep3Button(selCount);
+    }
+    function updateStep3Button(n) {
+      const c = n ?? cams.filter(x => x.selected).length;
+      $('btnStep3Next').textContent = c ? `${c} kamerayı bağla ve devam et` : 'Kamerasız devam et';
+    }
+    function maskSource(src) { return String(src).replace(/(rtsp:\/\/[^:/@]+:)[^@]+@/i, '$1••••@'); }
+
+    function mergeCams(list, preselect) {
+      const known = new Set(cams.map(c => c.source));
+      list.forEach(c => {
+        if (known.has(c.source)) return;
+        const allow = !camLimit || cams.filter(x => x.selected).length < camLimit;
+        cams.push({ ...c, selected: preselect && allow });
+        known.add(c.source);
+      });
+    }
+
+    async function enterCameraStep() {
+      renderCamLimit();
+      if (!scannedOnce) {
+        const r = await api('/cameras');
+        // Only sources that actually deliver frames start selected (the default "0" webcam may not exist).
+        (r.data.cameras || []).forEach(c => mergeCams([{ name: c.name, source: c.source, connected: c.connected, kind: c.connected ? 'Bağlı' : 'Görüntü yok' }], !!c.connected));
+        renderCamList();
+        scan();
+      } else { renderCamList(); }
+    }
+
+    async function scan() {
+      const btn = $('btnScanCams');
+      btn.disabled = true; btn.textContent = 'Taranıyor';
+      $('scanProgress').style.display = 'block';
+      $('scanSummary').textContent = '';
+      try {
+        const r = await postJson('/cameras/scan', {
+          username: $('wCamUser').value.trim(),
+          password: $('wCamPass').value,
+          max_channels: 16,
+          connect: false,
+        });
+        scannedOnce = true;
+        if (!r.data.ok) { banner('step3Msg', 'error', r.data.error || 'Tarama yapılamadı.'); return; }
+        camLimit = Number(r.data.license?.max_cameras || camLimit || 0);
+        renderCamLimit();
+        mergeCams((r.data.found || []).map(c => ({
+          name: c.name, source: c.source, preview: c.preview_jpeg_base64 || '',
+          kind: c.brand === 'USB' ? 'USB' : (c.channel ? `Kanal ${c.channel}` : 'Ağ'),
+        })), true);
+        const locked = (r.data.unreachable || []).length;
+        $('scanSummary').textContent =
+          `${(r.data.found || []).length} görüntü kaynağı bulundu, ${r.data.network_device_count || 0} ağ cihazı tarandı.` +
+          (locked ? ` ${locked} cihaz yanıt verdi ancak görüntü alınamadı; kullanıcı adı ve şifreyi kontrol edin.` : '');
+        renderCamList();
+      } finally {
+        btn.disabled = false; btn.textContent = 'Ağı tara';
+        $('scanProgress').style.display = 'none';
+      }
+    }
+    $('btnScanCams').onclick = scan;
+
+    $('btnAddManualCam').onclick = async () => {
+      const src = $('mCamSrc').value.trim();
+      if (!src) return;
+      $('mCamMsg').textContent = 'Bağlantı deneniyor.';
+      const r = await postJson('/cameras/probe', { source: src, camera_name: $('mCamName').value.trim() || `Kamera ${cams.length + 1}`, save_if_ok: false });
+      if (r.data.ok) {
+        mergeCams([{ name: $('mCamName').value.trim() || `Kamera ${cams.length + 1}`, source: src, preview: r.data.preview_jpeg_base64 || '', kind: 'Elle eklendi' }], true);
+        $('mCamSrc').value = ''; $('mCamName').value = '';
+        $('mCamMsg').textContent = 'Görüntü alındı, listeye eklendi.';
+        renderCamList();
+      } else {
+        $('mCamMsg').textContent = r.data.error || 'Bu adresten görüntü alınamadı.';
+      }
     };
-    document.getElementById('btnTestTg').onclick = async () => {
-      const r = await fetch('/api/telegram/test', { method: 'POST' });
-      const j = await r.json();
-      toast(j.ok ? 'Test bildirimi Telegram’a gönderildi.' : (j.error || 'Gönderilemedi'));
+
+    $('btnStep3Next').onclick = async () => {
+      banner('step3Msg', '', '');
+      const picked = cams.filter(c => c.selected).map(c => ({ name: c.name, source: c.source }));
+      if (picked.length) {
+        const r = await postJson('/api/cameras/apply-selection', { cameras: picked });
+        if (!r.data.ok) { banner('step3Msg', 'error', r.data.error || 'Kameralar kaydedilemedi.'); return; }
+        toast(`${picked.length} kamera bağlandı.`);
+      }
+      goStep(picked.length ? 4 : 5);
     };
-    document.getElementById('btnFinishSetup').onclick = async () => {
-      await fetch('/api/setup/complete', { method: 'POST' });
+
+    /* ---------- Step 4: shelf zones ---------- */
+    let shelfCams = [], shelfSaved = {}, zonesSaved = {}, shelfCur = '', shelfPts = [], zoneKind = 'shelf';
+    const ZONE_LABEL = { shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış' };
+    function savedPoly(cam, kind) {
+      if (kind === 'shelf') {
+        const v = shelfSaved[cam];
+        if (Array.isArray(v) && Array.isArray(v[0])) return v.map(p => [p[0], p[1]]);
+        if (Array.isArray(v) && v.length === 4) return [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]];
+        return [];
+      }
+      const polys = ((zonesSaved[cam] || {})[kind]) || [];
+      return polys.length ? polys[0].map(p => [p[0], p[1]]) : [];
+    }
+    document.querySelectorAll('[data-zone-kind]').forEach(b => {
+      b.onclick = () => {
+        zoneKind = b.dataset.zoneKind;
+        document.querySelectorAll('[data-zone-kind]').forEach(x => {
+          x.classList.toggle('selected', x === b); x.setAttribute('aria-checked', x === b ? 'true' : 'false');
+        });
+        shelfPts = savedPoly(shelfCur, zoneKind);
+        drawShelf();
+      };
+    });
+    async function enterShelfStep() {
+      const [c, sh, zn] = await Promise.all([api('/cameras'), api('/shelf'), api('/zones')]);
+      shelfCams = (c.data.cameras || []).map(x => x.name);
+      shelfSaved = sh.data.cameras || {};
+      zonesSaved = zn.data.zones || zn.data.cameras || {};
+      if (!shelfCams.includes(shelfCur)) shelfCur = shelfCams[0] || '';
+      renderShelfList();
+      selectShelfCam(shelfCur);
+    }
+    function renderShelfList() {
+      $('shelfCamList').innerHTML = shelfCams.length ? shelfCams.map(n => `
+        <button type="button" class="sector-card ${n === shelfCur ? 'selected' : ''}" data-cam="${esc(n)}" style="width:100%;margin-bottom:6px">
+          <div style="font-weight:600">${esc(n)}</div>
+          <div class="card-sub">${['shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPoly(n, k).length ? 'var' : 'yok'}`).join(', ')}</div>
+        </button>`).join('') : '<div class="card-sub">Bağlı kamera yok.</div>';
+      $('shelfCamList').querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => selectShelfCam(b.dataset.cam); });
+    }
+    function selectShelfCam(name) {
+      shelfCur = name;
+      shelfPts = savedPoly(name, zoneKind);
+      renderShelfList();
+      refreshShelfImage();
+    }
+    function refreshShelfImage() {
+      if (!shelfCur) return;
+      $('shelfImg').onload = drawShelf;
+      $('shelfImg').src = `/snapshot.jpg?camera=${encodeURIComponent(shelfCur)}&t=${Date.now()}`;
+    }
+    function drawShelf() {
+      const cv = $('shelfCanvas'), st = $('shelfStage'), img = $('shelfImg');
+      // Match the stage to the camera's aspect ratio so clicks map 1:1 onto the image (no letterbox offset).
+      if (img.naturalWidth && img.naturalHeight) st.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+      cv.width = st.clientWidth; cv.height = st.clientHeight;
+      const ctx = cv.getContext('2d');
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      if (!shelfPts.length) { $('shelfPtsInfo').textContent = '0 nokta'; return; }
+      const col = { shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] }[zoneKind];
+      ctx.strokeStyle = `rgb(${col})`; ctx.fillStyle = `rgba(${col},0.18)`; ctx.lineWidth = 2;
+      ctx.beginPath();
+      shelfPts.forEach(([x, y], i) => { const px = x * cv.width, py = y * cv.height; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      if (shelfPts.length >= 3) ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = `rgb(${col})`;
+      shelfPts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * cv.width, y * cv.height, 4, 0, Math.PI * 2); ctx.fill(); });
+      $('shelfPtsInfo').textContent = `${shelfPts.length} nokta`;
+    }
+    $('shelfCanvas').addEventListener('click', e => {
+      if (!shelfCur) return;
+      const r = e.target.getBoundingClientRect();
+      shelfPts.push([+((e.clientX - r.left) / r.width).toFixed(4), +((e.clientY - r.top) / r.height).toFixed(4)]);
+      drawShelf();
+    });
+    window.addEventListener('resize', () => { if ($('step4').style.display !== 'none') drawShelf(); });
+    $('btnShelfUndo').onclick = () => { shelfPts.pop(); drawShelf(); };
+    $('btnShelfReset').onclick = () => { shelfPts = []; drawShelf(); };
+    $('btnShelfRefresh').onclick = refreshShelfImage;
+    $('btnShelfSave').onclick = async () => {
+      if (shelfPts.length < 3) { banner('step4Msg', 'error', 'Bölgenin köşelerine en az 3 nokta koyun.'); return; }
+      const r = zoneKind === 'shelf'
+        ? await postJson('/shelf', { camera_name: shelfCur, points: shelfPts })
+        : await postJson('/zones', { camera_name: shelfCur, kind: zoneKind, polygons: [shelfPts] });
+      if (!r.data.ok) { banner('step4Msg', 'error', r.data.error || 'Bölge kaydedilemedi.'); return; }
+      banner('step4Msg', '', '');
+      if (zoneKind === 'shelf') shelfSaved = r.data.shelves || shelfSaved; else zonesSaved = r.data.zones || zonesSaved;
+      toast(`${shelfCur} için ${ZONE_LABEL[zoneKind].toLowerCase()} bölgesi kaydedildi.`);
+      const next = zoneKind === 'shelf' ? shelfCams.find(n => !savedPoly(n, 'shelf').length) : null;
+      next ? selectShelfCam(next) : renderShelfList();
+    };
+    $('btnStep4Next').onclick = () => {
+      const missing = shelfCams.filter(n => !savedPoly(n, 'shelf').length);
+      if (missing.length) {
+        // Without a shelf zone every passer-by is analysed, which is the main source of false alarms.
+        banner('step4Msg', 'error', `Raf bölgesi çizilmeyen kameralar: ${missing.join(', ')}. Her kamerada rafı işaretleyin; rafı görmeyen bir kamerayı önceki adımdan kaldırabilirsiniz.`);
+        selectShelfCam(missing[0]);
+        return;
+      }
+      goStep(5);
+    };
+
+    /* ---------- Step 5 ---------- */
+    async function refreshMobileStep() {
+      const r = await api('/api/devices');
+      const d = r.data;
+      const tun = d.tunnel || {};
+      const badge = $('wTunnelBadge');
+      $('btnStartTunnel').style.display = tun.running ? 'none' : 'inline-flex';
+      if (tun.running && tun.public_url) {
+        badge.className = 'pill pill-green'; badge.textContent = 'Uzaktan erişim açık';
+      } else if (tun.running) {
+        badge.className = 'pill pill-cyan'; badge.textContent = 'Uzaktan erişim adresi alınıyor';
+        setTimeout(refreshMobileStep, 2000);
+      } else {
+        badge.className = 'pill pill-amber'; badge.textContent = 'Yalnızca mağaza Wi-Fi\'ı';
+      }
+      currentMobileUrl = d.mobile_url || '';
+      $('wMobUrl').textContent = currentMobileUrl || '—';
+      $('wDevCount').textContent = d.device_count || 0;
+      if (currentMobileUrl && window.drawQrCode) window.drawQrCode($('wQrCanvas'), currentMobileUrl);
+    }
+    $('btnStartTunnel').onclick = async () => {
+      const r = await postJson('/api/tunnel/start', {});
+      toast(r.data.ok ? 'Uzaktan erişim açılıyor.' : (r.data.tunnel?.error || 'Uzaktan erişim açılamadı.'));
+      setTimeout(refreshMobileStep, 2200);
+    };
+    $('btnCopyRemoteLink').onclick = async () => {
+      if (!currentMobileUrl) return;
+      try { await navigator.clipboard.writeText(currentMobileUrl); toast('Bağlantı kopyalandı. Tek kullanımlıktır ve 24 saat geçerlidir.'); } catch { toast('Kopyalanamadı.'); }
+    };
+    setInterval(() => { if ($('step5').style.display !== 'none') refreshMobileStep(); }, 5000);
+
+    $('btnFinishSetup').onclick = async () => {
+      await api('/api/setup/complete', { method: 'POST' });
       location.href = '/';
     };
 

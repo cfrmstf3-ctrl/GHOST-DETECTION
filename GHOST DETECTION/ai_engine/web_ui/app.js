@@ -58,16 +58,16 @@ $('btnLargeText').onclick = () => {
   const on = document.documentElement.classList.toggle('large-text');
   localStorage.setItem('ghost_large_text', on ? '1' : '0');
   $('btnLargeText').setAttribute('aria-pressed', on ? 'true' : 'false');
-  toast(on ? 'Büyük yazı modu açıldı (A+)' : 'Standart yazı boyutuna dönüldü');
+  toast(on ? 'Büyük yazı modu açıldı.' : 'Standart yazı boyutu etkin.');
 };
 
 const TITLES = {
-  live: 'Canlı İzleme',
-  incidents: 'Olaylar ve İnceleme',
-  health: 'Servis ve Kamera Sağlığı',
-  reports: 'Performans Raporları ve Kalibrasyon',
-  mobile: 'Uzaktan Mobil Erişim (4G/5G) ve Kurulum',
-  admin: 'Yönetici Paneli',
+  live: 'Canlı izleme',
+  incidents: 'Olaylar',
+  health: 'Sistem durumu',
+  reports: 'Raporlar',
+  mobile: 'Mobil erişim ve ayarlar',
+  admin: 'Yönetim',
 };
 
 function switchSection(sec) {
@@ -107,90 +107,18 @@ function renderCamButtons() {
     S.cameras.forEach(c => {
       const b = document.createElement('button');
       b.className = 'btn btn-sm' + (S.activeCam === c.name ? ' btn-primary' : '');
-      b.innerHTML = `<span class="sdot ${c.connected ? 'on' : 'off'}"></span>${esc(c.name)}`;
+      b.innerHTML = `${c.connected ? '[AKTİF] ' : '[PASİF] '}${esc(c.name)}`;
       b.onclick = () => selectCamera(c.name);
       box.appendChild(b);
     });
   }
 }
 
-function liveFeedUrl() {
-  const cam = S.activeCam ? `camera=${encodeURIComponent(S.activeCam)}&` : '';
-  return `/video_feed?${cam}_t=${Date.now()}`;
-}
-
-function armLivePicture() {
-  const img = $('liveImg');
-  if (!img || img.dataset.armed) return;
-  img.dataset.armed = '1';
-  img.onerror = () => {
-    if (img.dataset.snap === '1') return;
-    img.dataset.snap = '1';
-    const paint = () => {
-      const cam = S.activeCam ? `camera=${encodeURIComponent(S.activeCam)}&` : '';
-      img.src = `/snapshot.jpg?${cam}_t=${Date.now()}`;
-    };
-    paint();
-    setInterval(paint, 300);
-  };
-}
-
 function selectCamera(name) {
   S.activeCam = name;
-  const img = $('liveImg');
-  if (img) img.src = liveFeedUrl();
+  $('liveImg').src = name ? `/video_feed?camera=${encodeURIComponent(name)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
   renderCamButtons();
 }
-
-/* ---- Live view mode: per-camera grid vs single, plus fullscreen enlarge ---- */
-function camCols(n) { return n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4; }
-
-function setLiveView(mode) {
-  // 'single' keeps the ROI-drawable one-camera stage; 'grid' shows every camera at once.
-  const stage = $('liveStage'), gridEl = $('liveCamGrid');
-  if (!stage || !gridEl) return;  // tolerate a cached-HTML/new-JS mismatch during an update
-  S.liveView = mode;
-  const single = mode !== 'grid';
-  stage.style.display = single ? '' : 'none';
-  gridEl.style.display = single ? 'none' : '';
-  $('btnLiveGrid') && $('btnLiveGrid').classList.toggle('active', !single);
-  $('btnLiveSingle') && $('btnLiveSingle').classList.toggle('active', single);
-  // ROI drawing only makes sense on a single camera.
-  ['btnDrawShelf', 'btnDrawCashier', 'btnDrawExclude', 'btnDrawRestricted', 'btnDrawLoiter', 'btnDrawPrivacy', 'btnClearShelf'].forEach(id => {
-    const b = $(id); if (b) b.disabled = !single;
-  });
-  if (single) $('liveImg').src = S.activeCam ? `/video_feed?camera=${encodeURIComponent(S.activeCam)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
-  else renderCamGrid();
-}
-
-function renderCamGrid() {
-  const grid = $('liveCamGrid');
-  if (!grid) return;
-  const cams = S.cameras.length ? S.cameras : [{ name: 'Kamera 1', connected: true }];
-  grid.style.setProperty('--cam-cols', camCols(cams.length));
-  grid.innerHTML = cams.map(c => `
-    <div class="cam-tile${c.connected === false ? ' offline' : ''}" data-cam="${esc(c.name)}" title="${esc(c.name)} — tek kamera görünümüne geç">
-      <img alt="${esc(c.name)} canlı görüntü" src="/video_feed?camera=${encodeURIComponent(c.name)}&_t=${Date.now()}">
-      <span class="cam-label"><span class="cam-dot"></span>${esc(c.name)}<span class="cam-fps" title="Bu kameranın saniyedeki analiz sayısı"></span></span>
-      <span class="cam-expand"><svg class="ico" aria-hidden="true"><use href="#ic-expand"/></svg>Büyüt</span>
-    </div>`).join('');
-  grid.querySelectorAll('.cam-tile').forEach(t => {
-    t.onclick = () => { selectCamera(t.dataset.cam); setLiveView('single'); };
-  });
-}
-
-function toggleLiveFullscreen() {
-  const card = $('liveCard');
-  if (!card) return;
-  const on = card.classList.toggle('live-card-full');
-  document.body.classList.toggle('has-live-full', on);
-  $('btnLiveFull').setAttribute('aria-pressed', on ? 'true' : 'false');
-  $('btnLiveFull').innerHTML = on ? '<svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Kapat' : '<svg class="ico" aria-hidden="true"><use href="#ic-expand"/></svg>Büyüt';
-  // In fullscreen, default to the all-cameras grid so every camera is visible.
-  if (on && S.cameras.length > 1) setLiveView('grid');
-}
-
-document.addEventListener('keydown', e => { const c = $('liveCard'); if (e.key === 'Escape' && c && c.classList.contains('live-card-full')) toggleLiveFullscreen(); });
 
 function startDraw(kind) {
   S.drawKind = kind;
@@ -219,7 +147,7 @@ function redrawRoi() {
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
   if (!S.drawPts.length) return;
-  const color = { shelf: '#38bdf8', cashier: '#22c55e', restricted: '#f97316', loitering: '#a78bfa', privacy: '#94a3b8' }[S.drawKind] || '#ef4444';
+  const color = S.drawKind === 'shelf' ? '#38bdf8' : (S.drawKind === 'cashier' ? '#22c55e' : '#ef4444');
   ctx.strokeStyle = color;
   ctx.lineWidth = 3;
   ctx.fillStyle = color + '33';
@@ -242,39 +170,30 @@ $('roiCanvas').onclick = e => {
   S.drawPts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
   redrawRoi();
 };
-const _on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
-_on('btnLiveGrid', () => setLiveView('grid'));
-_on('btnLiveSingle', () => setLiveView('single'));
-_on('btnLiveFull', toggleLiveFullscreen);
 $('btnDrawShelf').onclick = () => startDraw('shelf');
 $('btnDrawCashier').onclick = () => startDraw('cashier');
 $('btnDrawExclude').onclick = () => startDraw('exclude');
-_on('btnDrawRestricted', () => startDraw('restricted'));
-_on('btnDrawLoiter', () => startDraw('loitering'));
-_on('btnDrawPrivacy', () => startDraw('privacy'));
+$('btnDrawExit').onclick = () => startDraw('exit');
 $('btnCancelRoi').onclick = stopDraw;
 
 $('btnSaveRoi').onclick = async () => {
   if (S.drawPts.length < 3) { toast('En az 3 köşe noktası işaretleyin.'); return; }
   const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
   if (S.drawKind === 'shelf') {
-    // Each drawn shelf run is added to the camera (wall shelves, an island, a display table ...).
-    const r = await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts, append: true }) });
-    toast(`${cam}: raf alanı eklendi (toplam ${r?.data?.runs || 1}). Başka raf varsa yeniden "Raf Çiz".`);
+    await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts }) });
   } else {
-    const append = ['restricted', 'loitering', 'privacy'].includes(S.drawKind);
-    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts], append }) });
-    toast(`${cam} için bölge kaydedildi.`);
+    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts] }) });
   }
+  toast(`${cam} için bölge kaydedildi.`);
   stopDraw();
 };
 
 $('btnClearShelf').onclick = async () => {
   const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
   await api('/shelf/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam }) });
-  for (const kind of ['exclude', 'cashier', 'restricted', 'loitering', 'privacy']) {
-    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind, polygons: [] }) });
-  }
+  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'exclude', polygons: [] }) });
+  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'cashier', polygons: [] }) });
+  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'exit', polygons: [] }) });
   toast(`${cam} bölge çizimleri temizlendi.`);
 };
 
@@ -287,7 +206,7 @@ $('btnToggleHeatmap').onclick = async () => {
   S.heatmapOn = !S.heatmapOn;
   await api('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ heatmap_enabled: S.heatmapOn }) });
   $('btnToggleHeatmap').classList.toggle('btn-primary', S.heatmapOn);
-  toast(S.heatmapOn ? 'Müşteri yoğunluk ısı haritası AÇIK' : 'Isı haritası KAPALI');
+  toast(S.heatmapOn ? 'Isı haritası açıldı.' : 'Isı haritası kapatıldı.');
 };
 
 $('btnQuickTest').onclick = async () => {
@@ -298,28 +217,37 @@ $('btnQuickTest').onclick = async () => {
 /* ==================== ALERTS & INCIDENT INSPECTOR ==================== */
 function renderLiveAlerts() {
   const box = $('liveAlertsList');
-  const pend = S.alerts.filter(a => a.status === 'pending').length;
+  const pend = S.alerts.filter(a => a.status === 'pending' && a.level !== 'suspect').length;
   $('nbPending').style.display = pend > 0 ? 'inline-block' : 'none';
+  document.body.classList.toggle('has-alert', pend > 0);
   $('nbPending').textContent = pend;
 
   if (!S.alerts.length) {
-    box.innerHTML = '<div style="color:var(--muted);padding:14px">Henüz şüpheli hareket uyarısı yok. Sistem sessizce izliyor.</div>';
+    box.innerHTML = '<div style="color:var(--muted);padding:14px">Uyarı yok. İzleme sürüyor.</div>';
     return;
   }
   box.innerHTML = S.alerts.slice(0, 15).map(a => `
-    <div class="alert-item ${esc(a.status || 'pending')}" onclick="openIncident('${esc(a.id)}')">
+    <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}" onclick="openIncident('${esc(a.id)}')">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
         <b>${esc(a.camera_name || 'Kamera')} • %${esc(a.confidence)}</b>
+        ${levelPill(a)}
         <span style="font-size:0.78rem;color:var(--muted)">${esc(a.timestamp)}</span>
       </div>
       <div style="font-size:0.84rem;color:var(--text-soft);margin:4px 0">${esc(a.reason)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
         ${a.claimed_by ? `<span class="pill pill-green">${esc(a.claimed_by)}</span>` : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>`}
-        <button class="btn btn-success btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Onayla</button>
-        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')"><svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Yanlış</button>
+        <button class="btn btn-success btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">Onayla</button>
+        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">Yanlış</button>
       </div>
     </div>
   `).join('');
+}
+
+// 'alarm' = several cues agree (phone push); 'suspect' = single cue, panel only.
+function levelPill(a) {
+  return a.level === 'suspect'
+    ? '<span class="pill pill-amber">Şüpheli hareket</span>'
+    : '<span class="pill pill-red">Hırsızlık alarmı</span>';
 }
 
 function openIncident(alertId) {
@@ -368,16 +296,12 @@ function renderInspector(alertId) {
         <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
         <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${a.case_id ? `<a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip"><svg class="ico" aria-hidden="true"><use href="#ic-download"/></svg>Vaka Tutanak ZIP İndir</a>` : ''}
-        <a class="btn btn-ghost btn-sm" href="/clips/${encodeURIComponent(a.id)}.mp4" download>MP4 indir</a>
-      </div>
+      ${a.case_id ? `<div style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip">Kanıt ZIP İndir</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Polis Tutanağı (PDF)</a></div>` : ''}
     </div>
 
     <div class="grid-2" style="margin-bottom:14px">
       <div class="video-stage">
-        <video id="incidentClip" controls playsinline preload="auto" src="/clips/${encodeURIComponent(a.id)}.mp4" poster="/media/alert/${encodeURIComponent(a.id)}/body.jpg"></video>
-        <div id="incidentClipNote" style="font-size:0.82rem;color:var(--muted);padding:6px 8px">10 saniyelik olay kaydı</div>
+        <video controls preload="metadata" src="/clips/${encodeURIComponent(a.id)}.mp4" poster="/media/alert/${encodeURIComponent(a.id)}/body.jpg"></video>
       </div>
       <div class="video-stage">
         <img src="/media/alert/${encodeURIComponent(a.id)}/body.jpg" alt="Odak fotoğrafı">
@@ -402,31 +326,15 @@ function renderInspector(alertId) {
       <div style="font-weight:800;margin-bottom:8px">Personel Kararı ve Kayıt</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <button class="btn btn-primary btn-sm" onclick="claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>
-        <button class="btn btn-success btn-sm" onclick="sendFeedback('${esc(a.id)}','confirmed')"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Olay Doğrulandı (Kanıtı Koru)</button>
-        <button class="btn btn-ghost btn-sm" onclick="sendFeedback('${esc(a.id)}','keep_evidence')"><svg class="ico" aria-hidden="true"><use href="#ic-lock"/></svg>Kanıtı Sakla</button>
+        <button class="btn btn-success btn-sm" onclick="sendFeedback('${esc(a.id)}','confirmed')">Olay Doğrulandı (Kanıtı Koru)</button>
+        <button class="btn btn-ghost btn-sm" onclick="sendFeedback('${esc(a.id)}','keep_evidence')">Kanıtı Sakla</button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <select id="insFaReason" style="flex:1">${reasonOpts}</select>
-        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${esc(a.id)}','false_alarm',document.getElementById('insFaReason').value)"><svg class="ico" aria-hidden="true"><use href="#ic-x"/></svg>Yanlış Alarm İşaretle</button>
+        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${esc(a.id)}','false_alarm',document.getElementById('insFaReason').value)">Yanlış Alarm İşaretle</button>
       </div>
     </div>
   `;
-  const clip = $('incidentClip');
-  const note = $('incidentClipNote');
-  if (clip && note) {
-    const tries = S.clipTries || (S.clipTries = {});
-    clip.onerror = () => {
-      const n = (tries[a.id] || 0) + 1;
-      tries[a.id] = n;
-      if (n <= 4 && (a.video_status === 'recording' || !a.video_status)) {
-        note.textContent = '10 saniyelik kayıt hazırlanıyor…';
-        setTimeout(() => { if (S.selectedAlertId === a.id) renderInspector(a.id); }, 1500);
-      } else {
-        note.textContent = 'Kayıt henüz oynatılamıyor. Fotoğraf sağda duruyor; listeyi yenileyin.';
-      }
-    };
-    clip.onloadeddata = () => { note.textContent = '10 saniyelik olay kaydı'; tries[a.id] = 0; };
-  }
 }
 
 async function claimAlert(id) {
@@ -480,7 +388,7 @@ async function loadHealth() {
       <td>${c.measured_fps || 0} FPS</td>
       <td>${c.reconnect_count || 0}</td>
       <td>${c.downtime_sec || 0} sn</td>
-      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Tekrar Bağlan</button></td>
+      <td><button class="btn btn-sm" onclick="retryCam('${esc(c.name)}')">Tekrar Bağlan</button></td>
     </tr>
   `).join('') || '<tr><td colspan="7" style="color:var(--muted)">Kamera bulunamadı.</td></tr>';
 }
@@ -515,23 +423,21 @@ async function loadPerformanceReport() {
   if (!r.ok) return;
   const st = r.data.store || {};
   $('perfStoreKpis').innerHTML = `
-    <div class="kpi"><div class="kpi-label">Mağaza Kesinliği</div><div class="kpi-val">${st.precision_pct != null ? '%' + st.precision_pct : '—'}</div><div class="kpi-hint">Onaylı: ${st.confirmed || 0} • Yanlış: ${st.false_alarms || 0}</div></div>
-    <div class="kpi"><div class="kpi-label">Bildirilen Kaçırılan Olay</div><div class="kpi-val">${st.missed_events || 0}</div><div class="kpi-hint">Personel bildirimi</div></div>
-    <div class="kpi"><div class="kpi-label">Ort. Tespit Gecikmesi</div><div class="kpi-val">${st.avg_alert_latency_ms || 0} ms</div><div class="kpi-hint">Toplam kesinti: ${st.total_downtime_sec || 0} sn</div></div>
+    <div class="kpi"><div class="kpi-label">Toplam uyarı</div><div class="kpi-val">${st.total_alerts || 0}</div><div class="kpi-hint">Tüm kameralar</div></div>
+    <div class="kpi"><div class="kpi-label">Onaylanan olay</div><div class="kpi-val">${st.confirmed || 0}</div><div class="kpi-hint">Personel doğruladı</div></div>
+    <div class="kpi"><div class="kpi-label">Bildirilen kaçırılan olay</div><div class="kpi-val">${st.missed_events || 0}</div><div class="kpi-hint">Personel bildirimi</div></div>
+    <div class="kpi"><div class="kpi-label">Ort. tespit gecikmesi</div><div class="kpi-val">${st.avg_alert_latency_ms || 0} ms</div><div class="kpi-hint">Toplam kesinti: ${st.total_downtime_sec || 0} sn</div></div>
   `;
-  renderHourChart();
   $('perfCamRows').innerHTML = (r.data.cameras || []).map(c => `
     <tr>
       <td><b>${esc(c.camera_name)}</b></td>
       <td>${c.total_alerts}</td>
       <td style="color:var(--green)">${c.confirmed}</td>
-      <td style="color:var(--amber)">${c.false_alarms}</td>
       <td style="color:var(--red)">${c.missed_events}</td>
-      <td>${c.precision_pct != null ? '%' + c.precision_pct : '—'}</td>
       <td>${c.downtime_sec} sn (${c.reconnect_count} kopma)</td>
       <td>${c.avg_alert_latency_ms} ms</td>
     </tr>
-  `).join('') || '<tr><td colspan="8" style="color:var(--muted)">Henüz rapor verisi yok.</td></tr>';
+  `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz rapor verisi yok.</td></tr>';
 }
 
 $('btnLogMissed').onclick = async () => {
@@ -555,7 +461,7 @@ async function loadCalibrationProposal() {
         <b>${esc(p.explanation || '')}</b>
         <div style="font-size:0.84rem;margin-top:4px">
           Örnek Sayısı: ${p.sample_count || 0} (Onaylı: ${p.confirmed_count || 0}, Yanlış: ${p.false_alarm_count || 0}) •
-          Mevcut Genel Eşik Farkı: <code>${p.current_global_offset}</code> → Önerilen: <code>${p.proposed_global_offset}</code>
+          Mevcut Genel Eşik Farkı: <code>${p.current_global_offset}</code> Önerilen: <code>${p.proposed_global_offset}</code>
         </div>
       </div>
     </div>
@@ -567,7 +473,7 @@ async function loadCalibrationProposal() {
       <td>${esc(h.actor)}</td>
       <td><span class="pill ${h.action === 'apply' ? 'pill-cyan' : 'pill-amber'}">${esc(h.action)}</span></td>
       <td>${esc(h.reason)}</td>
-      <td><button class="btn btn-ghost btn-sm" onclick="rollbackCalib('${esc(h.revision_id)}')"><svg class="ico" aria-hidden="true"><use href="#ic-back"/></svg>Geri Al</button></td>
+      <td><button class="btn btn-ghost btn-sm" onclick="rollbackCalib('${esc(h.revision_id)}')">Geri Al</button></td>
     </tr>
   `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz kalibrasyon revizyonu uygulanmadı.</td></tr>';
 }
@@ -596,9 +502,16 @@ async function loadMobilePanel() {
 
   const pill = $('mobTunnelPill');
   const topPill = $('remotePill');
-  if (pill) { pill.className = 'pill pill-green'; pill.textContent = S.mobileUrl ? 'QR hazır' : 'QR bekleniyor'; }
-  if (topPill) { topPill.className = 'pill pill-green'; topPill.textContent = 'Yerel QR'; }
-  void t;
+  if (t.running && t.public_url) {
+    pill.className = 'pill pill-green'; pill.textContent = 'Uzaktan erişim açık';
+    topPill.className = 'pill pill-green'; topPill.textContent = 'Uzaktan erişim açık';
+  } else if (t.running) {
+    pill.className = 'pill pill-cyan'; pill.textContent = 'Uzaktan erişim açılıyor';
+    topPill.className = 'pill pill-cyan'; topPill.textContent = 'Uzaktan erişim açılıyor';
+  } else {
+    pill.className = 'pill pill-amber'; pill.textContent = 'Yalnızca mağaza Wi-Fi\'ı';
+    topPill.className = 'pill pill-amber'; topPill.textContent = 'Uzaktan erişim kapalı';
+  }
 
   $('pairedDevicesList').innerHTML = (d.devices || []).map(dev => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#0c1428;border:1px solid var(--border);border-radius:10px;margin-bottom:6px">
@@ -612,6 +525,21 @@ async function removeDevice(id) {
   await api(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   loadMobilePanel();
 }
+$('btnMobCopyLink').onclick = async () => {
+  if (!S.mobileUrl) return;
+  await navigator.clipboard.writeText(S.mobileUrl);
+  toast('Eşleştirme bağlantısı kopyalandı. Bağlantı tek kullanımlıktır ve 24 saat geçerlidir.');
+};
+$('btnMobStartTunnel').onclick = async () => {
+  const r = await api('/api/tunnel/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  toast(r.ok ? 'Uzaktan erişim açılıyor.' : (r.data?.tunnel?.error || 'Tünel başlatılamadı'));
+  setTimeout(loadMobilePanel, 2500);
+};
+$('btnMobStopTunnel').onclick = async () => {
+  await api('/api/tunnel/stop', { method: 'POST' });
+  toast('Uzaktan tünel durduruldu.');
+  loadMobilePanel();
+};
 $('btnMobRotate').onclick = async () => {
   await api('/api/devices/rotate', { method: 'POST' });
   toast('QR eşleştirme kodu yenilendi.');
@@ -625,8 +553,7 @@ async function loadBasicConfig() {
   $('cfgProfile').value = c.performance_profile || 'balanced';
   $('cfgRetention').value = c.retention_hours || 48;
   $('cfgFaceCrops').checked = !!c.save_face_crops;
-  if ($('cfgNotifyFrom')) $('cfgNotifyFrom').value = c.notify_from || '09:00';
-  if ($('cfgNotifyUntil')) $('cfgNotifyUntil').value = c.notify_until || '22:00';
+  $('cfgVlmCheck').checked = !!c.vlm_check_enabled;
   $('liveSensitivity').value = c.sensitivity_tier || 'medium';
   $('storeNamePill').textContent = c.store_name || 'Mağaza 1';
 }
@@ -637,7 +564,7 @@ $('btnCfgAddCam').onclick = async () => {
   if (!src) return;
   toast('Kamera test ediliyor (maks. 3 sn)…');
   const r = await api('/cameras/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: src, camera_name: nm, save_if_ok: true }) });
-  if (r.ok && r.data.ok) { $('cfgNewCamSrc').value = ''; toast('Kamera eklendi ve canlı yayına alındı!'); }
+  if (r.ok && r.data.ok) { $('cfgNewCamSrc').value = ''; toast('Kamera eklendi.'); }
   else toast(r.data?.error || 'Görüntü gelmedi.');
 };
 
@@ -648,8 +575,7 @@ $('btnSaveBasicCfg').onclick = async () => {
       performance_profile: $('cfgProfile').value,
       retention_hours: Number($('cfgRetention').value) || 48,
       save_face_crops: $('cfgFaceCrops').checked,
-      notify_from: ($('cfgNotifyFrom') && $('cfgNotifyFrom').value) || '09:00',
-      notify_until: ($('cfgNotifyUntil') && $('cfgNotifyUntil').value) || '22:00',
+      vlm_check_enabled: $('cfgVlmCheck').checked,
     }),
   });
   if (r.ok) toast('Ayarlar kaydedildi.');
@@ -659,20 +585,12 @@ $('btnSaveBasicCfg').onclick = async () => {
 async function refreshAdminSession() {
   const r = await api('/api/auth/me');
   S.session = r.ok && r.data.authenticated ? r.data.session : null;
-  const isAdmin = S.session && S.session.role === 'admin';
-  const needBootstrap = r.ok && r.data.bootstrap_required && !S.session;
-  const needChange = r.ok && r.data.password_change_required;
-  $('adminBootstrapCard').style.display = needBootstrap ? 'block' : 'none';
-  $('adminChangePassCard').style.display = needChange ? 'block' : 'none';
-  if (needBootstrap) {
-    const local = !!r.data.is_local;
-    $('bootstrapSub').textContent = local
-      ? 'Bu kurulumda henüz yönetici şifresi yok. En az 10 karakter, harf ve rakam içeren bir şifre seçin. Bu şifreyi kimseyle paylaşmayın.'
-      : 'Yönetici şifresi henüz belirlenmemiş. Güvenlik nedeniyle ilk şifre yalnızca mağaza bilgisayarının kendisinden (http://localhost:8080) belirlenebilir.';
-    $('btnBootstrap').disabled = !local;
-  }
-  $('adminLoginCard').style.display = (isAdmin || needBootstrap || needChange) ? 'none' : 'block';
+  const mustChange = !!(S.session && S.session.must_change_password);
+  const isAdmin = S.session && S.session.role === 'admin' && !mustChange;
+  $('pwChangeCard').style.display = mustChange ? 'block' : 'none';
+  $('adminLoginCard').style.display = (isAdmin || mustChange) ? 'none' : 'block';
   $('adminWorkspace').style.display = isAdmin ? 'block' : 'none';
+  if (!S.session) loadLoginInitHint();
   if (S.session) {
     $('authBadge').className = 'pill pill-green';
     $('authBadge').innerHTML = `<span class="dot"></span>${esc(S.session.display_name)} (${esc(S.session.role)})`;
@@ -683,7 +601,8 @@ async function refreshAdminSession() {
   if (isAdmin) {
     $('adminWelcome').textContent = `Hoş geldiniz, ${S.session.display_name} (${S.session.username})`;
     loadVideoLabSamples();
-    loadMcamSamples();
+    loadLicenses();
+    loadSigningStatus();
     loadBackups();
     loadUpdates();
     loadFleet();
@@ -702,40 +621,35 @@ $('btnAdminLogin').onclick = async () => {
     return;
   }
   $('loginPass').value = '';
-  if (r.data.session.must_change) {
-    toast('Devam etmek için şifrenizi değiştirin.');
+  if (r.data.session.must_change_password) {
+    toast('İlk giriş: lütfen yeni bir şifre belirleyin.');
   } else if (r.data.session.role !== 'admin') {
     toast('Personel oturumu açıldı. Yönetici araçları için admin hesabı gerekir.');
   } else {
-    toast('Yönetici Paneli açıldı!');
+    toast('Oturum açıldı.');
   }
   refreshAdminSession();
 };
 $('loginPass').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnAdminLogin').click(); });
 
-$('btnBootstrap').onclick = async () => {
-  $('bootErr').textContent = '';
-  if ($('bootPass1').value !== $('bootPass2').value) { $('bootErr').textContent = 'Şifreler aynı değil.'; return; }
-  const r = await api('/api/auth/bootstrap', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: $('bootPass1').value }),
-  });
-  if (!r.ok || !r.data.ok) { $('bootErr').textContent = r.data?.error || 'Şifre kaydedilemedi.'; return; }
-  $('bootPass1').value = ''; $('bootPass2').value = '';
-  toast('Yönetici şifresi kaydedildi.');
-  refreshAdminSession();
-};
+async function loadLoginInitHint() {
+  const r = await api('/api/setup/initial-credentials');
+  const c = (r.ok && r.data.credentials) || {};
+  if (!c.admin) { $('loginInitHint').style.display = 'none'; return; }
+  $('loginInitHint').innerHTML = `İlk kurulum yönetici şifresi: <b>${esc(c.admin)}</b> (yalnızca bu bilgisayarda görünür; ilk girişte değiştirilecek)`;
+  $('loginInitHint').style.display = 'block';
+}
 
-$('btnChangePass').onclick = async () => {
-  $('cpErr').textContent = '';
-  if ($('cpNew1').value !== $('cpNew2').value) { $('cpErr').textContent = 'Yeni şifreler aynı değil.'; return; }
+$('btnPwChange').onclick = async () => {
+  $('pwErr').textContent = '';
+  if ($('pwNew').value !== $('pwNew2').value) { $('pwErr').textContent = 'Yeni şifreler eşleşmiyor.'; return; }
   const r = await api('/api/auth/change-password', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ old_password: $('cpOld').value, new_password: $('cpNew1').value }),
+    body: JSON.stringify({ old_password: $('pwOld').value, new_password: $('pwNew').value }),
   });
-  if (!r.ok || !r.data.ok) { $('cpErr').textContent = r.data?.error || 'Şifre değiştirilemedi.'; return; }
-  $('cpOld').value = ''; $('cpNew1').value = ''; $('cpNew2').value = '';
-  toast('Şifreniz değiştirildi.');
+  if (!r.ok || !r.data.ok) { $('pwErr').textContent = r.data?.error || 'Şifre değiştirilemedi.'; return; }
+  ['pwOld', 'pwNew', 'pwNew2'].forEach(id => { $(id).value = ''; });
+  toast('Şifre güncellendi.');
   refreshAdminSession();
 };
 
@@ -752,107 +666,69 @@ document.querySelectorAll('.tab-btn').forEach(b => {
   };
 });
 
+/* ==================== LICENSE SIGNING KEY (vendor PC only) ==================== */
+async function loadSigningStatus() {
+  const r = await api('/api/admin/licenses/signing-status');
+  if (!r.ok) return;
+  const d = r.data;
+  const pill = $('signingPill');
+  if (d.can_sign) {
+    pill.className = 'pill pill-green';
+    pill.innerHTML = '<span class="dot"></span>Lisans üretilebilir';
+    $('signingStatusText').textContent = d.panel_key_installed
+      ? 'İmza anahtarı bu bilgisayarda yüklü. Lisansları aşağıdan üretebilirsiniz.'
+      : 'İmza anahtarı bu bilgisayarın satıcı klasöründen okunuyor.';
+  } else {
+    pill.className = 'pill pill-amber';
+    pill.innerHTML = '<span class="dot"></span>Lisans üretilemez';
+    $('signingStatusText').textContent = 'Bu bilgisayarda imza anahtarı yok. Lisans üretmek için satıcı anahtarını bir kez yükleyin.';
+  }
+  $('signingImport').style.display = d.can_sign ? 'none' : 'block';
+  $('signingInstalled').style.display = d.panel_key_installed ? 'block' : 'none';
+  $('btnIssueLic').disabled = !d.can_sign;
+}
+
+$('btnInstallSigningKey').onclick = async () => {
+  const key = $('signingKeyInput').value.trim();
+  if (!key) return;
+  const r = await api('/api/admin/licenses/signing-key', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ private_key: key }),
+  });
+  $('signingKeyInput').value = '';
+  if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Anahtar yüklenemedi.'); return; }
+  toast('İmza anahtarı yüklendi.');
+  loadSigningStatus();
+};
+
+$('btnRemoveSigningKey').onclick = async () => {
+  if (!confirm('İmza anahtarı bu bilgisayardan kaldırılsın mı? Yedeğiniz yoksa yeni lisans üretemezsiniz.')) return;
+  await api('/api/admin/licenses/signing-key', { method: 'DELETE' });
+  toast('İmza anahtarı kaldırıldı.');
+  loadSigningStatus();
+};
+
 /* ==================== ADMIN 1: LIVE VIDEO THEFT TEST LAB ==================== */
 async function loadVideoLabSamples() {
   const r = await api('/api/admin/video-lab/samples');
   if (!r.ok) return;
+  const cams = await api('/cameras');
+  const camSel = $('vlabCam');
+  if (cams.ok && camSel) {
+    const keep = camSel.value;
+    camSel.innerHTML = '<option value="">Bağımsız test (bölge ve kalibrasyon yok)</option>' +
+      (cams.data.cameras || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)} — canlı ayarlarla</option>`).join('');
+    camSel.value = keep;
+  }
   const sel = $('vlabSample');
   sel.innerHTML = '<option value="">— Hazır örnek seçin (isteğe bağlı) —</option>' +
     (r.data.samples || []).map(s => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join('');
 }
 
-function beginVlabJob(job) {
-  S.vlabJobId = job.job_id;
-  $('vlabEmpty').style.display = 'none';
-  $('vlabImg').style.display = 'block';
-  $('vlabImg').src = `/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stream?_t=${Date.now()}`;
-  $('btnVlabStop').style.display = 'inline-flex';
-  $('vlabResultBanner').innerHTML = '';
-  $('vlabAlertsGrid').innerHTML = '';
-  pollVlab();
-}
-
-$('btnVlabScan').onclick = async () => {
-  $('btnVlabScan').disabled = true;
-  toast('Kameralar aranıyor…');
-  try {
-    const r = await api('/api/admin/video-lab/cameras/scan', { method: 'POST' });
-    if (!r.ok) { toast(r.data?.error || 'Kamera taraması yapılamadı'); return; }
-    const saved = r.data.saved || [];
-    const usb = r.data.usb || [];
-    const net = r.data.network || [];
-    const savedOpts = [];
-    saved.forEach(c => {
-      if (/^\d+$/.test(String(c.source)) || String(c.source).startsWith('rtsp://')) {
-        savedOpts.push(`<option value="${esc(c.source)}">${esc(c.name)}</option>`);
-      }
-    });
-    usb.forEach(c => savedOpts.push(`<option value="${esc(c.source)}">${esc(c.name)} (bilgisayar)</option>`));
-    $('vlabSavedCam').innerHTML = '<option value="">— Kayıtlı kamera seçin —</option>' + savedOpts.join('');
-    $('vlabNetCam').innerHTML = '<option value="">— Kayıt cihazı seçin —</option>' + net.map(d =>
-      `<option value="${esc(d.ip)}" data-port="${esc(d.port || 554)}" data-brand="${esc(d.brand || '')}">${esc(d.ip)} · ${esc(d.brand || 'Kayıt')}</option>`
-    ).join('');
-    toast(`${savedOpts.length} kamera, ${net.length} kayıt cihazı bulundu.`);
-  } finally {
-    $('btnVlabScan').disabled = false;
-  }
+$('vlabCam').onchange = () => {
+  // A live camera brings its own sensitivity; the manual choice only applies to an independent test.
+  $('vlabSens').disabled = !!$('vlabCam').value;
 };
-
-$('btnVlabChannels').onclick = async () => {
-  const sel = $('vlabNetCam');
-  const opt = sel.options[sel.selectedIndex];
-  if (!sel.value) { toast('Önce bir kayıt cihazı seçin.'); return; }
-  const brandGuess = (opt.dataset.brand || '').toLowerCase();
-  if (brandGuess.includes('dahua')) $('vlabCamBrand').value = 'Dahua';
-  else if (brandGuess.includes('uniview')) $('vlabCamBrand').value = 'Uniview';
-  else if (brandGuess.includes('xmeye')) $('vlabCamBrand').value = 'XMeye';
-  else if (brandGuess.includes('hik')) $('vlabCamBrand').value = 'Hikvision';
-  $('btnVlabChannels').disabled = true;
-  toast('Kanallar deneniyor…');
-  try {
-    const r = await api('/api/admin/video-lab/cameras/channels', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ip: sel.value,
-        port: Number(opt.dataset.port) || 554,
-        brand: $('vlabCamBrand').value,
-        username: $('vlabCamUser').value.trim() || 'admin',
-        password: $('vlabCamPass').value,
-        max_channels: 8,
-      }),
-    });
-    if (!r.ok) { toast(r.data?.error || 'Kanallar alınamadı'); return; }
-    const ch = r.data.channels || [];
-    $('vlabChannel').innerHTML = '<option value="">— Kanal seçin —</option>' + ch.map(c =>
-      `<option value="${esc(c.active_url)}">${esc(c.name)} · ${c.width}x${c.height}</option>`
-    ).join('');
-    toast(ch.length ? `${ch.length} kanal hazır.` : 'Görüntü veren kanal bulunamadı. Marka veya şifreyi kontrol edin.');
-  } finally {
-    $('btnVlabChannels').disabled = false;
-  }
-};
-
-$('btnVlabCamStart').onclick = async () => {
-  const saved = $('vlabSavedCam').value;
-  const channel = $('vlabChannel').value;
-  const stream = channel || saved;
-  if (!stream) { toast('Bir kamera veya kanal seçin.'); return; }
-  const name = channel
-    ? ($('vlabChannel').options[$('vlabChannel').selectedIndex].textContent || 'Kanal')
-    : ($('vlabSavedCam').options[$('vlabSavedCam').selectedIndex].textContent || 'Kamera');
-  $('btnVlabCamStart').disabled = true;
-  try {
-    const r = await api('/api/admin/video-lab/cameras/start', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stream_url: stream, name, sensitivity: Number($('vlabSens').value) || 0.65 }),
-    });
-    if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Kamera testi başlatılamadı'); return; }
-    beginVlabJob(r.data.job);
-  } finally {
-    $('btnVlabCamStart').disabled = false;
-  }
-};
-
 $('btnVlabStart').onclick = async () => {
   const f = $('vlabFile').files[0];
   const sp = $('vlabSample').value;
@@ -860,15 +736,23 @@ $('btnVlabStart').onclick = async () => {
   const fd = new FormData();
   if (f) fd.append('file', f);
   else fd.append('sample_path', sp);
-  fd.append('playback_speed', $('vlabSpeed').value);
+  fd.append('playback_speed', '1.0');
   fd.append('sensitivity', $('vlabSens').value);
+  fd.append('camera_name', $('vlabCam').value);
 
   $('btnVlabStart').disabled = true;
   $('vlabBadge').className = 'pill pill-cyan'; $('vlabBadge').textContent = 'Başlatılıyor…';
   try {
     const r = await api('/api/admin/video-lab/start', { method: 'POST', body: fd });
     if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Video testi başlatılamadı'); return; }
-    beginVlabJob(r.data.job);
+    S.vlabJobId = r.data.job.job_id;
+    $('vlabEmpty').style.display = 'none';
+    $('vlabImg').style.display = 'block';
+    $('vlabImg').src = `/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stream?_t=${Date.now()}`;
+    $('btnVlabStop').style.display = 'inline-flex';
+    $('vlabResultBanner').innerHTML = '';
+    $('vlabAlertsGrid').innerHTML = '';
+    pollVlab();
   } finally {
     $('btnVlabStart').disabled = false;
   }
@@ -911,7 +795,7 @@ function pollVlab() {
     $('vlabAlertsGrid').innerHTML = (j.alerts || []).map(a => `
       <div class="alert-item pending">
         ${a.snapshot_base64 ? `<img src="data:image/jpeg;base64,${a.snapshot_base64}" style="width:100%;height:140px;object-fit:cover;border-radius:8px;margin-bottom:6px">` : ''}
-        <b>${a.video_sec}. saniye • %${a.confidence}</b>
+        <b>Uyarı: ${a.video_sec}. saniye • %${a.confidence}</b> ${levelPill(a)}
         <div style="font-size:0.8rem;color:var(--muted)">${esc(a.reason)}</div>
       </div>
     `).join('');
@@ -922,215 +806,73 @@ function pollVlab() {
       if (j.status === 'error') {
         $('vlabResultBanner').innerHTML = `<div class="banner banner-error">Hata: ${esc(j.error)}</div>`;
       } else if (j.detected_theft) {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">SONUÇ: Video içinde <b>${j.alert_count} şüpheli gizleme/hırsızlık anı</b> tespit edildi (Maks. skor: %${j.max_conf_seen}).</div>`;
+        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">SONUÇ: Video içinde <b>${j.alert_count} şüpheli olay</b> tespit edildi (Maksimum skor: %${j.max_conf_seen}).</div>`;
       } else {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-ok">SONUÇ: Video tamamlandı — şüpheli gizleme uyarısı tetiklenmedi (Maks. skor: %${j.max_conf_seen}).</div>`;
+        $('vlabResultBanner').innerHTML = `<div class="banner banner-ok">SONUÇ: Video tamamlandı. Şüpheli olay uyarısı tetiklenmedi (Maksimum skor: %${j.max_conf_seen}).</div>`;
       }
     }
   }, 550);
 }
 
-/* ==================== ADMIN 1b: MULTI-CAMERA TEST (1-8 windows) ==================== */
-const MCAM = { samples: [], timer: null, sessionId: '', running: false };
+/* ==================== ADMIN 2: LICENSE KEY GENERATOR ==================== */
+$('licTier').onchange = () => {
+  const map = { TRL: [14, 2], STD: [365, 4], PRO: [365, 8], ENT: [365, 32], LFT: [36500, 16] };
+  const [d, c] = map[$('licTier').value] || [365, 8];
+  $('licDays').value = d; $('licCams').value = c;
+};
 
-function mcamCols(n) { return n <= 1 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4; }
-
-function mcamSampleOptions() {
-  return '<option value="">— Hazır örnek seç —</option>' +
-    MCAM.samples.map(s => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join('');
-}
-
-/* Picker windows: one file input + one sample list per window (kept when the count changes). */
-function mcamBuildPickers() {
-  if (MCAM.running) return;
-  const n = parseInt($('mcamCount').value, 10) || 1;
-  const grid = $('mcamGrid');
-  const prev = {};
-  grid.querySelectorAll('.mcam-win').forEach(w => {
-    const i = w.dataset.idx;
-    prev[i] = { sample: w.querySelector('select')?.value || '', file: w.querySelector('input[type=file]') };
+$('btnIssueLic').onclick = async () => {
+  const hwid = $('licHwid').value.trim().toUpperCase();
+  if (hwid && !/^GHOST-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(hwid)) {
+    toast('Cihaz kimliği GHOST-XXXX-XXXX-XXXX biçiminde olmalı.'); return;
+  }
+  if (!hwid && !confirm('Cihaz kimliği girilmedi. Bu anahtar sınırsız sayıda bilgisayarda çalışır. Yine de üretilsin mi?')) return;
+  $('licHwid').value = hwid;
+  const r = await api('/api/admin/licenses/issue', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      customer_name: $('licCust').value.trim() || 'Müşteri',
+      store_name: $('licStore').value.trim() || 'Mağaza 1',
+      tier: $('licTier').value,
+      days: Number($('licDays').value) || 365,
+      max_cameras: Number($('licCams').value) || 8,
+      hwid_bind: $('licHwid').value.trim(),
+      notes: $('licNotes').value.trim(),
+    }),
   });
-  grid.style.setProperty('--mcam-cols', mcamCols(n));
-  grid.innerHTML = '';
-  for (let i = 0; i < n; i++) {
-    const w = document.createElement('div');
-    w.className = 'mcam-win';
-    w.dataset.idx = String(i);
-    w.innerHTML = `
-      <div class="mcam-head"><b>Test Kamera ${i + 1}</b><span class="mcam-file">video seçin</span></div>
-      <div class="mcam-view"><div class="mcam-pick">
-        <input class="input" type="file" accept="video/*" aria-label="Kamera ${i + 1} videosu">
-        <select aria-label="Kamera ${i + 1} hazır örnek">${mcamSampleOptions()}</select>
-      </div></div>`;
-    const p = prev[String(i)];
-    const sel = w.querySelector('select');
-    if (p) {
-      sel.value = p.sample;
-      if (p.file && p.file.files.length) w.querySelector('.mcam-pick').replaceChild(p.file, w.querySelector('input[type=file]'));
-    }
-    const fileIn = w.querySelector('input[type=file]');
-    const label = () => {
-      const f = fileIn.files[0];
-      w.querySelector('.mcam-file').textContent = f ? f.name : (sel.value ? sel.options[sel.selectedIndex].text.split('— ').pop() : 'video seçin');
-    };
-    fileIn.onchange = () => { if (fileIn.files.length) sel.value = ''; label(); };
-    sel.onchange = () => { if (sel.value) fileIn.value = ''; label(); };
-    label();
-    grid.appendChild(w);
-  }
-}
-
-async function loadMcamSamples() {
-  const r = await api('/api/admin/video-lab/samples');
-  MCAM.samples = (r.ok && r.data.samples) ? r.data.samples : [];
-  mcamBuildPickers();
-  const s = await api('/api/admin/video-lab/multi/status');
-  if (s.ok && s.data.session && ['starting', 'running'].includes(s.data.session.status)) mcamShowRunning(s.data.session);
-}
-
-$('mcamCount').onchange = mcamBuildPickers;
-
-$('btnMcamFillSamples').onclick = () => {
-  if (!MCAM.samples.length) { toast('Hazır örnek video bulunamadı.'); return; }
-  // Alternate theft and normal clips so the test shows both alarms and quiet cameras.
-  const theft = MCAM.samples.filter(s => s.category !== 'normal');
-  const normal = MCAM.samples.filter(s => s.category === 'normal');
-  const order = [];
-  for (let i = 0; i < Math.max(theft.length, normal.length); i++) {
-    if (theft[i]) order.push(theft[i]);
-    if (normal[i]) order.push(normal[i]);
-  }
-  let k = 0;
-  $('mcamGrid').querySelectorAll('.mcam-win').forEach(w => {
-    const sel = w.querySelector('select');
-    const fileIn = w.querySelector('input[type=file]');
-    if (!sel || fileIn.files.length || sel.value) return;
-    sel.value = order[k % order.length].path;
-    k += 1;
-    sel.onchange();
-  });
+  if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Lisans üretilemedi.'); return; }
+  const lic = r.data.license;
+  S.lastLicKey = lic.license_key;
+  S.lastHandover = lic.handover_text;
+  $('issuedLicKey').textContent = lic.license_key;
+  $('issuedLicBox').style.display = 'block';
+  toast('Lisans anahtarı üretildi.');
+  loadLicenses();
 };
 
-$('btnMcamStart').onclick = async () => {
-  const wins = [...$('mcamGrid').querySelectorAll('.mcam-win')];
-  const fd = new FormData();
-  fd.append('count', String(wins.length));
-  fd.append('sensitivity', $('mcamSens').value);
-  for (const [i, w] of wins.entries()) {
-    const f = w.querySelector('input[type=file]')?.files[0];
-    const sp = w.querySelector('select')?.value;
-    if (f) fd.append(`file_${i}`, f);
-    else if (sp) fd.append(`sample_${i}`, sp);
-    else { toast(`Kamera ${i + 1} için video seçin.`); return; }
-  }
-  $('btnMcamStart').disabled = true;
-  $('mcamBadge').className = 'pill pill-cyan'; $('mcamBadge').textContent = 'Başlatılıyor…';
-  try {
-    const r = await api('/api/admin/video-lab/multi/start', { method: 'POST', body: fd });
-    if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Çoklu kamera testi başlatılamadı'); $('mcamBadge').className = 'pill'; $('mcamBadge').textContent = 'Hazır'; return; }
-    mcamShowRunning(r.data.session);
-  } finally {
-    $('btnMcamStart').disabled = false;
-  }
-};
+$('btnCopyLicKey').onclick = async () => { await navigator.clipboard.writeText(S.lastLicKey); toast('Anahtar kopyalandı.'); };
+$('btnCopyHandover').onclick = async () => { await navigator.clipboard.writeText(S.lastHandover); toast('Müşteri mesajı kopyalandı.'); };
 
-$('btnMcamStop').onclick = async () => {
-  await api('/api/admin/video-lab/multi/stop', { method: 'POST' });
-  toast('Çoklu kamera testi durduruldu.');
-};
-
-/* Running: every window becomes a live view of its camera. */
-function mcamShowRunning(sess) {
-  MCAM.running = true;
-  MCAM.sessionId = sess.session_id;
-  const grid = $('mcamGrid');
-  grid.style.setProperty('--mcam-cols', mcamCols(sess.camera_count));
-  grid.innerHTML = (sess.cameras || []).map(c => `
-    <div class="mcam-win" data-idx="${c.index}">
-      <div class="mcam-head"><b>${esc(c.camera)}</b><span class="mcam-file">${esc(c.filename)}</span></div>
-      <div class="mcam-view"><img alt="${esc(c.camera)} canlı görüntü"></div>
-      <div class="mcam-bar"><div></div></div>
-      <div class="mcam-foot"><span class="mcam-persons">0 kişi</span><span class="mcam-loop"></span><span class="mcam-alarms"></span></div>
-    </div>`).join('');
-  $('mcamAlerts').innerHTML = '';
-  $('btnMcamStop').style.display = 'inline-flex';
-  $('btnMcamStart').style.display = 'none';
-  $('btnMcamFillSamples').style.display = 'none';
-  $('mcamCount').value = String(sess.camera_count);
-  $('mcamCount').disabled = true;
-  grid.querySelectorAll('.mcam-win').forEach(w => mcamFrameLoop(w.querySelector('img'), w.dataset.idx, sess.session_id));
-  mcamPoll();
+async function loadLicenses() {
+  const r = await api('/api/admin/licenses');
+  if (!r.ok) return;
+  $('licTableRows').innerHTML = (r.data.licenses || []).map(l => `
+    <tr>
+      <td><b>${esc(l.customer_name)}</b><div style="font-size:0.78rem;color:var(--muted)">${esc(l.store_name)}</div></td>
+      <td><code style="font-size:0.78rem;font-family:var(--mono)" title="${esc(l.license_key)}">${esc(String(l.license_key).slice(0, 27))}…</code>${l.hwid_bound ? `<div style="font-size:0.75rem;color:var(--muted)">${esc(l.hwid_bound)}</div>` : '<div style="font-size:0.75rem;color:var(--amber)">Cihaza kilitli değil</div>'}</td>
+      <td>${esc(l.tier)}, ${l.max_cameras} kamera</td>
+      <td>${esc(fmtYmd(l.expires_ymd))}</td>
+      <td><span class="pill ${l.status === 'active' ? 'pill-green' : 'pill-red'}">${l.status === 'active' ? 'Aktif' : 'İptal'}</span></td>
+      <td>
+        <button class="btn btn-ghost btn-sm" onclick="copyText('${esc(l.license_key)}')">Kopyala</button>
+        ${l.status === 'active' ? `<button class="btn btn-danger btn-sm" onclick="revokeLic('${esc(l.license_id)}')">İptal</button>` : ''}
+      </td>
+    </tr>
+  `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz lisans üretilmedi.</td></tr>';
 }
-
-/* Each window fetches its next frame only after the last one arrived: short requests, so 8 windows
-   never hold the browser's 6 connections per server the way 8 open MJPEG streams would. */
-async function mcamFrameLoop(img, idx, sid) {
-  let seq = -1;
-  let prevUrl = '';
-  while (MCAM.running && MCAM.sessionId === sid && img.isConnected) {
-    try {
-      const r = await fetch(`/api/admin/video-lab/multi/cam/${idx}/frame.jpg?after=${seq}`, { cache: 'no-store', credentials: 'same-origin' });
-      if (r.status === 200) {
-        seq = parseInt(r.headers.get('X-Frame-Seq') || '-1', 10);
-        const url = URL.createObjectURL(await r.blob());
-        img.src = url;
-        if (prevUrl) URL.revokeObjectURL(prevUrl);
-        prevUrl = url;
-        await new Promise(res => setTimeout(res, 60));
-      } else {
-        await new Promise(res => setTimeout(res, 500));
-      }
-    } catch (e) {
-      await new Promise(res => setTimeout(res, 1000));
-    }
-  }
-}
-
-function mcamReset() {
-  MCAM.running = false;
-  clearInterval(MCAM.timer);
-  $('btnMcamStop').style.display = 'none';
-  $('btnMcamStart').style.display = 'inline-flex';
-  $('btnMcamFillSamples').style.display = 'inline-flex';
-  $('mcamCount').disabled = false;
-  mcamBuildPickers();
-}
-
-function mcamPoll() {
-  clearInterval(MCAM.timer);
-  MCAM.timer = setInterval(async () => {
-    const r = await api('/api/admin/video-lab/multi/status');
-    if (!r.ok || !r.data.session) return;
-    const s = r.data.session;
-    if (s.session_id !== MCAM.sessionId) return;
-    $('mcamStats').textContent = s.model_loaded
-      ? `${s.camera_count} kamera • ${Math.round(s.elapsed_sec)} sn • görüntü ${s.display_fps} fps • analiz ${s.analyze_fps}/sn (tüm kameralar toplamı) • ${s.alert_count} alarm`
-      : 'Yapay zekâ modeli yükleniyor…';
-    if (s.alert_count > 0) { $('mcamBadge').className = 'pill pill-red'; $('mcamBadge').textContent = `${s.alert_count} Alarm`; }
-    else if (s.status === 'running') { $('mcamBadge').className = 'pill pill-cyan'; $('mcamBadge').textContent = 'Canlı İzleniyor…'; }
-    for (const c of s.cameras || []) {
-      const w = $('mcamGrid').querySelector(`.mcam-win[data-idx="${c.index}"]`);
-      if (!w) continue;
-      w.classList.toggle('alarm', c.alerts > 0);
-      w.querySelector('.mcam-persons').textContent = `${c.persons} kişi`;
-      w.querySelector('.mcam-loop').textContent = c.loop > 1 ? `${c.loop}. tur` : '';
-      w.querySelector('.mcam-alarms').textContent = c.alerts > 0 ? `${c.alerts} alarm` : '';
-      w.querySelector('.mcam-bar > div').style.width = `${c.progress_pct}%`;
-    }
-    $('mcamAlerts').innerHTML = (s.alerts || []).slice().reverse().map(a => `
-      <div class="alert-item pending">
-        ${a.snapshot_base64 ? `<img src="data:image/jpeg;base64,${a.snapshot_base64}" style="width:100%;height:120px;object-fit:cover;border-radius:8px;margin-bottom:6px">` : ''}
-        <b>${esc(a.camera)} • ${a.elapsed_sec}. sn • %${a.confidence}</b>
-        <div style="font-size:0.8rem;color:var(--muted)">${esc(a.reason)}</div>
-      </div>`).join('');
-    if (['stopped', 'error'].includes(s.status)) {
-      if (s.status === 'error') toast(`Çoklu kamera testi hatası: ${s.error}`);
-      $('mcamBadge').className = 'pill pill-green';
-      $('mcamBadge').textContent = s.alert_count ? `Durdu • ${s.alert_count} alarm` : 'Durdu';
-      mcamReset();
-    }
-  }, 1000);
-}
+async function copyText(t) { await navigator.clipboard.writeText(t); toast('Kopyalandı.'); }
+async function revokeLic(id) { await api(`/api/admin/licenses/${encodeURIComponent(id)}/revoke`, { method: 'POST' }); toast('Lisans iptal edildi.'); loadLicenses(); }
+$('btnRefreshLics').onclick = loadLicenses;
 
 /* ==================== ADMIN 3: BACKUP & RESTORE ==================== */
 async function loadBackups() {
@@ -1153,8 +895,19 @@ $('btnCreateBackup').onclick = async () => {
   const a = document.createElement('a');
   a.href = url; a.download = `ghost_backup_${Date.now()}.zip`; a.click();
   URL.revokeObjectURL(url);
-  toast('Doğrulanmış yedek indirildi!');
+  toast('Yedek indirildi.');
   loadBackups();
+};
+
+$('btnTrainingPackage').onclick = async () => {
+  const r = await fetch('/api/admin/training-package');
+  if (!r.ok) { toast('Eğitim paketi hazırlanamadı.'); return; }
+  const name = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/);
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement('a');
+  a.href = url; a.download = name ? name[1] : 'ghost_egitim_paketi.zip'; a.click();
+  URL.revokeObjectURL(url);
+  toast('Eğitim paketi indirildi.');
 };
 
 $('btnRestoreBackup').onclick = async () => {
@@ -1165,7 +918,7 @@ $('btnRestoreBackup').onclick = async () => {
   const r = await api('/api/admin/backups/restore', { method: 'POST', body: fd });
   const d = r.data || {};
   $('restoreResultBox').innerHTML = d.ok
-    ? `<div class="banner banner-ok">Geri yükleme doğrulandı! ${d.restored_count} dosya geri yüklendi (Veritabanı vaka sayısı: ${d.post_restore_verification?.alerts_count ?? 0}). Önceki güvenlik yedeği: ${esc(d.safety_backup)}</div>`
+    ? `<div class="banner banner-ok">Geri yükleme doğrulandı: ${d.restored_count} dosya geri yüklendi (Veritabanı vaka sayısı: ${d.post_restore_verification?.alerts_count ?? 0}). Önceki güvenlik yedeği: ${esc(d.safety_backup)}</div>`
     : `<div class="banner banner-error">Geri yükleme başarısız: ${esc(d.error || 'Bilinmeyen hata')}</div>`;
   loadBackups();
 };
@@ -1187,14 +940,14 @@ async function loadUpdates() {
       <td>v${esc(s.app_version)}</td>
       <td>v${s.config_schema_version}</td>
       <td>${Object.keys(s.files || {}).length} dosya</td>
-      <td><button class="btn btn-warn btn-sm" onclick="rollbackUpdate('${esc(s.snapshot_id)}')"><svg class="ico" aria-hidden="true"><use href="#ic-back"/></svg>Bu Sürüme Dön</button></td>
+      <td><button class="btn btn-warn btn-sm" onclick="rollbackUpdate('${esc(s.snapshot_id)}')">Bu Sürüme Dön</button></td>
     </tr>
   `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz anlık görüntü yok.</td></tr>';
 }
 $('btnTakeSnap').onclick = async () => { await api('/api/admin/updates/snapshot', { method: 'POST' }); toast('Çalışan sürüm anlık görüntüsü alındı.'); loadUpdates(); };
 async function rollbackUpdate(sid) {
   const r = await api('/api/admin/updates/rollback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshot_id: sid }) });
-  toast(r.ok ? 'Önceki sürüme geri dönüldü!' : (r.data?.error || 'Geri alma başarısız'));
+  toast(r.ok ? 'Önceki sürüme dönüldü.' : (r.data?.error || 'Geri alma başarısız'));
   loadUpdates();
 }
 
@@ -1224,7 +977,17 @@ $('btnAddFleetStore').onclick = async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ store_id: $('flStoreId').value.trim(), store_name: $('flStoreName').value.trim(), location: $('flLocation').value.trim() }),
   });
-  if (r.ok) { $('flStoreId').value = ''; $('flStoreName').value = ''; toast('Mağaza filoya eklendi.'); loadFleet(); }
+  if (r.ok) {
+    $('flStoreId').value = ''; $('flStoreName').value = '';
+    const tok = r.data?.store?.fleet_token || '';
+    if (tok) {
+      // Shown once: the remote store enters this as "heartbeat_token" in its settings.
+      window.prompt('Mağaza eklendi. Bu Filo Anahtarını uzak mağazanın ayarlarına (heartbeat_token) girin. Bir daha gösterilmeyecek:', tok);
+    } else {
+      toast('Mağaza filoya eklendi.');
+    }
+    loadFleet();
+  }
   else toast(r.data?.error || 'Eklenemedi.');
 };
 async function pushFleetCfg(sid) {
@@ -1274,52 +1037,12 @@ async function delUser(u) { await api(`/api/admin/users/${encodeURIComponent(u)}
 $('btnRefreshAudit').onclick = loadUsersAndAudit;
 
 /* ==================== LIVE WEBSOCKET & BOOT ==================== */
-function renderHourChart() {
-  const box = $('hourChart');
-  if (!box) return;
-  const hours = Array(24).fill(0);
-  (S.alerts || []).forEach(a => {
-    const m = String(a.timestamp || '').match(/(\d{1,2}):/);
-    if (m) hours[Number(m[1]) % 24] += 1;
-  });
-  const max = Math.max(1, ...hours);
-  const confirmed = (S.alerts || []).filter(a => a.status === 'confirmed' || a.status === 'caught').length;
-  box.innerHTML = hours.map((n, h) => `<div title="${h}:00 • ${n}" style="flex:1;min-width:6px;background:${n ? '#38bdf8' : '#1e293b'};height:${Math.max(4, Math.round(n / max * 72))}px;border-radius:3px 3px 0 0"></div>`).join('');
-  const hint = $('hourChartHint');
-  if (hint) hint.textContent = `Kayıtlı ${S.alerts.length} hareket, ${confirmed} tanesi ekip tarafından doğrulandı.`;
-}
-
-function enterFocusMode(a) {
-  document.body.classList.add('focus-live');
-  switchSection('live');
-  const exit = $('btnExitFocus');
-  if (exit) exit.style.display = 'inline-flex';
-  const quiet = $('liveQuietStatus');
-  if (quiet) quiet.textContent = `${a.camera_name || 'Kamera'}: ${a.reason || 'Şüpheli hareket'}`;
-  if (a.camera_name) selectCamera(a.camera_name);
-  const stage = $('liveStage');
-  if (stage && stage.requestFullscreen) {
-    stage.requestFullscreen().catch(() => {});
-  }
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.frequency.value = 880;
-    gain.gain.value = 0.04;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    setTimeout(() => { osc.stop(); ctx.close(); }, 260);
-  } catch (e) { /* sound is optional */ }
-}
-
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws/alerts`);
   ws.onopen = () => {
     $('enginePill').className = 'pill pill-green';
-    $('enginePill').innerHTML = '<span class="dot"></span>Motor Bağlı';
+    $('enginePill').innerHTML = '<span class="dot"></span>Motor çalışıyor';
     $('globalBanner').style.display = 'none';
   };
   ws.onmessage = e => {
@@ -1333,9 +1056,7 @@ function connectWS() {
     } else if (msg.type === 'alert') {
       S.alerts.unshift(msg.data);
       renderLiveAlerts();
-      renderHourChart();
-      enterFocusMode(msg.data);
-      toast(`${msg.data.camera_name}: ${msg.data.reason}`);
+      if (msg.data.level !== 'suspect') toast(`${msg.data.camera_name}: ${msg.data.reason}`);
     } else if (msg.type === 'devices') {
       loadMobilePanel();
     } else if (msg.type === 'claim' || msg.type === 'feedback') {
@@ -1345,7 +1066,7 @@ function connectWS() {
   };
   ws.onclose = () => {
     $('enginePill').className = 'pill pill-red';
-    $('enginePill').innerHTML = '<span class="dot"></span>Motor Bağlantısı Koptu';
+    $('enginePill').innerHTML = '<span class="dot"></span>Motor bağlantısı yok';
     $('globalBanner').style.display = 'block';
     $('globalBanner').innerHTML = '<div class="banner banner-error"><span>Yapay zeka motoru bağlantısı kesildi; otomatik yeniden bağlanılıyor…</span><button class="btn btn-sm" onclick="connectWS()">Yeniden Dene</button></div>';
     setTimeout(connectWS, 2500);
@@ -1353,40 +1074,37 @@ function connectWS() {
 }
 
 function updateStats(st) {
-  if (st.version) $('sbVersion').textContent = `v${st.version} • Yerel + 4G/5G`;
-  $('fpsPill').textContent = `Önizleme: ${st.fps ?? 0} FPS • Analiz: ${st.analyze_fps ?? 0} FPS`;
+  if (st.version) $('sbVersion').textContent = `Sürüm ${st.version}`;
+  $('fpsPill').textContent = `Önizleme ${st.fps ?? 0} fps, analiz ${st.analyze_fps ?? 0} fps`;
   if (Array.isArray(st.camera_statuses)) {
     const prevKey = S.cameras.map(c => c.name + c.connected).join('|');
     const nextKey = st.camera_statuses.map(c => c.name + c.connected).join('|');
     S.cameras = st.camera_statuses;
-    if (prevKey !== nextKey) {
-      renderCamButtons();
-      // First time we learn there are several cameras, default the live view to the grid.
-      if (!S._liveViewInit && S.cameras.length > 1) { S._liveViewInit = true; setLiveView('grid'); }
-      else if (S.liveView === 'grid') renderCamGrid();
-    }
-    // Mark tiles whose camera currently has an active alarm.
-    const gridEl = $('liveCamGrid');
-    if (gridEl && S.liveView === 'grid' && Array.isArray(st.camera_statuses)) {
-      const alarmed = new Set(st.camera_statuses.filter(c => c.alarm_active).map(c => c.name));
-      gridEl.querySelectorAll('.cam-tile').forEach(t => t.classList.toggle('alarm', alarmed.has(t.dataset.cam)));
-      // Each camera's own analysis rate: shows at a glance that every camera is watched equally.
-      const rate = new Map(st.camera_statuses.map(c => [c.name, c.analyze_fps]));
-      gridEl.querySelectorAll('.cam-tile').forEach(t => {
-        const f = t.querySelector('.cam-fps'), v = rate.get(t.dataset.cam);
-        if (f) f.textContent = (v != null && v > 0) ? `${Number(v).toFixed(1)} analiz/sn` : '';
-      });
-    }
+    if (prevKey !== nextKey) renderCamButtons();
   }
 }
 
+async function loadLicenseBanner() {
+  const r = await api('/api/license/status');
+  const box = $('licenseBanner');
+  if (!r.ok || !box) return;
+  const d = r.data;
+  let html = '';
+  if (!d.active && d.reason === 'expired') {
+    html = `<div class="banner banner-error"><span>Lisans süresi ${fmtYmd(d.expires_ymd)} tarihinde doldu. Analiz durduruldu. Yeni lisans anahtarını kurulum sihirbazından girin.</span><a class="btn btn-sm" href="/setup">Lisans gir</a></div>`;
+  } else if (!d.active) {
+    html = '<div class="banner banner-error"><span>Etkin lisans yok. Analiz çalışmıyor.</span><a class="btn btn-sm" href="/setup">Lisans gir</a></div>';
+  } else if (d.days_left !== null && d.days_left !== undefined && d.days_left <= 14) {
+    html = `<div class="banner banner-warn"><span>Lisansın bitmesine ${d.days_left} gün kaldı (${fmtYmd(d.expires_ymd)}).</span><a class="btn btn-sm" href="/setup">Lisansı yenile</a></div>`;
+  }
+  box.innerHTML = html;
+  box.style.display = html ? 'block' : 'none';
+}
+function fmtYmd(v) { v = String(v || ''); return v.length === 8 ? `${v.slice(6, 8)}.${v.slice(4, 6)}.${v.slice(0, 4)}` : v; }
+
+loadLicenseBanner();
+setInterval(loadLicenseBanner, 10 * 60 * 1000);
 loadBasicConfig();
 loadMobilePanel();
 refreshAdminSession();
-armLivePicture();
-if ($('btnExitFocus')) $('btnExitFocus').onclick = () => {
-  document.body.classList.remove('focus-live');
-  $('btnExitFocus').style.display = 'none';
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-};
 connectWS();

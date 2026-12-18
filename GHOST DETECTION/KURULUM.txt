@@ -34,8 +34,10 @@ Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
   5 sn sonra alınarak Oxania tarzı yeşil odak daireli MP4 kanıt klibi üretilir.
 - Ekip Koordinasyonu: Bildirimi açan ilk personel "Ben İlgileniyorum" butonuna basar;
   tüm çalışanların ekranında kart yeşile döner.
-- Vaka Gruplama & Kanıt: Aynı kişinin birden fazla reyondaki hareketleri tek Vaka
-  Dosyası (VAKA-YYYYAAGG-NNN) altında toplanır; tek tıkla tutanak ZIP paketi indirilir.
+- Vaka Gruplama & Hukuki Kanıt: Aynı kişinin birden fazla reyondaki hareketleri
+  tek Vaka Dosyası (VAKA-YYYYAAGG-NNN) altında toplanır; tek tıkla SHA-256 dijital
+  delil özetli yazdırılabilir Polis Tutanağı (PDF), tutanak ZIP paketi ve Günlük
+  Yönetici Özet Raporu (PDF) alınır.
 - Mağaza İçi Otomatik Kalibrasyon: Personelin "Doğrulandı / Yanlış Alarm" geri
   bildirimleriyle sistem kendi mağaza ışığına ve kamera açısına yerel PC'de uyum sağlar.
 
@@ -51,7 +53,3 @@ Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 - Windows SmartScreen uyarısı çıkarsa (imzasız sürüm): "Ek bilgi" -> "Yine de çalıştır".
 - Tüm verileri kalıcı silmek için kaldırma sonrası C:\ProgramData\Ghost Detection\
   klasörünü silebilirsiniz.
-
-5. Sorun Giderme
-- Panel açılmıyor, telefon bağlanmıyor, kamera kopuyor veya çok fazla yanlış alarm
-  geliyorsa: docs\SORUN_GIDERME.md

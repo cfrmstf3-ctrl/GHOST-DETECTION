@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <shlwapi.h>
 #include <winhttp.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <cstdio>
@@ -26,6 +27,7 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 static constexpr const wchar_t* kServiceName = L"GhostDetectionService";
 static constexpr int kDefaultPort = 8080;
@@ -37,6 +39,7 @@ static HANDLE g_stop_event = nullptr;
 static HANDLE g_child_proc = nullptr;
 static HANDLE g_job_obj = nullptr;
 static HANDLE g_singleton_mutex = nullptr;
+static DWORD g_child_session = 0;
 
 static std::wstring get_exe_dir() {
     wchar_t buf[MAX_PATH] = {};
@@ -108,6 +111,40 @@ static void stop_child_gracefully(int port) {
     }
 }
 
+// USB webcams cannot be opened from session 0. When the engine asks for it (flag written by
+// camera_adapter.py) and a user is signed in, the engine runs in that user's session, still as
+// LocalSystem, so DPAPI secrets and ProgramData permissions are unchanged.
+static bool wants_desktop_session() {
+    return GetFileAttributesW((get_data_root() + L"\\config\\needs_desktop_session.flag").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+static DWORD signed_in_console_session() {
+    DWORD sid = WTSGetActiveConsoleSessionId();
+    if (sid == 0xFFFFFFFF || sid == 0) return 0;
+    HANDLE user_tok = nullptr;
+    if (!WTSQueryUserToken(sid, &user_tok)) return 0;  // logon screen: nobody signed in
+    CloseHandle(user_tok);
+    return sid;
+}
+
+static DWORD desired_session() {
+    return wants_desktop_session() ? signed_in_console_session() : 0;
+}
+
+static bool create_in_session(DWORD session, wchar_t* cmd, const wchar_t* cwd, STARTUPINFOW* si, PROCESS_INFORMATION* pi) {
+    HANDLE self_tok = nullptr, prim = nullptr;
+    bool ok = false;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, &self_tok) &&
+        DuplicateTokenEx(self_tok, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary, &prim) &&
+        SetTokenInformation(prim, TokenSessionId, &session, sizeof(session))) {
+        si->lpDesktop = const_cast<wchar_t*>(L"winsta0\\default");
+        ok = CreateProcessAsUserW(prim, nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, cwd, si, pi) != FALSE;
+    }
+    if (prim) CloseHandle(prim);
+    if (self_tok) CloseHandle(self_tok);
+    return ok;
+}
+
 static bool launch_engine_child(int port) {
     std::wstring exe_dir = get_exe_dir();
     std::vector<std::wstring> eng_cands = {exe_dir + L"\\ai_engine", exe_dir + L"\\..\\ai_engine", exe_dir + L"\\..\\..\\ai_engine"};
@@ -142,15 +179,26 @@ static bool launch_engine_child(int port) {
     std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
     cmd_buf.push_back(L'\0');
 
-    if (!CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, eng_dir.c_str(), &si, &pi)) {
-        svc_log("HATA: CreateProcessW basarisiz.");
-        return false;
+    DWORD session = desired_session();
+    bool started = false;
+    if (session != 0) {
+        started = create_in_session(session, cmd_buf.data(), eng_dir.c_str(), &si, &pi);
+        if (!started) svc_log("Kullanici oturumunda baslatilamadi (hata " + std::to_string(GetLastError()) + "); oturum 0 kullaniliyor.");
     }
+    if (!started) {
+        session = 0;
+        si.lpDesktop = nullptr;
+        if (!CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, eng_dir.c_str(), &si, &pi)) {
+            svc_log("HATA: CreateProcessW basarisiz.");
+            return false;
+        }
+    }
+    g_child_session = session;
     ensure_job_object();
     if (g_job_obj) AssignProcessToJobObject(g_job_obj, pi.hProcess);
     g_child_proc = pi.hProcess;
     CloseHandle(pi.hThread);
-    svc_log("AI motoru baslatildi (port=" + std::to_string(port) + ").");
+    svc_log("AI motoru baslatildi (port=" + std::to_string(port) + ", oturum=" + std::to_string(session) + ").");
     return true;
 }
 
@@ -162,10 +210,21 @@ static void supervisor_loop(int port) {
             continue;
         }
         HANDLE waits[2] = {g_stop_event, g_child_proc};
-        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        DWORD wr;
+        // Every 30 s: move the engine when a user signs in (USB webcam) or out.
+        while ((wr = WaitForMultipleObjects(2, waits, FALSE, 30000)) == WAIT_TIMEOUT) {
+            if (desired_session() != g_child_session) {
+                svc_log("Oturum degisti; motor uygun oturumda yeniden baslatiliyor.");
+                break;
+            }
+        }
         if (wr == WAIT_OBJECT_0 || g_stop_req.load()) {
             stop_child_gracefully(port);
             break;
+        }
+        if (wr == WAIT_TIMEOUT) {
+            stop_child_gracefully(port);
+            continue;
         }
         // Unexpected exit -> wait 5 seconds and restart automatically
         if (g_child_proc) {

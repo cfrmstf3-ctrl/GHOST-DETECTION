@@ -165,6 +165,9 @@ def build_service_health(
             "loaded": model_loaded,
             "backend": str(st.get("inference_backend", "")),
             "model_name": str(st.get("model_name", "")),
+            "stgcn_backend": str(st.get("stgcn_backend", "")),
+            "temporal_backend": str(st.get("temporal_backend", "")),
+            "multimodal_loaded": bool(st.get("multimodal_loaded", False)),
             "preview_fps": float(st.get("fps", 0.0)),
             "analyze_fps": float(st.get("analyze_fps", 0.0)),
             "latency_ms": float(st.get("latency_ms", 0.0)),
@@ -191,13 +194,23 @@ def run_step_by_step_diagnostics(
     """Run an operator-friendly 6-step diagnostic checklist for connection & setup issues."""
     steps: List[Dict[str, Any]] = []
 
-    # 1. Engine & Models
+    # 1. Engine & Models (all 4 AI brains)
     model_ok = bool(detector and detector.stats.get("model_loaded"))
+    layers = []
+    if model_ok:
+        st_m = detector.stats
+        layers.append(f"YOLO ({st_m.get('inference_backend', 'openvino')})")
+        if st_m.get("stgcn_loaded"):
+            layers.append(f"ST-GCN ({st_m.get('stgcn_backend', 'onnx+graph')})")
+        if st_m.get("temporal_loaded"):
+            layers.append(f"R(2+1)D ({st_m.get('temporal_backend', 'onnx-int8')})")
+        if st_m.get("multimodal_loaded"):
+            layers.append("Multimodal Ensemble")
     steps.append({
         "step": 1,
-        "title": "Yapay Zeka Motoru ve Modeller",
+        "title": "Yapay Zeka Motoru ve 4 Katmanlı Modeller",
         "status": "pass" if model_ok else "fail",
-        "detail": f"Motor aktif, çıkarım motoru: {detector.stats.get('inference_backend', 'bilinmiyor')}" if model_ok else "AI modeli henüz yüklenmedi.",
+        "detail": (f"{len(layers)}/4 yapay zekâ katmanı aktif: " + " + ".join(layers)) if model_ok else "AI modeli henüz yüklenmedi.",
         "fix": "İşlem gerekmiyor." if model_ok else "Sunucuyu yeniden başlatın veya kurulum klasöründeki OpenVINO/ONNX modellerini kontrol edin.",
     })
 
@@ -249,10 +262,10 @@ def run_step_by_step_diagnostics(
     t_ok = bool(t_st.get("running") and t_url)
     steps.append({
         "step": 5,
-        "title": "Telefon QR bağlantısı",
-        "status": "pass" if lan_ok else "warn",
-        "detail": f"QR adresi: http://{lan_ip}:{port}/mobile — aynı Wi-Fi, internet gerekmez." if lan_ok else "Bilgisayar yalnızca localhost görüyor.",
-        "fix": "Telefonu aynı Wi-Fi ağına alıp QR kodu okutun." if lan_ok else "Bilgisayarı mağaza Wi-Fi ağına bağlayın.",
+        "title": "İnternet Üzerinden Uzaktan Mobil Erişim (4G/5G)",
+        "status": "pass" if t_ok else "warn",
+        "detail": f"Aktif uzaktan adres: {t_url}" if t_ok else (str(t_st.get("error") or "Cloudflare Tüneli kapalı — telefon şu an sadece aynı Wi-Fi'de bağlanabilir.")),
+        "fix": "Telefon farklı ağda veya mobil verideyken bile anında bağlanır." if t_ok else "Kurulum > Mobil sekmesinden 'Uzaktan Erişimi Başlat' butonuna tıklayın (ücretsiz, port açma gerektirmez).",
     })
 
     # 6. Push Notifications (Firebase)

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
@@ -12,8 +13,11 @@ from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app_storage import ConfigStore, send_test_email
+from app_storage import ConfigStore
+from auth_rbac import DEFAULT_ADMIN_USER, read_initial_credentials
+from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras, probe_source
+from license_manager import evaluate_license_state
 from server_state import state
 from system_setup import (
     SECTOR_PRESETS,
@@ -36,15 +40,12 @@ class ShelfPayload(BaseModel):
     x2: Optional[float] = None
     y2: Optional[float] = None
     points: Optional[List[List[float]]] = None
-    # True: add this polygon as one more shelf run on the camera instead of replacing what is drawn.
-    append: bool = False
 
 
 class ZonePayload(BaseModel):
     camera_name: str = "Kamera 1"
     kind: str = "exclude"
     polygons: List[List[List[float]]] = []
-    append: bool = False
 
 
 class CameraProbePayload(BaseModel):
@@ -62,6 +63,18 @@ class SetupActivatePayload(BaseModel):
     sector: str = "market"
     license_key: str = ""
     performance_profile: Optional[str] = None
+
+
+class SetupAdminPasswordPayload(BaseModel):
+    new_password: str
+    staff_password: str = ""
+
+
+class CameraScanPayload(BaseModel):
+    username: str = ""
+    password: str = ""
+    max_channels: int = 16
+    connect: bool = False
 
 
 class NvrProbePayload(BaseModel):
@@ -86,10 +99,12 @@ class MobilePairPayload(BaseModel):
     pair_code: str
     device_name: str = ""
     fcm_token: str = ""
+    firebase_uid: str = ""
 
 
 class FcmTokenPayload(BaseModel):
-    fcm_token: str
+    fcm_token: str = ""
+    firebase_uid: str = ""
 
 
 class TunnelStartPayload(BaseModel):
@@ -133,23 +148,17 @@ class PartialConfigPayload(BaseModel):
     dynamic_frame_skip: Optional[bool] = None
     smoothing_votes: Optional[int] = None
     active_learning_enabled: Optional[bool] = None
+    vlm_check_enabled: Optional[bool] = None
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
-    notify_from: Optional[str] = None
-    notify_until: Optional[str] = None
-    email_sender: Optional[str] = None
-    email_password: Optional[str] = None
-    email_receiver: Optional[str] = None
-    smtp_server: Optional[str] = None
-    smtp_port: Optional[int] = None
-    loiter_seconds: Optional[float] = None
     performance_profile: Optional[str] = None
     focus_zoom_enabled: Optional[bool] = None
     fall_detection_enabled: Optional[bool] = None
     heatmap_enabled: Optional[bool] = None
     retention_hours: Optional[int] = None
     heartbeat_url: Optional[str] = None
+    heartbeat_token: Optional[str] = None
     update_manifest_url: Optional[str] = None
     clip_pre_seconds: Optional[int] = None
     clip_post_seconds: Optional[int] = None
@@ -169,6 +178,8 @@ async def get_system_profile():
         "devices": state.current_pair_info(),
         "tunnel": state.tunnel_mgr.status() if state.tunnel_mgr else {},
         "calibration": state.detector.calibrator.summary() if state.detector else {},
+        "license": evaluate_license_state(state.config_store.load()) if state.config_store else {},
+        "setup_password_pending": bool(state.rbac and DEFAULT_ADMIN_USER in (read_initial_credentials(state.rbac.config_dir) or {})),
     }
 
 
@@ -177,9 +188,19 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     if state.config_store is None:
         return JSONResponse({"ok": False, "error": "Config store hazir degil"}, status_code=503)
     hwid = get_hardware_id()
+    if state.license_ledger and state.license_ledger.is_revoked(payload.license_key):
+        return JSONResponse({"ok": False, "error": "Bu lisans anahtarı iptal edilmiştir."}, status_code=403)
     lic = validate_license_key(payload.license_key, hwid)
     if not lic.get("ok"):
         return JSONResponse(lic, status_code=400)
+    current = state.config_store.load()
+    if not lic.get("signed"):
+        # Trial: the 14 days run from the FIRST trial activation; re-entering TRIAL never resets it.
+        started = str(current.get("trial_started_ymd") or "") or datetime.now(timezone.utc).strftime("%Y%m%d")
+        exp = datetime.strptime(started, "%Y%m%d") + timedelta(days=14)
+        lic["expires_ymd"] = exp.strftime("%Y%m%d")
+        if exp.date() < datetime.now(timezone.utc).date():
+            return JSONResponse({"ok": False, "error": "Deneme süresi bu bilgisayarda daha önce kullanılmış ve sona ermiş. Lütfen lisans anahtarı girin."}, status_code=400)
     sec_key = payload.sector if payload.sector in SECTOR_PRESETS else "market"
     sec = SECTOR_PRESETS[sec_key]
     patch: Dict[str, Any] = {
@@ -189,7 +210,12 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
         "cooldown_seconds": sec["cooldown_seconds"],
         "license_edition": lic["edition"],
         "license_key_masked": lic["key_masked"],
+        "license_tier": lic.get("tier", ""),
+        "license_max_cameras": int(lic.get("max_cameras") or 0),
+        "license_expires_ymd": str(lic.get("expires_ymd") or ""),
     }
+    if not lic.get("signed"):
+        patch["trial_started_ymd"] = str(current.get("trial_started_ymd") or "") or time.strftime("%Y%m%d", time.gmtime())
     if payload.performance_profile:
         patch["performance_profile"] = payload.performance_profile
     elif state.hw_profile_cache:
@@ -197,8 +223,38 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     merged = state.config_store.merge_partial(patch)
     if state.detector is not None:
         state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+        state.apply_license_state()
     state.audit(request, "setup.activate", target=patch["store_name"], summary=f"Lisans aktive edildi: {lic['edition']}")
     return {"ok": True, "license": lic, "config": ConfigStore.public_view(merged)}
+
+
+@router.get("/api/license/status")
+async def api_license_status():
+    cfg = state.config_store.load() if state.config_store else {}
+    return {"ok": True, **evaluate_license_state(cfg)}
+
+
+@router.post("/api/setup/admin-password")
+async def setup_admin_password(payload: SetupAdminPasswordPayload, request: Request):
+    """Wizard step: the owner chooses the admin (and optionally staff) password on this PC.
+
+    Only allowed locally and only while the generated first-run admin password is still
+    pending, so it can never be used to take over an already configured installation.
+    """
+    if not state.is_local_request(request) or state.rbac is None:
+        return JSONResponse({"ok": False, "error": "Yalnızca mağaza bilgisayarından yapılabilir."}, status_code=403)
+    creds = read_initial_credentials(state.rbac.config_dir) or {}
+    if DEFAULT_ADMIN_USER not in creds:
+        return JSONResponse({"ok": False, "error": "Yönetici şifresi zaten belirlenmiş. Yönetici panelinden değiştirebilirsiniz."}, status_code=409)
+    res = state.rbac.change_password(DEFAULT_ADMIN_USER, creds[DEFAULT_ADMIN_USER], payload.new_password)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    staff_pw = (payload.staff_password or "").strip()
+    if staff_pw and "personel" in creds:
+        st = state.rbac.change_password("personel", creds["personel"], staff_pw)
+        if not st.get("ok"):
+            return JSONResponse({"ok": False, "error": f"Yönetici şifresi kaydedildi; personel şifresi: {st.get('error')}"}, status_code=400)
+    return {"ok": True, "staff_password_set": bool(staff_pw)}
 
 
 @router.post("/api/setup/complete")
@@ -207,7 +263,8 @@ async def setup_complete(request: Request):
         return JSONResponse({"ok": False}, status_code=503)
     merged = state.config_store.merge_partial({"setup_completed": True, "first_run_done": True})
     state.audit(request, "setup.complete", summary="Kurulum sihirbazi tamamlandi")
-    return {"ok": True, "config": ConfigStore.public_view(merged)}
+    tunnel_started = state.maybe_start_tunnel() if not os.environ.get("GHOST_NO_AUTOSTART") == "1" else False
+    return {"ok": True, "tunnel_started": tunnel_started, "config": ConfigStore.public_view(merged)}
 
 
 @router.post("/api/discovery/network")
@@ -237,55 +294,6 @@ async def api_probe_nvr_channels(payload: NvrProbePayload):
     return {"ok": True, "channels": channels}
 
 
-class TelegramTestPayload(BaseModel):
-    bot_token: str = ""
-    chat_id: str = ""
-
-
-@router.post("/api/telegram/save")
-async def api_telegram_save(payload: TelegramTestPayload, request: Request):
-    if state.config_store is None:
-        return JSONResponse({"ok": False}, status_code=503)
-    patch: Dict[str, Any] = {}
-    if payload.bot_token.strip():
-        patch["telegram_bot_token"] = payload.bot_token.strip()
-    if payload.chat_id.strip():
-        patch["telegram_chat_id"] = payload.chat_id.strip()
-    if not patch:
-        return JSONResponse({"ok": False, "error": "Bot anahtarı ve sohbet numarası gerekli."}, status_code=400)
-    merged = state.config_store.merge_partial(patch)
-    if state.detector is not None:
-        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
-    state.audit(request, "telegram.save", summary="Telegram bildirim hedefi kaydedildi")
-    return {"ok": True, "telegram_configured": bool(merged.get("telegram_bot_token") and merged.get("telegram_chat_id"))}
-
-
-@router.post("/api/telegram/test")
-async def api_telegram_test(request: Request):
-    if state.config_store is None:
-        return JSONResponse({"ok": False}, status_code=503)
-    cfg = state.config_store.load()
-    tok = str(cfg.get("telegram_bot_token") or "").strip()
-    cid = str(cfg.get("telegram_chat_id") or "").strip()
-    if not tok or not cid:
-        return JSONResponse({"ok": False, "error": "Önce bot anahtarını ve sohbet numarasını kaydedin."}, status_code=400)
-    from app_storage import send_telegram_alert_async
-
-    send_telegram_alert_async(
-        tok,
-        cid,
-        {
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "camera_name": "Kurulum testi",
-            "confidence": 100,
-            "reason": "Test bildirimi. Kurulum tamam.",
-        },
-        logger=state.logger,
-    )
-    state.audit(request, "telegram.test", summary="Telegram test bildirimi gonderildi")
-    return {"ok": True}
-
-
 @router.post("/api/cameras/apply-selection")
 async def api_apply_camera_selection(payload: ApplyCamerasPayload, request: Request):
     if state.detector is None or state.config_store is None:
@@ -305,26 +313,37 @@ async def api_apply_camera_selection(payload: ApplyCamerasPayload, request: Requ
 
 @router.post("/api/video/upload")
 async def api_upload_video(request: Request, file: UploadFile = File(...), camera_name: str = Query(default="")):
-    if state.detector is None or state.config_store is None:
-        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
-    up_dir = state.data_dirs["root"] / "uploads"
+    """Upload a video for the Test Lab only.
+
+    Important: uploaded files are NEVER added to live camera configuration.
+    Mixing test videos into live camera slots caused stale/looping "live" playback.
+    """
+    if state.data_dirs is None or not state.data_dirs:
+        return JSONResponse({"ok": False, "error": "Depolama hazir degil"}, status_code=503)
+    up_dir = state.data_dirs["root"] / "uploads" / "video_lab"
     up_dir.mkdir(parents=True, exist_ok=True)
     orig = Path(file.filename or "video.mp4").name
-    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in orig)
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in orig) or "video.mp4"
+    if not safe.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+        safe += ".mp4"
+    raw = await file.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "Video dosyasi bos."}, status_code=400)
+    # Guardrail: avoid huge accidental uploads on weak PCs.
+    if len(raw) > 1024 * 1024 * 1024:
+        return JSONResponse({"ok": False, "error": "Video cok buyuk (maks. 1 GB)."}, status_code=413)
     dst = up_dir / f"{int(time.time())}_{safe}"
-    dst.write_bytes(await file.read())
-
-    label = (camera_name or "").strip() or f"Video - {Path(orig).stem[:22]}"
-    if not label.startswith("Video - "):
-        label = f"Video - {label}"
-    cur = state.config_store.load()
-    lines = [ln.strip() for ln in str(cur.get("extra_cameras", "")).splitlines() if ln.strip()]
-    lines.append(f"{label} | {dst.resolve()}")
-    cur["extra_cameras"] = "\n".join(lines)
-    merged = state.config_store.save(cur)
-    state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
-    state.audit(request, "camera.upload_video", target=label, summary=f"Video kaynagi eklendi: {orig}")
-    return {"ok": True, "camera_name": label, "path": str(dst.resolve())}
+    dst.write_bytes(raw)
+    label = (camera_name or "").strip() or Path(orig).stem[:40] or "Test Videosu"
+    state.audit(request, "video_lab.upload", target=label, summary=f"Test videosu yuklendi (canliya eklenmedi): {orig}")
+    return {
+        "ok": True,
+        "filename": orig,
+        "stored_path": str(dst.resolve()),
+        "camera_name": label,
+        "live_added": False,
+        "message": "Video yalnizca Test Laboratuvari icin kaydedildi. Canli kameralar degistirilmedi.",
+    }
 
 
 @router.get("/api/devices")
@@ -386,7 +405,10 @@ async def api_rotate_pair_code(request: Request):
 async def api_remove_device(dev_id: str, request: Request):
     if state.device_mgr is None:
         return JSONResponse({"ok": False}, status_code=503)
+    removed = state.device_mgr.get_device(dev_id)
     ok = state.device_mgr.remove_device(dev_id)
+    if ok and removed and removed.get("firebase_uid") and state.firebase_bridge is not None:
+        state.firebase_bridge.set_member_async(get_hardware_id(), removed["firebase_uid"], dev_id, present=False)
     state.broadcast_devices_sync()
     state.audit(request, "devices.remove", target=dev_id, summary="Eslesmis telefon kaldirildi")
     return {"ok": ok, **state.current_pair_info()}
@@ -396,11 +418,15 @@ async def api_remove_device(dev_id: str, request: Request):
 async def api_mobile_pair(payload: MobilePairPayload, request: Request):
     if state.device_mgr is None:
         return JSONResponse({"ok": False, "error": "Servis hazir degil"}, status_code=503)
-    client_ip = request.client.host if request.client else ""
+    client_ip = state.client_ip(request)
     ua = request.headers.get("user-agent", "")
-    dev = state.device_mgr.pair_device(payload.pair_code, payload.device_name, client_ip, ua, fcm_token=payload.fcm_token)
+    dev = state.device_mgr.pair_device(
+        payload.pair_code, payload.device_name, client_ip, ua, fcm_token=payload.fcm_token, firebase_uid=payload.firebase_uid
+    )
     if dev is None:
         return JSONResponse({"ok": False, "error": "Gecersiz veya suresi dolmus QR eslestirme kodu."}, status_code=403)
+    if state.firebase_bridge is not None and dev.get("firebase_uid"):
+        state.firebase_bridge.set_member_async(get_hardware_id(), dev["firebase_uid"], dev["id"], present=True)
     state.broadcast_devices_sync()
     store_name = state.config_store.load().get("store_name", "Ghost Detection Pro") if state.config_store else "Ghost Detection Pro"
     if state.rbac:
@@ -409,7 +435,6 @@ async def api_mobile_pair(payload: MobilePairPayload, request: Request):
         "ok": True,
         "device": dev,
         "store_id": get_hardware_id(),
-        "feed_key": state.device_mgr.feed_key,
         "store_name": store_name,
         "lan_url": f"http://{get_local_lan_ip()}:{state.active_port}",
         "tunnel_url": state.tunnel_mgr.public_url if (state.tunnel_mgr and state.tunnel_mgr.running) else "",
@@ -418,26 +443,38 @@ async def api_mobile_pair(payload: MobilePairPayload, request: Request):
     return resp
 
 
-@router.get("/api/mobile/feed-key")
-async def api_mobile_feed_key(request: Request):
-    """Lets phones paired before v2.3.1 fetch the secret Firestore feed key (device token required)."""
-    if state.device_mgr is None:
-        return JSONResponse({"ok": False}, status_code=503)
-    tok = request.headers.get("X-Device-Token") or request.query_params.get("device_token") or request.cookies.get("ghost_device") or ""
-    if state.device_mgr.verify_device_token(tok) is None:
-        return JSONResponse({"ok": False, "error": "Yetkisiz"}, status_code=401)
-    return {"ok": True, "feed_key": state.device_mgr.feed_key}
-
-
 @router.post("/api/mobile/fcm-token")
 async def api_mobile_fcm_token(payload: FcmTokenPayload, request: Request):
     if state.device_mgr is None:
         return JSONResponse({"ok": False}, status_code=503)
-    tok = request.headers.get("X-Device-Token") or request.query_params.get("device_token") or request.cookies.get("ghost_device") or ""
-    ok = state.device_mgr.update_fcm_token(tok, payload.fcm_token)
-    if ok:
+    tok = request.headers.get("X-Device-Token") or request.cookies.get("ghost_device") or ""
+    dev = state.device_mgr.update_fcm_token(tok, payload.fcm_token, firebase_uid=payload.firebase_uid)
+    if dev is not None:
         state.broadcast_devices_sync()
-    return {"ok": ok}
+        if state.firebase_bridge is not None and payload.firebase_uid:
+            state.firebase_bridge.set_member_async(get_hardware_id(), payload.firebase_uid, dev["id"], present=True)
+    return {"ok": dev is not None}
+
+
+@router.get("/api/setup/initial-credentials")
+async def api_initial_credentials(request: Request):
+    """One-time generated first-run passwords; shown only on this PC's own screen."""
+    if not state.is_local_request(request) or state.rbac is None:
+        return JSONResponse({"ok": False, "error": "Yalnızca mağaza bilgisayarından görüntülenebilir."}, status_code=403)
+    creds = read_initial_credentials(state.rbac.config_dir) or {}
+    return {"ok": True, "credentials": creds}
+
+
+@router.post("/api/mobile/ticket")
+async def api_mobile_media_ticket(request: Request):
+    """Short-lived (10 min) device-scoped ticket for <video>/<img>/WebSocket URLs."""
+    if state.device_mgr is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    tok = request.headers.get("X-Device-Token") or request.cookies.get("ghost_device") or ""
+    res = state.device_mgr.issue_media_ticket(tok)
+    if res is None:
+        return JSONResponse({"ok": False, "error": "Cihaz eşleşmesi geçersiz."}, status_code=401)
+    return {"ok": True, **res}
 
 
 @router.get("/cameras")
@@ -449,7 +486,7 @@ async def list_cameras():
 async def rediscover_cameras(request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
-    found = discover_local_cameras(max_index=8, timeout_sec=1.5)
+    found = discover_local_cameras(max_index=10, timeout_sec=1.2)
     if not found:
         return {"ok": True, "found": [], "cameras": state.detector.get_camera_statuses()}
     cur = state.config_store.load()
@@ -457,15 +494,17 @@ async def rediscover_cameras(request: Request):
     extra_lines = [ln.strip() for ln in str(cur.get("extra_cameras", "")).splitlines() if ln.strip()]
     changed = False
     for cam in found:
-        if cam["source"] in existing_sources:
+        src = str(cam.get("source", "")).strip()
+        if not src or src in existing_sources:
             continue
+        name = str(cam.get("name") or f"Kamera {len(existing_sources) + 1}").strip()
         if not existing_sources:
-            cur["source"] = cam["source"]
-            cur["camera_name"] = cam["name"]
-            existing_sources.add(cam["source"])
+            cur["source"] = src
+            cur["camera_name"] = name
+            existing_sources.add(src)
         else:
-            extra_lines.append(f"Kamera {len(existing_sources) + 1} | {cam['source']}")
-            existing_sources.add(cam["source"])
+            extra_lines.append(f"{name} | {src}")
+            existing_sources.add(src)
         changed = True
     if changed:
         cur["extra_cameras"] = "\n".join(extra_lines)
@@ -474,6 +513,48 @@ async def rediscover_cameras(request: Request):
         state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
         state.audit(request, "cameras.discover", summary=f"{len(found)} yerel kamera eklendi")
     return {"ok": True, "found": found, "cameras": state.detector.get_camera_statuses()}
+
+
+def _prefer_main_stream() -> bool:
+    """Full-resolution main stream unless this PC runs the eco (low-end) profile."""
+    cfg = state.config_store.load() if state.config_store else {}
+    prof = str(cfg.get("performance_profile") or (state.hw_profile_cache or {}).get("recommended_profile") or "balanced")
+    return prof != "eco"
+
+
+@router.post("/cameras/scan")
+async def scan_all_cameras(payload: CameraScanPayload, request: Request):
+    """Find every USB + network camera/NVR channel; optionally connect all of them at once."""
+    if state.detector is None or state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazır değil"}, status_code=503)
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(
+        None,
+        lambda: find_all_cameras(
+            payload.username, payload.password, max_channels=payload.max_channels, prefer_main=_prefer_main_stream()
+        ),
+    )
+    added = 0
+    if payload.connect and res["cameras"]:
+        cfg, added = merge_into_config(state.config_store.load(), res["cameras"])
+        merged = state.config_store.save(cfg)
+        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+        state.audit(request, "cameras.scan_connect", summary=f"{added} kamera bağlandı (bulunan={len(res['cameras'])})")
+    return {
+        "ok": True,
+        "found": res["cameras"],
+        "unreachable": res["unreachable"],
+        "network_device_count": len(res["network_devices"]),
+        "added": added,
+        "license": evaluate_license_state(state.config_store.load()),
+        "cameras": state.detector.get_camera_statuses(),
+    }
+
+
+@router.post("/cameras/auto-connect")
+async def auto_connect_cameras(request: Request):
+    """Backwards-compatible: scan without credentials and connect everything reachable."""
+    return await scan_all_cameras(CameraScanPayload(connect=True), request)
 
 
 @router.post("/cameras/probe")
@@ -553,30 +634,15 @@ async def update_config(payload: PartialConfigPayload, request: Request):
     return {"ok": ok, "config": ConfigStore.public_view(merged), "stats": state.detector.stats}
 
 
-@router.post("/config/test-email")
-async def test_email(request: Request):
-    """Send one test mail with the saved settings, so that a wrong password shows at once."""
-    if state.config_store is None:
-        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
-    cfg = state.config_store.load()
-    err = await asyncio.get_running_loop().run_in_executor(None, lambda: send_test_email(cfg))
-    state.audit(request, "config.test_email", summary="Deneme e-postasi " + ("basarisiz" if err else "gonderildi"))
-    return {"ok": not err, "error": err}
-
-
 @router.post("/shelf")
 async def set_shelf(payload: ShelfPayload, request: Request):
     if state.detector is None:
         return {"ok": False, "error": "Detector not initialized"}
     if payload.points and len(payload.points) >= 3:
         pts = [(float(p[0]), float(p[1])) for p in payload.points if len(p) >= 2]
-        if payload.append:
-            runs = state.detector.add_shelf_polygon(payload.camera_name, pts)
-            state.audit(request, "shelf.add", target=payload.camera_name, summary=f"Raf alani eklendi ({len(pts)} nokta, toplam {runs})")
-            return {"ok": True, "kind": "polygon", "runs": runs, "shelves": state.detector.shelves}
         state.detector.set_shelf_polygon(payload.camera_name, pts)
         state.audit(request, "shelf.set", target=payload.camera_name, summary=f"Raf cokgeni kaydedildi ({len(pts)} nokta)")
-        return {"ok": True, "kind": "polygon", "runs": 1, "shelves": state.detector.shelves}
+        return {"ok": True, "kind": "polygon", "shelves": state.detector.shelves}
     if None not in (payload.x1, payload.y1, payload.x2, payload.y2):
         state.detector.set_shelf(payload.camera_name, (float(payload.x1), float(payload.y1), float(payload.x2), float(payload.y2)))
         state.audit(request, "shelf.set", target=payload.camera_name, summary="Raf dikdortgeni kaydedildi")
@@ -606,7 +672,7 @@ async def get_shelf():
 async def set_zones(payload: ZonePayload, request: Request):
     if state.detector is None:
         return {"ok": False, "error": "Detector not initialized"}
-    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons, append=payload.append)
+    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons)
     state.audit(request, "zones.set", target=payload.camera_name, summary=f"Bolge guncellendi ({payload.kind})")
     return {"ok": True, "zones": state.detector.zone_manager.zones}
 

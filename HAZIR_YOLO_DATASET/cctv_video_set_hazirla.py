@@ -3,7 +3,7 @@ plus an anchor subset of the original 79k HAZIR_YOLO_DATASET (and optional CVAT-
 
 Rules enforced:
 - DCSASS (test_videolar/dcsass_etiketli) is NEVER included in training (clean holdout benchmark).
-- NEVER creates full-frame boxes. Every label is a tight person box from YOLO26n.
+- NEVER creates full-frame boxes. Every label is a tight person box from YOLOv8.
 - Hard negatives: frames from normal / see-and-let CCTV clips where shoplifting_model.pt
   falsely fires >=0.35 are labeled 0: normal on every detected person box.
 - Positives: from shoplifting clips, tight person boxes with verified concealment pose
@@ -96,8 +96,8 @@ def build_dataset(anchor_train: int = 3000, anchor_val: int = 500, seed: int = 4
             d.mkdir(parents=True, exist_ok=True)
 
     det_model = YOLO(str(AI_ENGINE / "shoplifting_model.pt"))
-    pose_model = YOLO(str(AI_ENGINE / "yolo26n-pose.pt"))
-    person_model = YOLO(str(AI_ENGINE / "yolo26n.pt"))
+    pose_model = YOLO(str(AI_ENGINE / "yolov8n-pose.pt"))
+    person_model = YOLO(str(AI_ENGINE / "yolov8n.pt"))
     preprocessor = FramePreprocessor(max_width=960, enable_clahe=True, enable_denoise=True)
 
     rng = random.Random(seed)

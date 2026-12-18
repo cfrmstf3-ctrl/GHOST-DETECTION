@@ -1,22 +1,33 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Store PC writes with a Service Account (admin access bypasses these rules).
-    //
-    // Staff phones read ONLY the store's secret feed: feeds/{feedKey}.
-    // feedKey is a random 48-hex (192-bit) capability that the phone receives after pairing
-    // with the store PC's QR pair code. It cannot be guessed and is never derived from the
-    // HWID. Listing the `feeds` collection is denied, so keys cannot be enumerated.
-    //
-    // stores/{hwid} (fleet health, tunnel URL) is private: no client reads or writes.
-    match /feeds/{feedKey} {
-      allow get: if feedKey.matches('^[0-9a-f]{48}$');
-      allow list, write: if false;
+    // Magaza PC (Service Account) admin yetkisiyle yazar; istemci yazmalari tamamen kapalidir.
+    // Okuma yalnizca Firebase Auth ile oturum acmis VE magaza PC'sinin eslestirme sirasinda
+    // stores/{storeId}/members/{uid} belgesini olusturdugu personel telefonlarina aciktir.
+    // HWID (QR/WhatsApp linkinde gorunur) tek basina artik okuma yetkisi vermez.
+    function isMember(storeId) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/stores/$(storeId)/members/$(request.auth.uid));
+    }
 
-      match /alerts/{alertId} {
-        allow read: if feedKey.matches('^[0-9a-f]{48}$');
-        allow write: if false;
-      }
+    match /stores/{storeId} {
+      // Tunel URL'sinin otomatik yeniden kesfi icin ust belge uyelere okunabilir.
+      allow read: if isMember(storeId);
+      allow write: if false;
+    }
+
+    match /stores/{storeId}/alerts/{alertId} {
+      allow read: if isMember(storeId);
+      allow write: if false;
+    }
+
+    match /stores/{storeId}/members/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /stores/{storeId}/health/{docId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

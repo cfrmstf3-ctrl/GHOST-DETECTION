@@ -317,8 +317,8 @@ def eval_dataset(
 
 
 def main() -> None:
-    pose_model, p_loaded, p_bk, _ = load_yolo("yolo26n-pose.pt", target_imgsz=320)
-    obj_model, o_loaded, o_bk, _ = load_yolo("yolo26n.pt", target_imgsz=160)
+    pose_model, p_loaded, p_bk, _ = load_yolo("yolov8n-pose.pt", target_imgsz=320)
+    obj_model, o_loaded, o_bk, _ = load_yolo("yolov8n.pt", target_imgsz=160)
     shop_model, s_loaded, s_bk, _ = load_yolo("shoplifting_model.pt", target_imgsz=320)
     print(
         f"Loaded pose={Path(p_loaded).name}({p_bk}) | obj160={Path(o_loaded).name}({o_bk}) | shop320={Path(s_loaded).name}({s_bk})",

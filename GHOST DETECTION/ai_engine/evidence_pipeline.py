@@ -32,32 +32,9 @@ def load_shelves_file(path: Path, logger: Any = None) -> Dict[str, Any]:
         for name, roi in raw.items():
             if isinstance(roi, (list, tuple)) and len(roi) == 4 and all(isinstance(v, (int, float)) for v in roi):
                 out[str(name)] = [float(v) for v in roi]
-            elif _is_polygon(roi):
+            elif isinstance(roi, (list, tuple)) and len(roi) >= 3 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in roi):
                 out[str(name)] = [[float(p[0]), float(p[1])] for p in roi]
-            elif isinstance(roi, (list, tuple)) and roi and all(_is_polygon(poly) for poly in roi):
-                out[str(name)] = [[[float(p[0]), float(p[1])] for p in poly] for poly in roi]
     return out
-
-
-def _is_polygon(v: Any) -> bool:
-    return (
-        isinstance(v, (list, tuple))
-        and len(v) >= 3
-        and all(isinstance(p, (list, tuple)) and len(p) == 2 and all(isinstance(c, (int, float)) for c in p) for p in v)
-    )
-
-
-def shelf_polygons_norm(roi: Any) -> List[List[List[float]]]:
-    """A camera's shelf entry as a list of normalised polygons.
-
-    Stored forms: [x1, y1, x2, y2] rect (-> []), one polygon [[x, y], ...], or several
-    polygons [[[x, y], ...], ...] (a store usually has more than one shelf run per camera).
-    """
-    if _is_polygon(roi):
-        return [list(roi)]
-    if isinstance(roi, (list, tuple)) and roi and all(_is_polygon(poly) for poly in roi):
-        return [list(poly) for poly in roi]
-    return []
 
 
 def save_shelves_file(path: Path, shelves: Dict[str, Any]) -> None:
@@ -67,27 +44,22 @@ def save_shelves_file(path: Path, shelves: Dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def shelf_polygons_pixels(shelves: Dict[str, Any], camera_name: str, fw: int, fh: int) -> List[np.ndarray]:
-    return [
-        np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
-        for poly in shelf_polygons_norm(shelves.get(camera_name))
-    ]
-
-
 def shelf_polygon_pixels(shelves: Dict[str, Any], camera_name: str, fw: int, fh: int) -> Optional[np.ndarray]:
-    """First shelf polygon only; callers that test hands use `shelf_polygons_pixels`."""
-    polys = shelf_polygons_pixels(shelves, camera_name, fw, fh)
-    return polys[0] if polys else None
+    roi = shelves.get(camera_name)
+    if not roi:
+        return None
+    if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
+        return np.array([[int(p[0] * fw), int(p[1] * fh)] for p in roi], dtype=np.int32)
+    return None
 
 
 def shelf_pixels(shelves: Dict[str, Any], camera_name: str, fw: int, fh: int) -> Optional[Tuple[int, int, int, int]]:
     roi = shelves.get(camera_name)
     if not roi:
         return None
-    polys = shelf_polygons_norm(roi)
-    if polys:
-        xs = [float(p[0]) for poly in polys for p in poly]
-        ys = [float(p[1]) for poly in polys for p in poly]
+    if len(roi) >= 3 and isinstance(roi[0], (list, tuple)):
+        xs = [float(p[0]) for p in roi]
+        ys = [float(p[1]) for p in roi]
         if max(xs) - min(xs) < 0.02 or max(ys) - min(ys) < 0.02:
             return None
         return (int(min(xs) * fw), int(min(ys) * fh), int(max(xs) * fw), int(max(ys) * fh))
@@ -106,17 +78,19 @@ def point_in_shelf(
     y: float,
     shelf_roi: Tuple[int, int, int, int],
 ) -> bool:
-    polys = shelf_polygons_pixels(shelves, camera_name, fw, fh)
-    if polys:
-        return any(cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0 for poly in polys)
+    poly = shelf_polygon_pixels(shelves, camera_name, fw, fh)
+    if poly is not None:
+        return cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0
     rx1, ry1, rx2, ry2 = shelf_roi
     return rx1 <= x <= rx2 and ry1 <= y <= ry2
 
 
 def make_placeholder_frame(message: str) -> np.ndarray:
-    canvas = np.full((360, 640, 3), 18, dtype=np.uint8)
-    cv2.putText(canvas, "GHOST DETECTION AI", (20, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 212, 255), 2)
-    cv2.putText(canvas, message[:72], (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 220, 230), 1)
+    # Console palette (BGR): slate background, muted text, amber status line.
+    canvas = np.full((360, 640, 3), (22, 16, 11), dtype=np.uint8)
+    cv2.rectangle(canvas, (0, 0), (5, 360), (27, 162, 217), -1)
+    cv2.putText(canvas, "Goruntu yok", (24, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 234, 228), 1, cv2.LINE_AA)
+    cv2.putText(canvas, message[:72], (24, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (170, 155, 140), 1, cv2.LINE_AA)
     return canvas
 
 

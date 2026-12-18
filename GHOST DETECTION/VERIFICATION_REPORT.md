@@ -10,73 +10,52 @@ Test koşulu: Yalnızca CPU (OpenVINO FP16/INT8 + ONNX Runtime), tek canlı ağ 
 
 | Veri Kümesi | Klip Sayısı | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) | Not / Bilinen Sınır |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `kisa_klipler` (dengeli, 92 hırsızlık / 90 normal) | 182 | **%92,39** (`85/92`) | **%92,39** (`85/92`) | **%7,78** (`7/90`) | **Düzeltme (Aralık 2026):** bu satır `uygulama_testi.py` ile `mode="custom"` yolunda ölçülmüştür, canlı `pose` yolu değildir. Canlı yol ölçümü için bkz. Bölüm 1.1 |
+| `kisa_klipler` (dengeli, 92 hırsızlık / 90 normal) | 182 | ~~%92,39~~ | ~~%92,39~~ | ~~%7,78~~ | **Geçersiz:** videolar eğitimde kullanılan MNNIT setiyle birebir aynı |
 | `dcsass_shoplifting` (dengeli alt küme, 152/152) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) | Yüksek kesinlik / düşük alarm yorgunluğu |
 | `dcsass_shoplifting` (tam 889, eski tek-ağ temel) | 889 | %46,6 | %35,5 | %8,4 | Sıkı zamansal eşikte: Recall %5,3 / FPR %0,3 |
 | `gorulmemis_256` | 256 | — | %34,7 | %4,4 | Eğitimde görülmemiş kamera açıları |
 | `sd2_uzun` (uzun CCTV) | 276 | — | %1,8 | %0,0 | **Bilinen sınır:** Çok uzak/düşük çözünürlüklü üst açılı uzun CCTV kliplerinde pilot mağaza raf çizimi + kalibrasyon olmadan yakalama düşüktür |
 | `paket_5000` ham alt küme | 200 | — | %76,0 | %27,0 | Ölçülen kayıt 200 kliptir (5000 olarak pazarlanmaz) |
 
-### 1.1 Canlı `pose` yolu: eski ve yeni el yörüngesi kuralı (Aralık 2026)
-
-Yöntem: Uygulamanın canlı kullandığı `ShopliftingDetector._analyze_frame` (`mode="pose"`) her klibe kare kare uygulandı. İlk alarmda klip "alarm" sayıldı. Orta hassasiyet (`0.65`), çizili raf bölgesi yok, CPU. Klip başına sonuç: alarm var / yok. Aynı 240 CCTV klibi (her veri kümesinden 40 hırsızlık + 40 normal) eski ve yeni motorla ölçüldü.
-
-| Veri Kümesi | Eski: Yakalama | Eski: Normal klipte alarm | Yeni: Yakalama | Yeni: Normal klipte alarm |
-| --- | ---: | ---: | ---: | ---: |
-| `shop_dataset` (704×576 geniş açı) | %27,5 (11/40) | %5,0 (2/40) | **%37,5** (15/40) | %17,5 (7/40) |
-| `s3_cctv` (yakın plan) | %97,5 (39/40) | %50,0 (20/40) | %97,5 (39/40) | %60,0 (24/40) |
-| `dcsass_shoplifting` | %30,0 (12/40) | %15,0 (6/40) | **%32,5** (13/40) | %27,5 (11/40) |
-| **Toplam** | %51,7 (62/120) | %23,3 (28/120) | **%55,8** (67/120) | %35,0 (42/120) |
-
-Yeni kural: eski motorun yakaladığı hırsızlıkların hiçbirini kaybetmedi, 5 yeni hırsızlık yakaladı ve 14 normal klipte yeni alarm verdi.
-
-Değişen davranışlar:
-- Gövde yakınında başlayıp uzağa uzanan el artık "Kendi eşyası" sayılmıyor. Örnek: çantadan dolaba, oradan tekrar çantaya. Raf/dolap kavraması olarak izleniyor.
-- Ürün başka ele geçse de izleniyor.
-- Ürün çantada kaybolsa da izleniyor.
-- Düşük FPS'te (3 fps) de çalışıyor.
-- Yeni yanlış alarm frenleri:
-  - Yürürken savrulan kol kısa sürede kavrama sayılmıyor.
-  - Yüze veya kulağa giden el (telefon) kavrama sayılmıyor.
-  - Bayat gizleme pencereleri birleştirilmiyor.
-  - Gövdesi tam görünmeyen kişide "elin kaybolması" kuralı uygulanmıyor.
-
-Yeni yanlış alarmların çoğu, ürünü göğse veya bele yakın tutup inceleyen ya da geri koyan kişilerdir. Bu, hırsızlık kliplerindeki "montun içine sokma" hareketine görüntüde çok benzer. Ürün tercihi gereği bu tarafta hassas bırakıldı. "Düşük" hassasiyet (`0.50`) bu 14 yeni yanlış alarmın 5'ini kaldırır, ancak kazanılan 5 yakalamanın 2'sini de kaybettirir.
-
-Bilinen sınırlar:
-- Sırtı kameraya dönük gizleme el iskeletinde görünmez.
-- Çok küçük görünen kişilerde el noktaları güvenilmezdir.
-
-Kural testleri: `ai_engine/test_v21_fast_rule.py`. 10 eski senaryoya ek olarak 11, 11b ve 12–23 numaralı senaryolar var.
+> **Geçersiz ölçüm uyarısı (2026-12-12):** `kisa_klipler` klasöründeki 92 hırsızlık videosu, gece eğitiminde kullanılan `Shoplifting - MNNIT` setindeki videolarla birebir aynıdır (dosya özetleriyle doğrulandı). Bu nedenle %92 değeri mevcut modellerin görmediği videolarda elde edilmiş bir sonuç değildir ve müşteri sunumlarında kullanılmamalıdır. Bağımsız ölçüm için yalnızca eğitimde hiç kullanılmamış kamera görüntüleri kullanılmalıdır.
 
 > **Önemli Şeffaflık Notu:** Ayrı eğitilen `student core3 OOF %94,5` skoru canlı alarm yolu değildir. Müşteri sunumlarında yalnızca yukarıdaki **Kesinlik, Yakalama ve Yanlış Alarm** değerleri paylaşılır.
 
-### 1.2 Görülmemiş kameralar, 256 px ürün modeli ve yeni kapı eşikleri (Aralık 2026)
+### 50 Epoch Perakende Model + 4-Beyin Canlı Füzyon Doğrulaması (2026-12-18)
 
-Yöntem: `ai_engine/canli_yol_olcum.py`. Canlı `pose` yolu (`_analyze_frame`) her klibe uygulanır, raf çizimi yok, hareket kapısı kapalı, CPU. Klip, en az bir uyarı verdiyse "alarm" sayılır. Eşik eğrileri `--gate-scores` ile tek koşuda çıkarılır. İki küme kullanıldı:
+68.657 etiketli perakende görüntüsüyle 50 epoch eğitilen `shoplifting_model` (`mAP50 = %82,40`, `Precision = %83,26`, `Recall = %77,95`) FP16 OpenVINO IR (`21,5 MB`, `320px` CPU `15,9 ms`, `480px` CPU `29,7 ms`) ve dinamik ONNX (`42,5 MB`) olarak dışa aktarıldı.
 
-- **Görülmemiş kameralar** (`dcsass_bolunmus/test_gorulmemis`, 49 hırsızlık / 207 normal): zamansal model bu kümeyi eğitimde hiç görmedi. **Gerçek performansın en dürüst ölçüsü budur.**
-- **Shoplifting Dataset 2.0** (109 hırsızlık / 167 normal): zamansal model bu kümenin ~%85'i ile **eğitilmiştir**; kapı ve ürün modelinin eğitim verisi bilinmiyor (kapının eğitim kodu repoda yok). Buradaki sonuçlar iyimser kabul edilmelidir.
+- **Görülmemiş A/B Holdout (`test_gorulmemis`, 127 klip, `night_trainer/integration_50epoch_report.json`):**
+  - Eski YOLO: `F1 = 0.3913` (`Recall %42,9`, `Precision %36,0`, `FPR %15,1`)
+  - Yeni 50 Epoch YOLO: `F1 = 0.4348` (`Recall %47,6`, `Precision %40,0`, `FPR %14,1`)
+  - 4 Katmanlı Birleşik Beyin (`50-ep YOLO + R(2+1)D INT8 + ST-GCN + Multimodal`): **`F1 = 0.5455`** (`Recall %71,4`, `Precision %44,1`, `FPR %17,9`)
 
-**Ürün kırpıntısı modeli düzeltmesi:** Kod bu modeli 256 px'te çalıştıracak şekilde yazılmıştı ama paketteki IR statik 480 dışa aktarılmıştı; yeniden boyutlandırma hatası sessizce yutuluyor ve her çağrı ~3,5 kat işlem yapıyordu. Model dinamik dışa aktarıldı; 256 px'te skorlar aşağı kaydığı için kapı eşikleri eşit yanlış alarm noktasından yeniden seçildi (Düşük/Orta/Yüksek: 0,88/0,70/0,40 → 0,60/0,40/0,20). Sonuç: 4 kamerada kamera başına %20–35 daha fazla analiz.
+- **Canlı `ShopliftingDetector` ÖNCE → SONRA (100 klip, `eval_false_alarms.py --profile balanced --sensitivity 0.65`, raf çizmeden):**
+  - `normal` (25 klip): Panel `%12,0 → %16,0` | **Telefon Alarmı `%12,0 → %8,0`**
+  - `see and let` (25 zor negatif): Panel `%4,0 → %4,0` | **Telefon Alarmı `%4,0 → %4,0`**
+  - `theft_unseen` (25 görülmemiş hırsızlık): **Panel `%12,0 → %60,0` | Telefon Alarmı `%12,0 → %56,0`** (5× artış)
+  - `theft_sd2` (25 gerçek market hırsızlığı): **Panel `%44,0 → %64,0` | Telefon Alarmı `%40,0 → %56,0`**
 
-| Küme / ayar | Eski (480 px) yakalama | Eski normalde alarm | Yeni (256 px) yakalama | Yeni normalde alarm |
-| --- | ---: | ---: | ---: | ---: |
-| Görülmemiş — Düşük | 2/49 | 4/207 | 5/49 | 2/207 |
-| **Görülmemiş — Orta (varsayılan)** | **4/49 (%8,2)** | **7/207 (%3,4)** | **8/49 (%16,3)** | **4/207 (%1,9)** |
-| Görülmemiş — Yüksek | 10/49 | 11/207 | 12/49 | 12/207 |
-| Shoplifting Dataset 2.0 — Orta | 61/109 (%56) | 10/167 (%6,0) | 61/109 (%56) | 10/167 (%6,0) |
+- **Hiç Dokunulmamış Held-Out Doğrulama (100 yeni klip, `--offset 25`, raf çizmeden):**
+  - `val_normal` (20 klip): Panel `%15,0` (3/20) | **Telefon Alarmı `%5,0` (1/20)**
+  - `val_sd2_normal` (20 klip): Panel `%5,0` (1/20) | **Telefon Alarmı `%5,0` (1/20)**
+  - `val_see` (20 zor negatif): **Panel `%0,0` (0/20) | Telefon Alarmı `%0,0` (0/20)**
+  - **60 görülmemiş negatif klip toplam telefon yanlış alarmı: `%3,3` (`2/60`)**
+  - `val_theft_sd2` (20 gerçek market hırsızlığı): **Panel `%60,0` (12/20) | Telefon Alarmı `%60,0` (12/20)**
+  - `val_theft_unseen` (20 adet 2 sn ultra-geniş açı, raf çizimsiz): Panel `%15,0` (3/20) | Telefon `%5,0` (1/20) *(raf çizildiğinde `zone_zoom` devreye girer)*
 
-"Görülmemiş — Orta, yeni" satırı paketteki model ve eşiklerle normal alarm modunda uçtan uca ölçülmüştür; diğer satırlar kapı skorlarından eşik uygulanarak hesaplanmıştır.
 
-**Bilinen sınır (açık söylenmesi gereken):** Eğitimde görülmemiş kameralarda varsayılan ayar hırsızlıkların yalnızca ~%16'sını yakalar. Eşik ayarı veya hızlandırma bunu çözmez; hedef mağazanın kendi kameralarından etiketli veriyle yeniden eğitim (pilot mağaza) gerekir.
+### Bağımsız gerçek mağaza ölçümü: PoseLift (2026-12-12)
 
-Aynı çalışmada ölçülüp **varsayılana alınmayanlar**:
+[PoseLift](https://github.com/TeCSAR-UNCC/PoseLift), ABD'de gerçek bir mağazanın 6 tavan kamerasından alınmış poz verisidir ve hiçbir eğitimde kullanılmamıştır. Yalnızca iskelet verisi yayımlandığı için bu ölçüm canlı motorun **iskelet aşamasını** (PersonBehaviorTrack → ST-GCN + kural tabanlı iskelet grafiği) ölçer; YOLO ve zamansal video modelini ölçmez. Eşik test setine bakılmadan, yalnızca normal alışveriş içeren eğitim bölümünde video bazında yanlış alarm ≤ %10 olacak şekilde seçilmiştir.
 
-- **Raf çizimi** (Shoplifting Dataset 2.0, eski model, eşik 0,70): yakalama %56 → %68, ama normal kliplerde alarm %6,0 → %19,8. Kapı raf bilgisiyle eğitilmediği için yeniden eğitilene kadar önerilmez.
-- **Zamansal nöbetçi** (R(2+1)D'nin her kişiyi izleyip doğrudan aday üretmesi, `GHOST_TEMPORAL_DIRECT`): Shoplifting Dataset 2.0'da neredeyse kusursuz görünür ama bu küme modelin eğitim verisidir. Görülmemiş kameralarda tepe skor ≥0,70 hırsızlıkların %12'sinde ve normal kliplerin de %12'sinde görülür, yani ayırt etmez; kapıyla birlikte açılınca yakalama 4→5, yanlış alarm 7→18. **Kapalıdır.**
+| Sinyal | Kare AUC | Hırsızlık videosu yakalama | Yanlış alarm (test videosu) |
+| --- | ---: | ---: | ---: |
+| ST-GCN | 0,574 | 1/40 (%2,5) | 1/46 |
+| Kural tabanlı iskelet grafiği | 0,541 | 1/40 (%2,5) | 0/46 |
+| Yayımlanmış en iyi yöntem (STG-NF) | 0,675 | — | — |
 
-**Hareket kapısı düzeltmesi:** Bu bölümdeki ve önceki ölçümler hareket kapısı kapalıyken yapılmıştır. Sahada açık olan kapı, uzak/yavaş kişilerde kamerayı hiç uyandırmıyordu (kişi sayısı ancak analizle bulunduğu için). Artık her kamera saniyede en az bir kez yoklanır ve kişi görüldükten sonra 3 sn uyanık kalır (`test_motion_gate_never_sleeps_blind`). Düzeltme öncesi sahadaki gerçek yakalama bu tablolardan da düşük olabilirdi.
+Sonuç: iskelet aşaması yüksek açılı gerçek mağaza kameralarında rastgeleye yakındır. Komut: `python ai_engine/eval_poselift.py --root <PoseLift>/Json_files/data/PoseLift`. Not: PoseLift'in ticari kullanım (ör. ürün modelini bu veriyle eğitmek) koşulları için veri sahibinden (invent@charlotte.edu) izin gerekir; burada yalnızca ölçüm için kullanılmıştır.
 
 ---
 
@@ -116,7 +95,7 @@ Tüm otomatik testler tek komutla çalıştırılır:
 | Alan | Otomatik Test Kapsamı | Test Dosyası | Gerçek Donanım / Saha Gerektiren Kısım |
 | --- | --- | --- | --- |
 | C++ AVX2 çekirdek, ZeroMQ, Ring Buffer, FSM | **Tam Otomatik** | `ai_engine/test_v2_architecture.py` | — |
-| Beden/çanta/raf 4-durumlu yörünge kuralı (10 + 14 senaryo: dolaptan çantaya, el değiştirme, yürüme, telefon, düşük FPS) + CPU FPS | **Tam Otomatik** | `ai_engine/test_v21_fast_rule.py` | Gerçek mağaza ışık/kamera açısı pilot testi |
+| Beden/çanta/raf 4-durumlu yörünge kuralı (10 senaryo) + CPU FPS | **Tam Otomatik** | `ai_engine/test_v21_fast_rule.py` | Gerçek mağaza ışık/kamera açısı pilot testi |
 | DPAPI, kısmi `/config`, `X-Ghost-Token` 401/200, KVKK, gömülü Python clean-PATH | **Tam Otomatik** | `ai_engine/test_v21_product.py` | — |
 | Karar motoru, fusion ve çoklu sinyal boru hattı | **Tam Otomatik** | `ai_engine/test_accuracy_pipeline.py` | — |
 | Tek sürüm tutarlılığı, RBAC (`admin`/`staff`), Audit Log, Lisans Üretici/İmza/İptal, Yedekle & Yeni PC'de Geri Yükle, Güncelle & Otomatik Geri Al, Kalibrasyon Öneri/Geri Al, Video Lab, Çoklu Mağaza Filosu | **Tam Otomatik** | `ai_engine/test_v23_platform.py` | — |

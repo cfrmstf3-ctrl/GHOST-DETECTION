@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 from app_storage import ConfigStore, ensure_data_dirs
+import vendor_signing
 from version import APP_VERSION, CONFIG_SCHEMA_VERSION, MODEL_MANIFEST_VERSION
 
 MANAGED_MODEL_FILES = (
@@ -154,7 +155,13 @@ class UpdateRollbackManager:
         fetch_bytes: Optional[Callable[[str], bytes]] = None,
         verify_after: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
-        """Apply a coordinated version/model/config manifest with automatic rollback on any error."""
+        """Apply a coordinated version/model/config manifest with automatic rollback on any error.
+
+        The manifest must carry a vendor Ed25519 `signature`; the per-file SHA-256 values are only
+        trustworthy because the manifest that lists them is signed.
+        """
+        if not vendor_signing.verify_manifest(manifest):
+            return {"ok": False, "rolled_back": False, "error": "Güncelleme paketi satıcı imzası doğrulanamadı; uygulanmadı."}
         with self._lock:
             target_schema = int(manifest.get("config_schema_version", CONFIG_SCHEMA_VERSION))
             if target_schema > CONFIG_SCHEMA_VERSION + 1:
@@ -176,6 +183,8 @@ class UpdateRollbackManager:
                 p_local = Path(url)
                 if p_local.is_file():
                     return p_local.read_bytes()
+                if not url.startswith("https://"):
+                    raise ValueError(f"Güncelleme dosyası yalnızca HTTPS ile indirilebilir: {url[:60]}")
                 with urllib.request.urlopen(url, timeout=30.0) as resp:
                     return resp.read()
 

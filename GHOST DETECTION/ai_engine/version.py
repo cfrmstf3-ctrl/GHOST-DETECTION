@@ -25,6 +25,6 @@ def _read_version() -> str:
 
 APP_VERSION: str = _read_version()
 API_VERSION: str = "2.3"
-CONFIG_SCHEMA_VERSION: int = 4
+CONFIG_SCHEMA_VERSION: int = 3
 MODEL_MANIFEST_VERSION: str = "2026.12"
 LICENSE_TEXT_VERSION: str = "2.1.0"  # Section 4 legal text hash binding (unchanged)

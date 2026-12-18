@@ -17,7 +17,6 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import numpy as np
 
 from active_learning import CameraQualityMonitor
-from alarm_gate import TrackHistory
 from behavior_analyzer import PersonBehaviorTrack
 from body_intake_rule import BodyIntakeState, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
@@ -50,47 +49,20 @@ CCTV_FALLBACK_CONF = float(os.environ.get("GHOST_CCTV_CONF", "0.60"))
 CCTV_FALLBACK_FRAMES = int(os.environ.get("GHOST_CCTV_K", "2"))
 CCTV_WINDOW_LEN = 8
 TEMPORAL_CONFIRM_THR = float(os.environ.get("GHOST_TEMPORAL_CONFIRM", "0.25"))
-# Temporal sentinel: a second candidate source that watches every person's whole-body movement with
-# the R(2+1)D model, so concealment the hand rule cannot see (back to the camera, hands hidden) still
-# alarms. Fires when two consecutive windows agree above the threshold.
 TEMPORAL_DIRECT_ENABLED = os.environ.get("GHOST_TEMPORAL_DIRECT", "0") == "1"
 TEMPORAL_DIRECT_THRESHOLD = float(os.environ.get("GHOST_TEMPORAL_THR", "0.82"))
-SENTINEL_INTERVAL_SEC = float(os.environ.get("GHOST_SENTINEL_EVERY", "1.2"))
-# "train" = the padding the model was trained with (20 % / 14 %); "live2x" = the 2x box of the crop tube.
-SENTINEL_CROP = os.environ.get("GHOST_SENTINEL_CROP", "train").strip().lower()
-SENTINEL_ALERT_MESSAGE = "Supheli gizleme hareketi (govde). Cikista kontrol edin."
 TEMPORAL_EVAL_EVERY = 4
-# Motion gate: the longest a camera may skip analysis while no motion is seen (see _has_motion).
-MOTION_PROBE_SEC = 1.0
-# ...and how long it stays awake after its last analysis that saw a person.
-PERSON_HOLD_SEC = 3.0
-
-
-# YOLO26 nano family (NMS-free end-to-end head). YOLOv8 weights are no longer shipped.
-DEFAULT_POSE_MODEL = "yolo26n-pose.pt"
-DEFAULT_OBJECT_MODEL = "yolo26n.pt"
-DEFAULT_SEG_MODEL = "yolo26n-seg.pt"
-
-
-def migrate_model_path(saved: Any) -> str:
-    """Settings saved by older versions point at YOLOv8 weights that are no longer installed."""
-    name = str(saved or "").strip()
-    if not name:
-        return DEFAULT_POSE_MODEL
-    low = Path(name).name.lower()
-    if low.startswith("yolov8") or low.startswith("yolo11"):
-        return DEFAULT_POSE_MODEL
-    return name
 
 
 @dataclass
 class DetectorConfig:
     source: str = "0"
     camera_name: str = "Kamera 1"
-    model_path: str = DEFAULT_POSE_MODEL
-    object_model_path: str = DEFAULT_OBJECT_MODEL
-    seg_model_path: str = DEFAULT_SEG_MODEL
-    pose_model_path: str = DEFAULT_POSE_MODEL
+    max_cameras: int = 0  # license camera limit (0 = unlimited)
+    model_path: str = "yolov8n-pose.pt"
+    object_model_path: str = "yolov8n.pt"
+    seg_model_path: str = "yolov8n-seg.pt"
+    pose_model_path: str = "yolov8n-pose.pt"
     mode: str = "pose"
     draw_masks: bool = False
     draw_skeleton: bool = True
@@ -101,12 +73,13 @@ class DetectorConfig:
     dynamic_frame_skip: bool = True
     smoothing_votes: int = 3
     active_learning_enabled: bool = False
+    vlm_check_enabled: bool = False  # local Ollama VLM second opinion on alert levels (needs a GPU)
     sensitivity: float = 0.65
     conf_threshold: float = 0.30
     nms_iou: float = 0.50
     agnostic_nms: bool = True
     tta_mode: str = "off"
-    imgsz: int = 448
+    imgsz: int = 320
     process_every_n: int = 2
     jpeg_quality: int = 60
     cooldown_seconds: float = 20.0
@@ -123,22 +96,41 @@ class DetectorConfig:
     save_face_crops: bool = False
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    notify_from: str = "09:00"
-    notify_until: str = "22:00"
-    email_sender: str = ""
-    email_password: str = field(default="", repr=False)
-    email_receiver: str = ""
-    smtp_server: str = ""
-    smtp_port: int = 587
-    loiter_seconds: float = 60.0
     extra_cameras: str = ""
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
     fall_detection_enabled: bool = True
     heatmap_enabled: bool = False
 
+    @staticmethod
+    def _is_live_camera_source(source: str, name: str = "") -> bool:
+        src = str(source or "").strip().strip('"').strip("'")
+        low = src.lower()
+        label = str(name or "").strip().lower()
+        if not src:
+            return False
+        # Test-media uploaded through UI must never become a live camera.
+        if label.startswith("video -") or label.startswith("test video"):
+            return False
+        if low.startswith(("rtsp://", "rtsps://", "http://", "https://", "rtmp://")):
+            return True
+        if src.isdigit():
+            return True
+        # Local device paths (Linux V4L2 / Windows device names) are live sources.
+        if low.startswith("/dev/video"):
+            return True
+        if low.startswith("\\\\.\\") or "video=" in low:
+            return True
+        # Local video files are NOT live cameras (they loop/stale and belong to Test Lab).
+        if Path(src).suffix.lower() in {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".ts"}:
+            return False
+        # Unknown non-URL path: treat as non-live to avoid stale file playback.
+        if "/" in src or "\\" in src:
+            return False
+        return True
+
     def camera_entries(self) -> List[Tuple[str, str]]:
-        entries: List[Tuple[str, str]] = [(self.source.strip(), self.camera_name.strip() or "Kamera 1")]
+        raw_entries: List[Tuple[str, str]] = [(self.source.strip(), self.camera_name.strip() or "Kamera 1")]
         for line in self.extra_cameras.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
@@ -146,11 +138,24 @@ class DetectorConfig:
             if "|" in line:
                 name, source = line.split("|", 1)
             else:
-                name, source = f"Kamera {len(entries) + 1}", line
-            source = source.strip()
-            name = name.strip() or f"Kamera {len(entries) + 1}"
+                name, source = f"Kamera {len(raw_entries) + 1}", line
+            source = source.strip().strip('"').strip("'")
+            name = name.strip() or f"Kamera {len(raw_entries) + 1}"
             if source:
-                entries.append((source, name))
+                raw_entries.append((source, name))
+
+        entries: List[Tuple[str, str]] = []
+        seen: set[str] = set()
+        for source, name in raw_entries:
+            if not self._is_live_camera_source(source, name):
+                continue
+            key = source.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append((source, name))
+        if self.max_cameras > 0:
+            entries = entries[: self.max_cameras]
         return entries
 
 
@@ -168,13 +173,12 @@ class PersonTrackState:
     conceal_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CONCEAL_WINDOW_LEN))
     cctv_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CCTV_WINDOW_LEN))
     crop_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=16))
-    sentinel_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=24))
-    sentinel_probs: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=3))
-    sentinel_ts: float = 0.0
     alert_frames: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=4))
     last_temporal_ts: float = 0.0
     last_temporal_label: str = ""
     last_temporal_prob: float = 0.0
+    # Alert waiting for temporal-video confirmation: {"t", "conf", "trigger"} (see detector)
+    pending_alert: Optional[Dict[str, Any]] = None
     tube_eval_countdown: int = 0
     hand_origin: str = ""
     quiet_frames: int = 0
@@ -209,24 +213,15 @@ class PersonTrackState:
     temp_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_place_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     last_features: Dict[str, float] = field(default_factory=dict)
-    # Learned alarm gate: per-person rolling record + the candidate waiting for confirmation.
-    gate_hist: TrackHistory = field(default_factory=TrackHistory)
-    gate_pending: Optional[Dict[str, Any]] = None
-    last_refine_ts: float = -1e9
 
 
 class IoUTracker:
     """Stable track IDs per camera with occlusion/ID-loss re-association."""
 
-    def __init__(self, max_missed: int = 20, start_id: int = 1, reassoc_scale: float = 0.72) -> None:
-        self._next = int(start_id)
+    def __init__(self, max_missed: int = 20) -> None:
+        self._next = 1
         self._max_missed = max(0, int(max_missed))
-        # Centre distance (x box size) within which a box with no IoU overlap still keeps its ID.
-        self._reassoc_scale = float(reassoc_scale)
         self._prev: List[Tuple[int, Tuple[float, float, float, float], int]] = []
-
-    def alive_ids(self) -> set:
-        return {int(p[0]) for p in self._prev}
 
     @staticmethod
     def _iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
@@ -273,7 +268,7 @@ class IoUTracker:
                 acx, acy = 0.5 * (ax1 + ax2), 0.5 * (ay1 + ay2)
                 asz = max(24.0, max(ax2 - ax1, ay2 - ay1))
                 best_k = -1
-                best_d = self._reassoc_scale * asz
+                best_d = 0.72 * asz
                 for k, (pid, pbox, _m) in enumerate(self._prev):
                     if k in used:
                         continue
@@ -413,24 +408,3 @@ class CameraSlot:
     motion_until: float = 0.0
     last_view: Optional[np.ndarray] = None
     person_count: int = 0
-    # Display thread -> network thread hand-off (newest camera frame, full-res and <=960 px work size)
-    # (seq, raw frame, work frame), replaced as one tuple so readers never see a torn pair
-    latest: Optional[Tuple[int, np.ndarray, np.ndarray]] = None
-    analyzed_seq: int = 0
-    drawn_seq: int = 0
-    # Per-camera analysis rate: every camera should be watched at the same rate, so measure each.
-    analyze_count: int = 0
-    analyze_fps: float = 0.0
-    last_analyzed_ts: float = 0.0
-    last_picked_ts: float = 0.0  # stage A serves the camera waited on longest first
-    # Focus-zoom target chosen by the network thread: (track_id, tag, until_ts)
-    focus: Optional[Tuple[int, str, float]] = None
-    # Crowd scan (people too small for the pose network): own IDs, scan schedule, sightings per ID
-    # Small walking people move far between scans: wider re-association than the pose tracker.
-    crowd_tracker: IoUTracker = field(default_factory=lambda: IoUTracker(max_missed=6, start_id=1, reassoc_scale=1.25))
-    crowd_next_ts: float = 0.0
-    crowd_rest_until: float = 0.0
-    crowd_hot_until: float = 0.0
-    crowd_hits: Dict[int, int] = field(default_factory=dict)
-    crowd_last: Dict[int, Tuple[Tuple[int, int, int, int], float]] = field(default_factory=dict)
-    crowd_count: int = 0

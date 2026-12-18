@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import ctypes
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -473,8 +474,7 @@ def probe_nvr_channels(
         sub_url, main_url = build_nvr_channel_urls(ip, port, brand, username, password, ch)
         if cv2 is None:
             return None
-        # Main stream first (1080p/4K). The sub stream is only a fallback when the main one does not open.
-        for url_try in (main_url, sub_url):
+        for url_try in (sub_url, main_url):
             cap = None
             try:
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;2500000"
@@ -489,14 +489,12 @@ def probe_nvr_channels(
                         thumb = cv2.resize(frame, (320, max(120, int(h * 320 / max(1, w)))), interpolation=cv2.INTER_AREA)
                         ok_j, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                         b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_j else ""
-                        stream = "Ana akış" if url_try == main_url else "Alt akış"
                         return {
                             "channel": ch,
-                            "name": f"Kanal {ch} · {stream}",
+                            "name": f"Kanal {ch} ({brand})",
                             "sub_url": sub_url,
                             "main_url": main_url,
-                            "active_url": main_url if url_try == main_url else url_try,
-                            "stream": stream,
+                            "active_url": url_try,
                             "width": int(w),
                             "height": int(h),
                             "thumbnail_base64": b64,
@@ -530,8 +528,17 @@ def probe_nvr_channels(
 # ---------------------------------------------------------------------------
 # 5. Serverless LAN Staff Phone Pairing Manager (QR Code -> /mobile)
 # ---------------------------------------------------------------------------
+PAIR_CODE_TTL_SEC = 24 * 3600
+MEDIA_TICKET_TTL_SEC = 10 * 60
+
+
 class PairedDeviceManager:
-    """Manages store staff mobile devices paired locally via QR code on LAN Wi-Fi."""
+    """Manages store staff mobile devices paired locally via QR code on LAN Wi-Fi.
+
+    Pair codes are single-use and expire after `PAIR_CODE_TTL_SEC`, so a QR/WhatsApp link
+    that leaks later cannot enrol new phones. Media/WebSocket URLs carry short-lived,
+    device-scoped HMAC tickets instead of the long-lived device token.
+    """
 
     def __init__(self, config_dir: Path) -> None:
         self.path = Path(config_dir) / "paired_devices.json"
@@ -540,9 +547,12 @@ class PairedDeviceManager:
         self._online_ids: set = set()
 
     def _load(self) -> Dict[str, Any]:
-        # feed_key: unguessable capability (192-bit) naming this store's Firestore feed
-        # (`feeds/{feed_key}`). Phones receive it only after pairing with the QR pair code.
-        default = {"pair_code": secrets.token_urlsafe(12), "feed_key": secrets.token_hex(24), "devices": []}
+        default = {
+            "pair_code": secrets.token_urlsafe(12),
+            "pair_code_ts": time.time(),
+            "ticket_secret": secrets.token_hex(32),
+            "devices": [],
+        }
         if not self.path.is_file():
             self._save_raw(default)
             return default
@@ -550,19 +560,22 @@ class PairedDeviceManager:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 default["pair_code"] = str(raw.get("pair_code") or default["pair_code"])
+                # Older files have no timestamp -> treat the code as expired so it is rotated.
+                default["pair_code_ts"] = float(raw.get("pair_code_ts") or 0.0)
+                default["ticket_secret"] = str(raw.get("ticket_secret") or default["ticket_secret"])
                 default["devices"] = list(raw.get("devices") or [])
-                if len(str(raw.get("feed_key") or "")) >= 48:
-                    default["feed_key"] = str(raw["feed_key"])
-                else:
-                    self._save_raw(default)
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
+        self._save_raw(default)
         return default
 
-    @property
-    def feed_key(self) -> str:
-        with self._lock:
-            return str(self._state["feed_key"])
+    def _rotate_locked(self) -> None:
+        self._state["pair_code"] = secrets.token_urlsafe(12)
+        self._state["pair_code_ts"] = time.time()
+        self._save_raw(self._state)
+
+    def _pair_code_expired_locked(self) -> bool:
+        return time.time() - float(self._state.get("pair_code_ts") or 0.0) > PAIR_CODE_TTL_SEC
 
     def _save_raw(self, obj: Dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -575,16 +588,24 @@ class PairedDeviceManager:
         lan_ip = get_local_lan_ip()
         lan_base = f"http://{lan_ip}:{int(port)}"
         with self._lock:
+            if self._pair_code_expired_locked():
+                self._rotate_locked()
             code = self._state["pair_code"]
+            code_expires = float(self._state["pair_code_ts"]) + PAIR_CODE_TTL_SEC
             devs = []
             for d in self._state["devices"]:
                 dc = dict(d)
                 dc["online"] = dc["id"] in self._online_ids
                 dc["has_fcm"] = bool(dc.get("fcm_token"))
                 dc.pop("fcm_token", None)
+                dc.pop("token", None)
+                dc.pop("firebase_uid", None)
                 devs.append(dc)
-        # One QR, the store PC itself. The phone on the same Wi-Fi opens it with no internet and no tunnel.
-        mob_url = f"{lan_base}/mobile?pair={quote(code, safe='')}"
+        # Prefer public HTTPS tunnel URL as primary QR base when active so phones work on 4G/5G (no same-Wi-Fi needed!)
+        primary_base = tunnel_url.rstrip("/") if tunnel_url else lan_base
+        mob_url = f"{primary_base}/mobile?pair={quote(code, safe='')}&lan={quote(lan_base, safe='')}"
+        if tunnel_url and primary_base != tunnel_url.rstrip("/"):
+            mob_url += f"&tunnel={quote(tunnel_url.rstrip('/'), safe='')}"
         if store_id:
             mob_url += f"&store={quote(store_id, safe='')}"
         return {
@@ -595,6 +616,7 @@ class PairedDeviceManager:
             "store_id": store_id,
             "port": int(port),
             "pair_code": code,
+            "pair_code_expires_utc": datetime.fromtimestamp(code_expires, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "mobile_url": mob_url,
             "device_count": len(devs),
             "online_count": sum(1 for d in devs if d["online"]),
@@ -604,12 +626,15 @@ class PairedDeviceManager:
 
     def rotate_pair_code(self) -> str:
         with self._lock:
-            self._state["pair_code"] = secrets.token_urlsafe(12)
-            self._save_raw(self._state)
+            self._rotate_locked()
             return self._state["pair_code"]
 
-    def pair_device(self, pair_code: str, name: str, ip: str, user_agent: str = "", fcm_token: str = "") -> Optional[Dict[str, Any]]:
+    def pair_device(
+        self, pair_code: str, name: str, ip: str, user_agent: str = "", fcm_token: str = "", firebase_uid: str = ""
+    ) -> Optional[Dict[str, Any]]:
         with self._lock:
+            if self._pair_code_expired_locked():
+                return None
             if not secrets.compare_digest(str(pair_code or "").strip(), self._state["pair_code"]):
                 return None
             dev_id = str(uuid.uuid4())[:10]
@@ -621,20 +646,62 @@ class PairedDeviceManager:
                 "ip": str(ip or ""),
                 "token": dev_token,
                 "fcm_token": str(fcm_token or "").strip(),
+                "firebase_uid": str(firebase_uid or "").strip()[:128],
                 "paired_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
             self._state["devices"].append(entry)
-            self._save_raw(self._state)
+            # Single-use: the code that was just consumed can never enrol another phone.
+            self._rotate_locked()
             return dict(entry)
 
-    def update_fcm_token(self, dev_token: str, fcm_token: str) -> bool:
+    # -- short-lived media / websocket tickets -------------------------------
+    def _ticket_sig(self, dev_id: str, exp: int) -> str:
+        msg = f"{dev_id}.{exp}".encode("utf-8")
+        return hmac.new(self._state["ticket_secret"].encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+
+    def issue_media_ticket(self, dev_token: str, ttl_sec: int = MEDIA_TICKET_TTL_SEC) -> Optional[Dict[str, Any]]:
+        dev = self.verify_device_token(dev_token)
+        if dev is None:
+            return None
+        exp = int(time.time()) + int(ttl_sec)
+        return {"ticket": f"{dev['id']}.{exp}.{self._ticket_sig(dev['id'], exp)}", "expires_ts": exp}
+
+    def verify_media_ticket(self, ticket: Optional[str]) -> Optional[Dict[str, Any]]:
+        parts = str(ticket or "").strip().split(".")
+        if len(parts) != 3:
+            return None
+        dev_id, exp_s, sig = parts
+        try:
+            exp = int(exp_s)
+        except ValueError:
+            return None
+        if exp < time.time() or not hmac.compare_digest(sig, self._ticket_sig(dev_id, exp)):
+            return None
+        with self._lock:
+            for d in self._state["devices"]:
+                if d.get("id") == dev_id:
+                    return dict(d)
+        return None
+
+    def get_device(self, dev_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            for d in self._state["devices"]:
+                if d.get("id") == dev_id:
+                    return dict(d)
+        return None
+
+    def update_fcm_token(self, dev_token: str, fcm_token: str, firebase_uid: str = "") -> Optional[Dict[str, Any]]:
+        """Update push token (and optionally the Firebase Auth uid); returns the device or None."""
         with self._lock:
             for d in self._state["devices"]:
                 if secrets.compare_digest(str(dev_token or "").strip(), str(d.get("token", ""))):
-                    d["fcm_token"] = str(fcm_token or "").strip()
+                    if fcm_token:
+                        d["fcm_token"] = str(fcm_token).strip()
+                    if firebase_uid:
+                        d["firebase_uid"] = str(firebase_uid).strip()[:128]
                     self._save_raw(self._state)
-                    return True
-        return False
+                    return dict(d)
+        return None
 
     def get_all_fcm_tokens(self) -> List[str]:
         with self._lock:

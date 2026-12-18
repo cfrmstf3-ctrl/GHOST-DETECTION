@@ -14,23 +14,58 @@ from __future__ import annotations
 import collections
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 from active_learning import apply_shutter_tuning
-from app_storage import redact_secrets
+from app_storage import ensure_data_dirs, redact_secrets
 from pipeline_utils import LatestFrameQueue
+
+
+def _running_as_windows_service() -> bool:
+    """True when the engine runs under the LocalSystem account (installed Windows service)."""
+    import os
+
+    if os.name != "nt":
+        return False
+    user = os.environ.get("USERNAME", "").upper()
+    return user == "SYSTEM" or user.endswith("$")
+
+
+DESKTOP_SESSION_FLAG = "needs_desktop_session.flag"
+
+
+def _in_session_zero() -> bool:
+    try:
+        import ctypes
+
+        sid = ctypes.c_ulong(0)
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(ctypes.windll.kernel32.GetCurrentProcessId(), ctypes.byref(sid))
+        return bool(ok) and sid.value == 0
+    except (AttributeError, OSError):
+        return False
+
+
+def request_desktop_session() -> None:
+    """Ask core_engine.exe to run the engine in the signed-in user's session (webcams work there).
+
+    The service polls for this flag and restarts the engine in the active console session,
+    still as LocalSystem, so DPAPI secrets and file permissions are unchanged.
+    """
+    try:
+        flag = ensure_data_dirs()["config"] / DESKTOP_SESSION_FLAG
+        if not flag.is_file():
+            flag.write_text("usb-camera\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 class LegacyCameraAdapter:
     """Universal camera reader (Producer stage) with health telemetry."""
 
-    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None,
-                 frame_filter: Optional[Callable[[np.ndarray], np.ndarray]] = None):
-        # Applied to every frame before anything else sees it (privacy masks).
-        self._frame_filter = frame_filter
+    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None, loop_file: bool = False):
         self.source = source.strip()
         self.cap: Optional[cv2.VideoCapture] = None
         self.frame: Optional[np.ndarray] = None
@@ -42,6 +77,9 @@ class LegacyCameraAdapter:
         self.backend_name = "NONE"
         self.error: Optional[str] = None
         self._logger = logger
+        # Local video files are test/forensic inputs by default: never loop into live view.
+        self.loop_file = bool(loop_file)
+        self._ended_file = False
 
         # Operational health telemetry
         self.started_ts: float = time.time()
@@ -58,24 +96,6 @@ class LegacyCameraAdapter:
             maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
         )
         self._last_buf_time = 0.0
-        self._file_period = 0.0
-        self._file_next_due = 0.0
-
-    def _is_file_source(self) -> bool:
-        s = self.source.lower()
-        return not self.source.isdigit() and not s.startswith(("rtsp://", "rtmp://", "http://", "https://", "udp://", "tcp://"))
-
-    def _pace_file(self) -> None:
-        """Sleep so a video file advances in real time; resync after a stall instead of racing to catch up."""
-        if self._file_period <= 0.0:
-            return
-        now = time.perf_counter()
-        if self._file_next_due <= 0.0 or (now - self._file_next_due) > 0.5:
-            self._file_next_due = now
-        self._file_next_due += self._file_period
-        wait = self._file_next_due - now
-        if wait > 0.0:
-            time.sleep(wait)
 
     def _mark_disconnected(self, err_msg: str, now_ts: Optional[float] = None) -> None:
         now = float(now_ts if now_ts is not None else time.time())
@@ -112,18 +132,12 @@ class LegacyCameraAdapter:
                 cap = cv2.VideoCapture(idx, api)
                 if cap and cap.isOpened():
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                    # USB cameras often sit at 1 fps until MJPG and 30 fps are requested. A 1 fps
-                    # picture looks frozen and the theft rule never sees the hand move.
-                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-                    cap.set(cv2.CAP_PROP_FPS, 30)
                     apply_shutter_tuning(cap)
                     ret, test_frame = cap.read()
                     if ret and test_frame is not None and test_frame.size > 0:
                         self.cap = cap
                         self.backend_name = name
-                        norm_f = self._prepare_frame(test_frame)
+                        norm_f = self._normalize_frame(test_frame)
                         now = time.time()
                         with self.lock:
                             self.frame = norm_f
@@ -134,7 +148,18 @@ class LegacyCameraAdapter:
                         self._mark_connected(now)
                         return True
                     cap.release()
-            self._mark_disconnected(f"Kamera acilamadi (ID: {idx}). Baska uygulama kullaniyor olabilir.")
+            if _running_as_windows_service() and _in_session_zero():
+                # Session 0 has no webcam access: the service moves the engine to the user's session.
+                request_desktop_session()
+                self._mark_disconnected(
+                    f"USB kamera (ID: {idx}) icin Windows oturumu bekleniyor. Bilgisayarda bir kullanici oturum acmali."
+                )
+            elif _running_as_windows_service():
+                self._mark_disconnected(
+                    f"USB kamera (ID: {idx}) acilamadi. Kamera takili mi ve baska uygulama kullaniyor mu kontrol edin."
+                )
+            else:
+                self._mark_disconnected(f"Kamera acilamadi (ID: {idx}). Baska uygulama kullaniyor olabilir.")
             return False
 
         params: List[int] = []
@@ -155,12 +180,6 @@ class LegacyCameraAdapter:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self.cap = cap
             self.backend_name = "FFMPEG"
-            # A video file is played at its own frame rate (a live stream paces itself).
-            self._file_period = 0.0
-            self._file_next_due = 0.0
-            if self._is_file_source():
-                fps_f = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-                self._file_period = 1.0 / (fps_f if 1.0 <= fps_f <= 120.0 else 25.0)
             self._mark_connected()
             return True
         self._mark_disconnected(f"Akis/Video acilamadi: {redact_secrets(self.source)}")
@@ -175,10 +194,6 @@ class LegacyCameraAdapter:
             frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         return frame
 
-    def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
-        frame = self._normalize_frame(frame)
-        return frame if self._frame_filter is None else self._frame_filter(frame)
-
     def start(self) -> None:
         self.running = True
         self.started_ts = time.time()
@@ -189,8 +204,13 @@ class LegacyCameraAdapter:
         min_interval = 1.0 / float(self.buffer_fps)
         backoff_sec = 0.5
         last_ok_ts = time.time()
+        is_network = self.source.lower().startswith(("rtsp://", "http://", "https://"))
+        is_local_file = (not self.source.isdigit()) and (not is_network)
 
         while self.running:
+            if self._ended_file:
+                time.sleep(0.25)
+                continue
             if not self.connected or self.cap is None:
                 if not self._open_capture():
                     time.sleep(backoff_sec)
@@ -202,9 +222,25 @@ class LegacyCameraAdapter:
             ret, raw = self.cap.read()
             now_r = time.time()
             if not ret or raw is None or raw.size == 0:
-                if not self.source.isdigit() and not self.source.lower().startswith(("rtsp://", "http://", "https://")):
-                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    time.sleep(0.03)
+                if is_local_file:
+                    if self.loop_file:
+                        try:
+                            self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        except (cv2.error, OSError):
+                            pass
+                        time.sleep(0.02)
+                        continue
+                    # End-of-file for test media must NOT loop into live monitoring.
+                    self._ended_file = True
+                    self._mark_disconnected("Video dosyası sona erdi.", now_r)
+                    if self._logger is not None:
+                        self._logger.info("Yerel video kaynağı tamamlandı: %s", redact_secrets(self.source))
+                    if self.cap is not None:
+                        try:
+                            self.cap.release()
+                        except (cv2.error, OSError):
+                            pass
+                        self.cap = None
                     continue
                 if (now_r - last_ok_ts) >= 2.0:
                     self.reconnect_count += 1
@@ -223,10 +259,8 @@ class LegacyCameraAdapter:
                 continue
 
             backoff_sec = 0.5
-            self._pace_file()
-            now_r = time.time()
             last_ok_ts = now_r
-            frame = self._prepare_frame(raw)
+            frame = self._normalize_frame(raw)
 
             with self.lock:
                 self.frame = frame

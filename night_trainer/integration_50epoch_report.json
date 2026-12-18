@@ -1,0 +1,55 @@
+{
+  "utc": "2026-12-18T16:18:39Z",
+  "stgcn": {
+    "baseline": {
+      "f1": 0.4074,
+      "recall": 0.5238,
+      "precision": 0.3333,
+      "fpr": 0.2075,
+      "thr": 0.45
+    },
+    "best": {
+      "f1": 0.4074,
+      "recall": 0.5238,
+      "precision": 0.3333,
+      "fpr": 0.2075,
+      "thr": 0.45
+    },
+    "promoted": false
+  },
+  "pipeline": {
+    "ab_yolo": {
+      "new_50epoch_yolo_holdout": {
+        "f1": 0.4348,
+        "recall": 0.4762,
+        "precision": 0.4,
+        "fpr": 0.1415,
+        "thr": 0.52
+      },
+      "old_yolo_holdout": {
+        "f1": 0.3913,
+        "recall": 0.4286,
+        "precision": 0.36,
+        "fpr": 0.1509,
+        "thr": 0.24
+      }
+    },
+    "mm_baseline": {
+      "f1": 0.5455,
+      "recall": 0.7143,
+      "precision": 0.4412,
+      "fpr": 0.1792,
+      "thr": 0.32
+    },
+    "mm_best": {
+      "f1": 0.5455,
+      "recall": 0.7143,
+      "precision": 0.4412,
+      "fpr": 0.1792,
+      "thr": 0.32
+    },
+    "mm_promoted": false,
+    "train_samples": 2348,
+    "holdout_samples": 127
+  }
+}

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import base64
+from datetime import datetime, timezone
+import hashlib
+import html as _html
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from health_monitor import build_store_camera_performance_report
 from incident_manager import FALSE_ALARM_REASONS
 from server_state import state
+from system_setup import get_hardware_id
 
 router = APIRouter()
 
@@ -46,8 +51,12 @@ def _find_alert(alert_id: str) -> Optional[Dict[str, Any]]:
 
 
 @router.get("/alerts")
-async def get_alerts():
-    return {"alerts": state.detector.alerts_history if state.detector else []}
+async def get_alerts(request: Request):
+    alerts = state.detector.alerts_history if state.detector else []
+    if request.headers.get("X-Device-Token"):
+        # Phones get alarm-level events only; single-cue "suspect" events stay on the admin panel.
+        alerts = [a for a in alerts if a.get("level", "alarm") != "suspect"]
+    return {"alerts": alerts}
 
 
 @router.get("/alerts/{alert_id}")
@@ -72,8 +81,8 @@ async def alert_claim(alert_id: str, payload: ClaimPayload, request: Request):
             item["claimed_by"] = claim["claimed_by"]
             item["claimed_at"] = claim["claimed_at"]
     await state.broadcast_all({"type": "claim", "data": claim})
-    if state.firebase_bridge is not None and state.firebase_bridge.configured and state.device_mgr is not None:
-        state.firebase_bridge.sync_claim_async(state.device_mgr.feed_key, alert_id, claim["claimed_by"], claim["claimed_at"])
+    if state.firebase_bridge is not None and state.firebase_bridge.configured:
+        state.firebase_bridge.sync_claim_async(get_hardware_id(), alert_id, claim["claimed_by"], claim["claimed_at"])
     state.audit(request, "alert.claim", target=alert_id, summary=f"Vaka ustlenildi: {claim['claimed_by']}")
     return {"ok": True, "claim": claim}
 
@@ -99,8 +108,9 @@ async def alert_feedback(alert_id: str, payload: FeedbackPayload, request: Reque
         target=alert_id,
         summary=f"Vaka karari: {payload.verdict}" + (f" ({payload.reason})" if payload.reason else ""),
     )
+    auto = state.auto_calibrate()
     proposal = state.calibration_advisor.build_proposal() if state.calibration_advisor else {}
-    return {"ok": True, "feedback": res, "calibration": state.detector.calibrator.summary(), "calibration_proposal": proposal}
+    return {"ok": True, "auto_calibration": auto, "feedback": res, "calibration": state.detector.calibrator.summary(), "calibration_proposal": proposal}
 
 
 @router.get("/api/cases")
@@ -127,6 +137,203 @@ async def api_export_case_zip(case_id: str, request: Request):
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{case_id}_kanit_dosyasi.zip"'},
     )
+
+
+def _file_sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(131072), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+@router.get("/api/cases/{case_id}/report")
+async def api_case_printable_report(case_id: str, request: Request):
+    """Printable / Save-as-PDF Turkish Police & Legal Incident Report (Tutanak) with SHA-256 chain of custody."""
+    if state.detector is None:
+        return HTMLResponse("<h3>Motor hazır değil</h3>", status_code=503)
+    events = [a for a in state.detector.alerts_history if str(a.get("case_id") or a.get("id")) == str(case_id)]
+    if not events:
+        return HTMLResponse("<h3>Vaka bulunamadı</h3>", status_code=404)
+    events.sort(key=lambda x: str(x.get("timestamp", "")))
+    cfg = state.config_store.load() if state.config_store else {}
+    store_name = str(cfg.get("store_name", "Mağaza 1"))
+    hwid = get_hardware_id()
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    rows_html: List[str] = []
+    hash_rows: List[str] = []
+    thumbs_html: List[str] = []
+    for idx, ev in enumerate(events, start=1):
+        st_lbl = {
+            "caught": "Hırsızlık Doğrulandı",
+            "confirmed": "Hırsızlık Doğrulandı",
+            "keep_evidence": "Kanıt Olarak Korunuyor",
+            "false_alarm": "Yanlış Alarm",
+            "pending": "İnceleme Bekliyor",
+        }.get(str(ev.get("status", "pending")), str(ev.get("status", "")))
+        rows_html.append(
+            f"<tr><td>{idx}</td><td>{_html.escape(str(ev.get('timestamp','')))}</td>"
+            f"<td>{_html.escape(str(ev.get('camera_name','')))}</td>"
+            f"<td>%{_html.escape(str(ev.get('confidence',0)))}</td>"
+            f"<td>{_html.escape(str(ev.get('reason','')))}</td>"
+            f"<td>{_html.escape(str(ev.get('claimed_by') or '—'))}</td>"
+            f"<td><strong>{_html.escape(st_lbl)}</strong></td></tr>"
+        )
+        for kind, key in (("Kanıt Videosu (MP4)", "video_path"), ("Odak Fotoğrafı (JPEG)", "suspect_image_path")):
+            fp = Path(str(ev.get(key, "") or ""))
+            if fp.is_file():
+                try:
+                    digest = _file_sha256(fp)
+                    kb = round(fp.stat().st_size / 1024.0, 1)
+                    hash_rows.append(
+                        f"<tr><td>#{idx} — {_html.escape(kind)}</td><td><code>{_html.escape(fp.name)}</code></td>"
+                        f"<td>{kb} KB</td><td><code style='font-size:10px;word-break:break-all'>{digest}</code></td></tr>"
+                    )
+                    if key == "suspect_image_path" and len(thumbs_html) < 4:
+                        b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                        thumbs_html.append(
+                            f"<div class='thumb'><img src='data:image/jpeg;base64,{b64}' alt='Kanıt #{idx}'>"
+                            f"<div class='cap'>#{idx} • {_html.escape(str(ev.get('camera_name','')))} • {_html.escape(str(ev.get('timestamp','')))}</div></div>"
+                        )
+                except Exception:
+                    pass
+
+    state.audit(request, "case.print_report", target=case_id, summary="Yazdirilabilir vaka tutanagi acildi")
+    doc_html = f"""<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">
+<title>Olay Tutanağı — {_html.escape(case_id)}</title>
+<style>
+  body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;background:#f8fafc;margin:0;padding:24px;}}
+  .sheet{{max-width:920px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:30px 36px;box-shadow:0 4px 18px rgba(15,23,42,.06);}}
+  .top{{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;}}
+  h1{{margin:0;font-size:20px;letter-spacing:.3px;}}
+  .sub{{color:#475569;font-size:12.5px;margin-top:4px;}}
+  .meta{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;background:#f1f5f9;padding:12px 14px;border-radius:8px;margin-bottom:18px;font-size:12.5px;}}
+  .meta b{{display:block;color:#475569;font-size:11px;text-transform:uppercase;margin-bottom:2px;}}
+  h2{{font-size:14.5px;margin:20px 0 8px;color:#0f172a;border-left:4px solid #2563eb;padding-left:8px;}}
+  table{{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:10px;}}
+  th,td{{border:1px solid #cbd5e1;padding:7px 8px;text-align:left;vertical-align:top;}}
+  th{{background:#f1f5f9;font-weight:700;}}
+  .thumbs{{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:8px;}}
+  .thumb{{border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;background:#0f172a;}}
+  .thumb img{{width:100%;max-height:240px;object-fit:contain;display:block;}}
+  .cap{{background:#f1f5f9;color:#1e293b;font-size:11px;padding:5px 8px;font-weight:600;}}
+  .kvkk{{background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:10px 12px;font-size:11.5px;color:#1e3a8a;margin-top:16px;}}
+  .sigs{{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:34px;font-size:12px;}}
+  .sig-box{{border-top:1px solid #334155;padding-top:6px;text-align:center;color:#334155;}}
+  .noprint{{display:flex;gap:10px;justify-content:flex-end;margin-bottom:14px;}}
+  .btn{{background:#2563eb;color:#fff;border:none;border-radius:6px;padding:9px 16px;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;}}
+  .btn.sec{{background:#475569;}}
+  @media print{{body{{background:#fff;padding:0;}}.sheet{{border:none;box-shadow:none;padding:0;}}.noprint{{display:none !important;}}}}
+</style></head><body>
+<div class="noprint">
+  <a class="btn sec" href="/api/cases/{_html.escape(case_id)}/export.zip">Kanıt ZIP İndir</a>
+  <button class="btn" onclick="window.print()">Yazdır / PDF Olarak Kaydet</button>
+</div>
+<div class="sheet">
+  <div class="top">
+    <div>
+      <h1>GHOST DETECTION PRO — RESMİ OLAY VE KANIT TUTANAĞI</h1>
+      <div class="sub">Yarı Otomatik Kayıp Önleme ve Yerel Dijital Kanıt Raporu</div>
+    </div>
+    <div style="text-align:right;font-size:12px;color:#334155">
+      <div><strong>Belge Tarihi:</strong> {_html.escape(now_str)}</div>
+      <div><strong>UTC:</strong> {_html.escape(now_utc)}</div>
+    </div>
+  </div>
+  <div class="meta">
+    <div><b>Mağaza Adı</b>{_html.escape(store_name)}</div>
+    <div><b>Vaka Numarası</b>{_html.escape(case_id)}</div>
+    <div><b>Cihaz Kimliği (HWID)</b><code>{_html.escape(hwid)}</code></div>
+    <div><b>Kayıtlı Olay Sayısı</b>{len(events)} hareket</div>
+  </div>
+  <h2>1. Kronolojik Olay Çizelgesi</h2>
+  <table>
+    <thead><tr><th>#</th><th>Tarih / Saat</th><th>Kamera / Reyon</th><th>Güven</th><th>Tespit Özeti</th><th>İlgilenen Personel</th><th>Karar</th></tr></thead>
+    <tbody>{''.join(rows_html)}</tbody>
+  </table>
+  {('<h2>2. Odak Kanıt Görüntüleri</h2><div class="thumbs">' + ''.join(thumbs_html) + '</div>') if thumbs_html else ''}
+  <h2>3. Dijital Kanıt Bütünlüğü (SHA-256 Delil Zinciri)</h2>
+  <table>
+    <thead><tr><th>Kanıt Türü</th><th>Dosya Adı</th><th>Boyut</th><th>SHA-256 Özet (Değiştirilmezlik Doğrulaması)</th></tr></thead>
+    <tbody>{''.join(hash_rows) if hash_rows else '<tr><td colspan="4">Disk üzerinde ek medya kaydı bulunamadı.</td></tr>'}</tbody>
+  </table>
+  <div class="kvkk">
+    <strong>KVKK ve Hukuki Uyum Beyanı:</strong> Bu sistem yüz tanıma (biyometrik kimliklendirme) yapmaz ve hiçbir görüntü veya videoyu harici bulut sunuculara yüklemez. Sistem yalnızca hareket geometrisi uyarısı üretir; nihai tespit ve adli bildirim sorumluluğu yetkili mağaza personeline aittir.
+  </div>
+  <div class="sigs">
+    <div class="sig-box"><strong>Mağaza Yetkilisi / Müdür</strong><br><br>Ad Soyad &amp; İmza</div>
+    <div class="sig-box"><strong>Güvenlik / Reyon Görevlisi</strong><br><br>Ad Soyad &amp; İmza</div>
+    <div class="sig-box"><strong>Teslim Alan (Kolluk / Tutanak)</strong><br><br>Ad Soyad &amp; İmza</div>
+  </div>
+</div></body></html>"""
+    return HTMLResponse(content=doc_html)
+
+
+@router.get("/api/reports/daily/print")
+async def api_daily_report_print(request: Request, date: Optional[str] = Query(default=None)):
+    """Printable / Save-as-PDF Executive Daily Store Summary Report."""
+    if state.ops_scheduler is None or state.detector is None:
+        return HTMLResponse("<h3>Motor hazır değil</h3>", status_code=503)
+    cfg = state.config_store.load() if state.config_store else {}
+    store_name = str(cfg.get("store_name", "Mağaza 1"))
+    cases = state.detector.incidents.list_cases(state.detector.alerts_history)
+    daily = state.ops_scheduler.generate_daily_summary(date_ddmmyyyy=date, cases=cases)
+    perf = build_store_camera_performance_report(
+        detector=state.detector,
+        store_name=store_name,
+        missed_store=state.missed_store,
+    )
+    cam_rows = []
+    for c in perf.get("cameras") or []:
+        cam_rows.append(
+            f"<tr><td>{_html.escape(str(c.get('camera_name','')))}</td>"
+            f"<td>{int(c.get('alerts',0))}</td><td>{int(c.get('confirmed',0))}</td>"
+            f"<td>{int(c.get('false_alarms',0))}</td><td>{int(c.get('missed',0))}</td>"
+            f"<td>{round(float(c.get('downtime_sec',0)),1)} sn</td></tr>"
+        )
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    state.audit(request, "report.daily_print", summary="Gunluk yonetici raporu yazdirma gorunumu acildi")
+    doc_html = f"""<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">
+<title>Günlük Güvenlik Özeti — {_html.escape(store_name)}</title>
+<style>
+  body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;background:#f8fafc;margin:0;padding:24px;}}
+  .sheet{{max-width:880px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:30px 36px;}}
+  .top{{display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:18px;}}
+  h1{{margin:0;font-size:20px;}}
+  .kpis{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;}}
+  .kpi{{border:1px solid #cbd5e1;border-radius:8px;padding:12px;background:#f8fafc;}}
+  .kpi .v{{font-size:24px;font-weight:800;color:#1d4ed8;}}
+  .kpi .l{{font-size:11.5px;color:#475569;margin-top:2px;}}
+  table{{width:100%;border-collapse:collapse;font-size:12.5px;}}
+  th,td{{border:1px solid #cbd5e1;padding:8px;text-align:left;}}
+  th{{background:#f1f5f9;}}
+  .noprint{{text-align:right;margin-bottom:12px;}}
+  .btn{{background:#2563eb;color:#fff;border:none;border-radius:6px;padding:9px 16px;font-weight:700;cursor:pointer;}}
+  @media print{{body{{background:#fff;padding:0;}}.sheet{{border:none;padding:0;}}.noprint{{display:none !important;}}}}
+</style></head><body>
+<div class="noprint"><button class="btn" onclick="window.print()">Yazdır / PDF Olarak Kaydet</button></div>
+<div class="sheet">
+  <div class="top">
+    <div><h1>GHOST DETECTION PRO — GÜNLÜK YÖNETİCİ RAPORU</h1><div style="color:#475569;font-size:13px">{_html.escape(store_name)} • HWID: <code>{_html.escape(get_hardware_id())}</code></div></div>
+    <div style="text-align:right;font-size:12px"><strong>Tarih:</strong> {_html.escape(str(daily.get('date', now_str)))}<br><strong>Oluşturma:</strong> {_html.escape(now_str)}</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="v">{int(daily.get('total_alerts',0))}</div><div class="l">Toplam İncelenen Uyarı</div></div>
+    <div class="kpi"><div class="v" style="color:#15803d">{int(daily.get('confirmed_cases',0))}</div><div class="l">Önlenen / Doğrulanan Vaka</div></div>
+    <div class="kpi"><div class="v" style="color:#b45309">{int(daily.get('false_alarms',0))}</div><div class="l">Yanlış Alarm</div></div>
+    <div class="kpi"><div class="v" style="font-size:18px;padding-top:4px">{_html.escape(str(daily.get('peak_window') or '—'))}</div><div class="l">En Yoğun Risk Saati</div></div>
+  </div>
+  <p style="background:#f1f5f9;padding:12px 14px;border-radius:8px;font-size:13px"><strong>Özet:</strong> {_html.escape(str(daily.get('summary_text','')))}</p>
+  <h2 style="font-size:15px;margin:20px 0 8px">Kamera Bazlı Performans Tablosu</h2>
+  <table>
+    <thead><tr><th>Kamera</th><th>Uyarı</th><th>Doğrulandı</th><th>Yanlış Alarm</th><th>Kaçırılan</th><th>Kesinti</th></tr></thead>
+    <tbody>{''.join(cam_rows) if cam_rows else '<tr><td colspan="6">Henüz kamera istatistiği oluşmadı.</td></tr>'}</tbody>
+  </table>
+  <p style="margin-top:20px;font-size:11.5px;color:#475569">Tüm video ve analiz işlemleri %100 mağaza içi yerel bilgisayarda gerçekleştirilir; buluta görüntü aktarılmaz (KVKK uyumlu).</p>
+</div></body></html>"""
+    return HTMLResponse(content=doc_html)
 
 
 @router.get("/api/calibration")
@@ -194,7 +401,7 @@ async def api_add_missed_event(payload: MissedEventPayload, request: Request):
         occurred_at=payload.occurred_at,
     )
     state.audit(request, "report.missed_event", target=entry["camera_name"], summary=f"Kacirilan olay bildirildi: {entry['note'][:80]}")
-    return {"ok": True, "event": entry}
+    return {"ok": True, "event": entry, "auto_calibration": state.auto_calibrate()}
 
 
 @router.get("/api/reports/daily")

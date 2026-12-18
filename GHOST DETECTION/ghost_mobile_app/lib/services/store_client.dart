@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/alert_model.dart';
@@ -18,8 +20,6 @@ import '../models/alert_model.dart';
 ///  - Syncs live alerts & "Ben Ilgileniyorum" via WebSocket + optional Firebase FCM/Firestore Spark.
 class StoreClient extends ChangeNotifier {
   String storeId = '';
-  /// Secret Firestore feed key (feeds/{feedKey}); received only after pairing.
-  String feedKey = '';
   String storeName = 'Ghost Detection Pro';
   String staffName = '';
   String lanUrl = '';
@@ -37,11 +37,26 @@ class StoreClient extends ChangeNotifier {
 
   bool get isPaired => deviceToken.isNotEmpty && (lanUrl.isNotEmpty || tunnelUrl.isNotEmpty);
 
+  /// The device token travels only in this header, never in a URL (proxy/tunnel logs).
+  Map<String, String> get authHeaders => {'X-Device-Token': deviceToken};
+
+  /// Anonymous Firebase Auth uid; the store PC registers it under stores/{id}/members so
+  /// Firestore rules let only paired phones read that store's alerts.
+  Future<String> _firebaseUid() async {
+    if (!firebaseReady) return '';
+    try {
+      final auth = FirebaseAuth.instance;
+      final user = auth.currentUser ?? (await auth.signInAnonymously()).user;
+      return user?.uid ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<void> init({required bool firebaseAvailable}) async {
     firebaseReady = firebaseAvailable;
     final sp = await SharedPreferences.getInstance();
     storeId = sp.getString('store_id') ?? '';
-    feedKey = sp.getString('feed_key') ?? '';
     storeName = sp.getString('store_name') ?? 'Ghost Detection Pro';
     staffName = sp.getString('staff_name') ?? '';
     lanUrl = sp.getString('lan_url') ?? '';
@@ -52,26 +67,9 @@ class StoreClient extends ChangeNotifier {
       await fetchAlerts();
       connectLive();
       _syncFcmTokenSilently();
-      if (feedKey.isEmpty) await _fetchFeedKey();
       _listenFirestoreIfReady();
     }
     notifyListeners();
-  }
-
-  /// Phones paired before v2.3.1 have no feed key yet: fetch it with the device token.
-  Future<void> _fetchFeedKey() async {
-    if (activeBaseUrl.isEmpty) return;
-    try {
-      final r = await http
-          .get(Uri.parse('$activeBaseUrl/api/mobile/feed-key'), headers: {'X-Device-Token': deviceToken})
-          .timeout(const Duration(seconds: 4));
-      if (r.statusCode == 200) {
-        final j = jsonDecode(r.body) as Map<String, dynamic>;
-        feedKey = (j['feed_key'] ?? '').toString();
-        final sp = await SharedPreferences.getInstance();
-        await sp.setString('feed_key', feedKey);
-      }
-    } catch (_) {}
   }
 
   /// Race store LAN Wi-Fi and public Cloudflare Tunnel in parallel so 4G/5G works instantly (no same-Wi-Fi needed).
@@ -109,8 +107,8 @@ class StoreClient extends ChangeNotifier {
     return activeBaseUrl;
   }
 
-  String clipUrl(String alertId) => '$activeBaseUrl/clips/$alertId.mp4?device_token=${Uri.encodeComponent(deviceToken)}';
-  String bodyPhotoUrl(String alertId) => '$activeBaseUrl/media/alert/$alertId/body.jpg?device_token=${Uri.encodeComponent(deviceToken)}';
+  String clipUrl(String alertId) => '$activeBaseUrl/clips/$alertId.mp4';
+  String bodyPhotoUrl(String alertId) => '$activeBaseUrl/media/alert/$alertId/body.jpg';
 
   /// One-second QR or Remote Link pairing: works on BOTH 4G/5G (tunnel) and Store Wi-Fi (LAN) — no same-Wi-Fi required!
   Future<String?> pairFromQr(String rawQr, {String customStaffName = ''}) async {
@@ -135,10 +133,11 @@ class StoreClient extends ChangeNotifier {
         fcm = (await FirebaseMessaging.instance.getToken()) ?? '';
       } catch (_) {}
     }
+    final fbUid = await _firebaseUid();
 
-    // Same Wi-Fi first. A dead tunnel must not cancel a working local address.
+    // Race all candidate endpoints (4G/5G tunnel + local store Wi-Fi LAN) concurrently so pairing works on ANY network!
     final endpoints = <String>[];
-    for (final ep in [parsedLan, originBase, parsedTunnel]) {
+    for (final ep in [parsedTunnel, originBase, parsedLan]) {
       final clean = ep.trim().replaceAll(RegExp(r'/$'), '');
       if (clean.isNotEmpty && !endpoints.contains(clean)) endpoints.add(clean);
     }
@@ -152,6 +151,7 @@ class StoreClient extends ChangeNotifier {
               'pair_code': pairCode,
               'device_name': customStaffName.trim(),
               'fcm_token': fcm,
+              'firebase_uid': fbUid,
             }),
           )
           .timeout(const Duration(seconds: 6));
@@ -164,15 +164,17 @@ class StoreClient extends ChangeNotifier {
 
     Map<String, dynamic>? winner;
     String? rejectedErr;
-    for (final ep in endpoints) {
-      try {
-        final r = await tryPair(ep);
-        if (r['ok'] == true) {
-          winner = r;
-          break;
-        }
-        if (r['rejected'] == true) rejectedErr = r['error']?.toString();
-      } catch (_) {}
+    try {
+      winner = await Future.any<Map<String, dynamic>>(
+        endpoints.map((ep) async {
+          final r = await tryPair(ep);
+          if (r['ok'] == true) return r;
+          if (r['rejected'] == true) rejectedErr = r['error']?.toString();
+          throw Exception('pair_failed');
+        }),
+      );
+    } catch (_) {
+      winner = null;
     }
 
     if (winner != null && winner['ok'] == true) {
@@ -183,14 +185,12 @@ class StoreClient extends ChangeNotifier {
       staffName = (dev['name'] ?? customStaffName).toString();
       storeName = (j['store_name'] ?? 'Mağaza').toString();
       storeId = (j['store_id'] ?? parsedStore).toString();
-      feedKey = (j['feed_key'] ?? '').toString();
       lanUrl = (j['lan_url'] ?? parsedLan).toString();
       tunnelUrl = (j['tunnel_url'] ?? parsedTunnel).toString();
       activeBaseUrl = base;
 
       final sp = await SharedPreferences.getInstance();
       await sp.setString('store_id', storeId);
-      await sp.setString('feed_key', feedKey);
       await sp.setString('store_name', storeName);
       await sp.setString('staff_name', staffName);
       await sp.setString('lan_url', lanUrl);
@@ -206,7 +206,7 @@ class StoreClient extends ChangeNotifier {
     if (rejectedErr != null && rejectedErr!.isNotEmpty) {
       return rejectedErr;
     }
-    return 'Bağlanılamadı. Telefonu mağaza bilgisayarıyla aynı Wi-Fi ağına alıp QR kodu yeniden okutun. İnternet gerekmez.';
+    return 'Mağaza bilgisayarına bağlanılamadı. Bilgisayarda Uzaktan Erişim Tünelinin açık olduğundan veya aynı Wi-Fi ağında olduğunuzdan emin olun.';
   }
 
   Future<void> _syncFcmTokenSilently() async {
@@ -214,11 +214,12 @@ class StoreClient extends ChangeNotifier {
     try {
       await FirebaseMessaging.instance.requestPermission();
       final fcm = await FirebaseMessaging.instance.getToken();
-      if (fcm != null && fcm.isNotEmpty && activeBaseUrl.isNotEmpty) {
+      final fbUid = await _firebaseUid();
+      if (activeBaseUrl.isNotEmpty && ((fcm ?? '').isNotEmpty || fbUid.isNotEmpty)) {
         await http.post(
           Uri.parse('$activeBaseUrl/api/mobile/fcm-token'),
-          headers: {'Content-Type': 'application/json', 'X-Device-Token': deviceToken},
-          body: jsonEncode({'fcm_token': fcm}),
+          headers: {'Content-Type': 'application/json', ...authHeaders},
+          body: jsonEncode({'fcm_token': fcm ?? '', 'firebase_uid': fbUid}),
         );
       }
     } catch (_) {}
@@ -248,9 +249,9 @@ class StoreClient extends ChangeNotifier {
     if (!isPaired || activeBaseUrl.isEmpty) return;
 
     final wsBase = activeBaseUrl.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
-    final uri = Uri.parse('$wsBase/ws/mobile?device_token=${Uri.encodeComponent(deviceToken)}');
+    final uri = Uri.parse('$wsBase/ws/mobile');
     try {
-      _ws = WebSocketChannel.connect(uri);
+      _ws = IOWebSocketChannel.connect(uri, headers: authHeaders);
       connected = true;
       notifyListeners();
       _ws!.stream.listen(
@@ -312,10 +313,10 @@ class StoreClient extends ChangeNotifier {
   void _listenFirestoreIfReady() {
     _fsSub?.cancel();
     _storeDocSub?.cancel();
-    if (!firebaseReady || feedKey.isEmpty) return;
+    if (!firebaseReady || storeId.isEmpty) return;
     try {
-      // Auto-discover refreshed Cloudflare Tunnel URL from the store's secret feed doc.
-      _storeDocSub = FirebaseFirestore.instance.collection('feeds').doc(feedKey).snapshots().listen((doc) async {
+      // Auto-discover refreshed Cloudflare Tunnel URL from Firestore if store PC restarted!
+      _storeDocSub = FirebaseFirestore.instance.collection('stores').doc(storeId).snapshots().listen((doc) async {
         final d = doc.data();
         if (d == null) return;
         final freshTunnel = (d['tunnel_url'] ?? '').toString().trim().replaceAll(RegExp(r'/$'), '');
@@ -329,11 +330,11 @@ class StoreClient extends ChangeNotifier {
           }
           notifyListeners();
         }
-      });
+      }, onError: (_) => _retryFirestoreLater());
 
       _fsSub = FirebaseFirestore.instance
-          .collection('feeds')
-          .doc(feedKey)
+          .collection('stores')
+          .doc(storeId)
           .collection('alerts')
           .snapshots()
           .listen((snap) {
@@ -353,8 +354,16 @@ class StoreClient extends ChangeNotifier {
           }
         }
         notifyListeners();
-      });
+      }, onError: (_) => _retryFirestoreLater());
     } catch (_) {}
+  }
+
+  /// Membership (stores/{id}/members/{uid}) is written asynchronously by the store PC right
+  /// after pairing, so the first listen may be denied; retry instead of giving up silently.
+  Timer? _fsRetryTimer;
+  void _retryFirestoreLater() {
+    _fsRetryTimer?.cancel();
+    _fsRetryTimer = Timer(const Duration(seconds: 20), _listenFirestoreIfReady);
   }
 
   /// "Ben Ilgileniyorum" -> instant sync to store PC + all staff phones (+ Firestore Spark)
@@ -396,7 +405,7 @@ class StoreClient extends ChangeNotifier {
   /// Download 10s MP4 clip directly from store PC / Cloudflare Tunnel for Gallery or WhatsApp sharing
   Future<File?> downloadClipFile(String alertId) async {
     await resolveBestBaseUrl();
-    final r = await http.get(Uri.parse(clipUrl(alertId)), headers: {'X-Device-Token': deviceToken});
+    final r = await http.get(Uri.parse(clipUrl(alertId)), headers: authHeaders);
     if (r.statusCode != 200 || r.bodyBytes.isEmpty) return null;
     final dir = await getTemporaryDirectory();
     final f = File('${dir.path}/ghost_kanit_$alertId.mp4');
@@ -408,10 +417,14 @@ class StoreClient extends ChangeNotifier {
     _ws?.sink.close();
     _fsSub?.cancel();
     _storeDocSub?.cancel();
+    if (firebaseReady) {
+      try {
+        await FirebaseAuth.instance.signOut();
+      } catch (_) {}
+    }
     final sp = await SharedPreferences.getInstance();
     await sp.clear();
     deviceToken = '';
-    feedKey = '';
     alerts.clear();
     notifyListeners();
   }

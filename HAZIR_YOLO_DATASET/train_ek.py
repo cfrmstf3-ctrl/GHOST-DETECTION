@@ -86,7 +86,7 @@ def train_mall() -> None:
         ),
         encoding="utf-8",
     )
-    _train("yolo26n.pt", yaml_path, "detect", "mall_products", 40)
+    _train("yolov8n.pt", yaml_path, "detect", "mall_products", 40)
 
 
 def train_cctv() -> None:
@@ -134,7 +134,7 @@ def train_cctv() -> None:
         ),
         encoding="utf-8",
     )
-    _train("yolo26n-pose.pt", yaml_path, "pose", "cctv_pose", 30)
+    _train("yolov8n-pose.pt", yaml_path, "pose", "cctv_pose", 30)
 
 
 def main() -> None:

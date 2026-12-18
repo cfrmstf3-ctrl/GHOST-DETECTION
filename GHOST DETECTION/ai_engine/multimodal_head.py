@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
+import warnings
 
 import numpy as np
 
@@ -58,30 +59,6 @@ def append_interaction_features(
     return np.concatenate([t_vec.astype(np.float32), extra], axis=0)
 
 
-def _single_thread(model: Any, _depth: int = 0) -> None:
-    """Force n_jobs=1 through a fitted sklearn model (and wrapped estimators).
-
-    The forests were trained with n_jobs=-1; at prediction time that sends every single-row call
-    through joblib's thread pool, which costs far more than the 500 tiny tree lookups themselves.
-    """
-    if model is None or _depth > 4:
-        return
-    if hasattr(model, "n_jobs"):
-        try:
-            model.n_jobs = 1
-        except Exception:
-            pass
-    for attr in ("estimator", "base_estimator", "calibrated_classifiers_", "estimators_", "steps"):
-        sub = getattr(model, attr, None)
-        if sub is None:
-            continue
-        if isinstance(sub, (list, tuple)):
-            for s in sub:
-                _single_thread(s[1] if isinstance(s, tuple) and len(s) == 2 else s, _depth + 1)
-        elif attr != "estimators_":
-            _single_thread(sub, _depth + 1)
-
-
 class MultimodalActionHead:
     def __init__(self, base_dir: Optional[Path] = None) -> None:
         base = Path(base_dir) if base_dir else Path(__file__).resolve().parent
@@ -116,10 +93,16 @@ class MultimodalActionHead:
             try:
                 import joblib
 
-                bundle = joblib.load(str(self.ensemble_path))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    bundle = joblib.load(str(self.ensemble_path))
                 if isinstance(bundle, dict) and "models" in bundle:
                     for mdl in bundle["models"].values():
-                        _single_thread(mdl)
+                        if hasattr(mdl, "n_jobs"):
+                            try:
+                                mdl.n_jobs = 1
+                            except Exception:
+                                pass
                     self.ensemble = bundle
                     if "tab_features" in bundle:
                         self.tab_names = tuple(bundle["tab_features"])
@@ -140,7 +123,6 @@ class MultimodalActionHead:
 
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = max(1, min(2, os.cpu_count() or 2))
-                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(str(self.onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
                 self.ort_session = sess
@@ -184,16 +166,18 @@ class MultimodalActionHead:
                 weights: Dict[str, float] = self.ensemble["weights"]
                 models: Dict[str, Any] = self.ensemble["models"]
                 raw_p = 0.0
-                for name, w in weights.items():
-                    if w <= 0.0 or name not in models:
-                        continue
-                    if name.endswith("_emb"):
-                        x_use = e[None, :]
-                    elif name.endswith("_tab"):
-                        x_use = tab_in
-                    else:
-                        x_use = p_in
-                    raw_p += float(w) * float(models[name].predict_proba(x_use)[0, 1])
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    for name, w in weights.items():
+                        if w <= 0.0 or name not in models:
+                            continue
+                        if name.endswith("_emb"):
+                            x_use = e[None, :]
+                        elif name.endswith("_tab"):
+                            x_use = tab_in
+                        else:
+                            x_use = p_in
+                        raw_p += float(w) * float(models[name].predict_proba(x_use)[0, 1])
                 return self.scaler.calibrate(raw_p)
 
             if self.ort_session is not None:

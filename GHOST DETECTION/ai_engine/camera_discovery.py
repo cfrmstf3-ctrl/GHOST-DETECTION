@@ -1,9 +1,9 @@
-"""Parallel DirectShow 0..7 Camera Auto-Discovery & Safe Non-Disruptive Source Prober.
+"""Camera auto-discovery and safe source probing.
 
-- `discover_local_cameras()`: probes DirectShow indices 0..7 in parallel (<= 1.5s each),
-  returning every webcam that delivers a valid frame as "Kamera 1", "Kamera 2", ...
-- `probe_source()`: tests a user-pasted camera address (0, rtsp://..., or video file)
-  within 3.0s WITHOUT interrupting existing running streams!
+- `discover_local_cameras()`: finds connected USB/webcam devices (Windows DirectShow/MSMF, Linux V4L2)
+  in parallel with strict timeouts.
+- `probe_source()`: tests a user-pasted camera address (index, /dev/videoX, rtsp://..., or video file)
+  without interrupting existing running streams.
 """
 
 from __future__ import annotations
@@ -35,10 +35,35 @@ def _open_ffmpeg_with_timeout(src: str, timeout_sec: float) -> Any:
 
 def _probe_dshow_index(idx: int, timeout_sec: float = 1.5) -> bool:
     t0 = time.perf_counter()
-    api = getattr(cv2, "CAP_DSHOW", 700)
+    apis = [getattr(cv2, "CAP_DSHOW", 700), getattr(cv2, "CAP_MSMF", 1400), getattr(cv2, "CAP_ANY", 0)]
+    for api in apis:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(idx, api)
+            if not cap or not cap.isOpened():
+                continue
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            while (time.perf_counter() - t0) < timeout_sec:
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    return True
+                time.sleep(0.05)
+        except Exception:
+            pass
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+    return False
+
+
+def _probe_linux_video_device(path: str, timeout_sec: float = 1.2) -> bool:
+    t0 = time.perf_counter()
     cap = None
     try:
-        cap = cv2.VideoCapture(idx, api)
+        cap = cv2.VideoCapture(path)
         if not cap or not cap.isOpened():
             return False
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -58,8 +83,29 @@ def _probe_dshow_index(idx: int, timeout_sec: float = 1.5) -> bool:
                 pass
 
 
-def discover_local_cameras(max_index: int = 8, timeout_sec: float = 1.5) -> List[Dict[str, str]]:
-    """Probe DirectShow indices 0..(max_index-1) in parallel (<= timeout_sec each)."""
+def discover_local_cameras(max_index: int = 10, timeout_sec: float = 1.2) -> List[Dict[str, str]]:
+    """Probe local camera devices in parallel (USB/webcam)."""
+    import glob
+    import os as _os
+
+    found: List[Dict[str, str]] = []
+    seen: set[str] = set()
+
+    # Linux V4L2 devices
+    devs = sorted(glob.glob("/dev/video*"))
+    if devs:
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(devs)))) as ex:
+            futs = {ex.submit(_probe_linux_video_device, d, timeout_sec): d for d in devs}
+            for fut in as_completed(futs):
+                d = futs[fut]
+                try:
+                    if fut.result():
+                        found.append({"source": d, "name": f"USB Kamera ({_os.path.basename(d)})"})
+                        seen.add(d)
+                except Exception:
+                    pass
+
+    # Windows/macOS numeric indices
     found_indices: List[int] = []
     with ThreadPoolExecutor(max_workers=min(8, max(1, max_index))) as ex:
         futs = {ex.submit(_probe_dshow_index, i, timeout_sec): i for i in range(max_index)}
@@ -71,10 +117,18 @@ def discover_local_cameras(max_index: int = 8, timeout_sec: float = 1.5) -> List
             except Exception:
                 pass
     found_indices.sort()
-    return [
-        {"source": str(idx), "name": f"Kamera {k + 1}"}
-        for k, idx in enumerate(found_indices)
-    ]
+    for k, idx in enumerate(found_indices):
+        src = str(idx)
+        if src in seen:
+            continue
+        found.append({"source": src, "name": f"Kamera {len(found) + 1}"})
+        seen.add(src)
+
+    # Stable names
+    for i, cam in enumerate(found, start=1):
+        if not cam.get("name"):
+            cam["name"] = f"Kamera {i}"
+    return found
 
 
 def probe_source(source: str, timeout_sec: float = 3.0) -> Dict[str, Any]:

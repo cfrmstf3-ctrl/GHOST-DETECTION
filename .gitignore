@@ -26,11 +26,10 @@ test_videolar/*
 *.onnx
 *.engine
 !GHOST DETECTION/ai_engine/shoplifting_model.pt
+!GHOST DETECTION/ai_engine/shoplifting_model.onnx
 !GHOST DETECTION/ai_engine/skeleton_stgcn_action.onnx
 !GHOST DETECTION/ai_engine/temporal_action_model_int8.onnx
 !GHOST DETECTION/ai_engine/models/face_detection_yunet_2023mar.onnx
-# YOLO26 object net (candidate 2nd stage + crowd scan); the installer requires it
-!GHOST DETECTION/ai_engine/yolo26n.onnx
 
 # Media, alerts, local test clips & drafts
 *.mp4
@@ -66,16 +65,11 @@ GHOST DETECTION/ghost_mobile_app/ios/Runner/GeneratedPluginRegistrant.m
 .DS_Store
 Thumbs.db
 .gradle/
-.claude/
 
 # Secrets & Firebase private keys (NEVER commit!)
 firebase_service_account.json
 *firebase-adminsdk*.json
 *.dpapi
-# Vendor license signing key & ledger (kept in %USERPROFILE%\.ghost_vendor, never in the repo)
-.ghost_vendor/
-*signing_key*
-issued_licenses.db
 
 # Overnight autonomous training cache & logs
 night_trainer/cache/
@@ -83,3 +77,14 @@ night_trainer/checkpoints/
 night_trainer/*.log
 night_trainer/*.pid
 night_trainer/STOP
+
+# Android release signing (never commit)
+**/android/key.properties
+*.jks
+*.keystore
+# Vendor Ed25519 private key
+vendor_signing.key
+
+# Local nested repo copies & local agent instructions
+GHOST-DETECTION-main/
+AGENTS.md

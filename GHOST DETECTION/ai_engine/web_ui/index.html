@@ -3,51 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Ghost Detection Pro — Mağaza Güvenlik Paneli</title>
+  <title>Ghost Detection Pro</title>
   <link rel="icon" type="image/png" href="/web_assets/favicon.png">
-  <link rel="stylesheet" href="/web_assets/style.css?v=__ASSETV__">
-  <style>
-    body.focus-live #liveStage { outline: 3px solid #4ade80; box-shadow: 0 0 0 6px rgba(74,222,128,.18); }
-    body.focus-live .sidebar { opacity: .45; }
-    #hourChart { display:flex; align-items:flex-end; gap:3px; height:84px; margin:8px 0 4px; }
-  </style>
+  <link rel="stylesheet" href="/web_assets/style.css">
 </head>
 <body>
-  <!-- Inline stroke-icon sprite (offline-safe, currentColor). One visual language across the console. -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
-    <defs>
-      <g id="ic-live"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h9A1.5 1.5 0 0 1 15 7.5v9A1.5 1.5 0 0 1 13.5 18h-9A1.5 1.5 0 0 1 3 16.5zM15 10l5-3v10l-5-3z"/><circle cx="8" cy="11.5" r="2.4"/></g>
-      <g id="ic-incidents"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v4M16 5v4M8 19v-4M16 19v-4"/><path d="M11 12.3v2.4l2-1.2z" fill="currentColor" stroke="none"/></g>
-      <g id="ic-health"><path d="M3 12h3.5l2-5 3 10 2.5-7 1.5 2H21"/></g>
-      <g id="ic-reports"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></g>
-      <g id="ic-mobile"><rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M11 18h2"/></g>
-      <g id="ic-admin"><path d="M12 3l7 3v5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6z"/><path d="M9.3 12l1.9 1.9 3.6-3.8"/></g>
-      <g id="ic-bell"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></g>
-      <g id="ic-expand"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/></g>
-      <g id="ic-grid"><rect x="3" y="3" width="7.5" height="7.5" rx="1.3"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.3"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.3"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.3"/></g>
-      <g id="ic-square"><rect x="4" y="4" width="16" height="16" rx="2"/></g>
-      <g id="ic-pen"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></g>
-      <g id="ic-heat"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 3v18M14 3v18M3 9h18M3 15h18"/></g>
-      <g id="ic-copy"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></g>
-      <g id="ic-globe"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></g>
-      <g id="ic-refresh"><path d="M20 11a8 8 0 0 0-14-4.5L3 9M4 13a8 8 0 0 0 14 4.5L21 15"/><path d="M3 4v5h5M21 20v-5h-5"/></g>
-      <g id="ic-save"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></g>
-      <g id="ic-lock"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></g>
-      <g id="ic-unlock"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></g>
-      <g id="ic-logout"><path d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/></g>
-      <g id="ic-store"><path d="M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5"/></g>
-      <g id="ic-users"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.5a3 3 0 0 1 0 5M21 20a6 6 0 0 0-5-5.9"/></g>
-      <g id="ic-log"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></g>
-      <g id="ic-snapshot"><rect x="3" y="7" width="18" height="12" rx="2"/><circle cx="12" cy="13" r="3"/><path d="M9 7l1.5-2h3L15 7"/></g>
-      <g id="ic-download"><path d="M12 3v12M8 11l4 4 4-4M4 20h16"/></g>
-      <g id="ic-shuffle"><path d="M4 7h3l10 10h3M4 17h3l3-3M15 7h5M20 7l-2-2M20 7l-2 2M20 17l-2-2M20 17l-2 2"/></g>
-      <g id="ic-compass"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5L13 13l-4.5 2.5L11 11z" fill="currentColor" stroke="none"/></g>
-      <g id="ic-x"><path d="M6 6l12 12M18 6L6 18"/></g>
-      <g id="ic-play"><path d="M8 5l11 7-11 7z"/></g>
-      <g id="ic-back"><path d="M10 4L4 10l6 6M4 10h11a5 5 0 0 1 0 10h-3"/></g>
-      <g id="ic-check"><path d="M5 12.5l4.5 4.5L19 6.5"/></g>
-    </defs>
-  </svg>
   <a class="skip-link" href="#mainContent">Ana içeriğe geç</a>
 
   <div class="app-shell">
@@ -57,23 +17,23 @@
         <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro Logo" style="object-fit:cover;padding:0">
         <div>
           <div class="brand-title">Ghost Detection Pro</div>
-          <div class="brand-sub" id="sbVersion">v2.3.0 • Yerel + 4G/5G</div>
+          <div class="brand-sub" id="sbVersion">Kayıp önleme konsolu</div>
         </div>
       </div>
 
       <nav class="nav-list" role="navigation">
-        <button class="nav-btn active" data-sec="live" accesskey="1"><span><svg class="ico" aria-hidden="true"><use href="#ic-live"/></svg>Canlı İzleme</span><span class="nav-badge" id="nbPending" style="display:none">0</span></button>
-        <button class="nav-btn" data-sec="incidents" accesskey="2"><span><svg class="ico" aria-hidden="true"><use href="#ic-incidents"/></svg>Olaylar &amp; İnceleme</span></button>
-        <button class="nav-btn" data-sec="health" accesskey="3"><span><svg class="ico" aria-hidden="true"><use href="#ic-health"/></svg>Sağlık &amp; Tanılama</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
-        <button class="nav-btn" data-sec="reports" accesskey="4"><span><svg class="ico" aria-hidden="true"><use href="#ic-reports"/></svg>Rapor &amp; Kalibrasyon</span></button>
-        <button class="nav-btn" data-sec="mobile" accesskey="5"><span><svg class="ico" aria-hidden="true"><use href="#ic-mobile"/></svg>Mobil &amp; Kurulum</span></button>
-        <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span><svg class="ico" aria-hidden="true"><use href="#ic-admin"/></svg>Yönetici Paneli</span></button>
+        <button class="nav-btn active" data-sec="live" accesskey="1"><span>Canlı izleme</span><span class="nav-badge" id="nbPending" style="display:none">0</span></button>
+        <button class="nav-btn" data-sec="incidents" accesskey="2"><span>Olaylar</span></button>
+        <button class="nav-btn" data-sec="health" accesskey="3"><span>Sistem durumu</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
+        <button class="nav-btn" data-sec="reports" accesskey="4"><span>Raporlar</span></button>
+        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>Mobil erişim ve ayarlar</span></button>
+        <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>Yönetim</span></button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="pill" id="authBadge"><span class="dot"></span>Yerel Konsol</div>
-        <button class="btn btn-ghost btn-sm" id="btnLargeText" aria-pressed="false">A+ Büyük Yazı Modu</button>
-        <a class="btn btn-ghost btn-sm" href="/setup"><svg class="ico" aria-hidden="true"><use href="#ic-compass"/></svg>3 Adımlı Kurulum Sihirbazı</a>
+        <button class="btn btn-ghost btn-sm" id="btnLargeText" aria-pressed="false">Büyük yazı</button>
+        <a class="btn btn-ghost btn-sm" href="/setup">Kurulum sihirbazı</a>
       </div>
     </aside>
 
@@ -81,71 +41,61 @@
     <div class="main-area">
       <header class="topbar">
         <div class="topbar-left">
-          <h1 class="page-title" id="pageTitle">Canlı İzleme</h1>
-          <span class="pill pill-green" id="enginePill"><span class="dot"></span>Motor Hazır</span>
+          <h1 class="page-title" id="pageTitle">Canlı izleme</h1>
+          <span class="pill pill-green" id="enginePill"><span class="dot"></span>Motor hazır</span>
           <span class="pill pill-cyan" id="fpsPill">Önizleme: — FPS • Analiz: — FPS</span>
-          <span class="pill pill-green" id="remotePill">Yerel QR</span>
+          <span class="pill pill-amber" id="remotePill">Uzaktan erişim: kontrol ediliyor</span>
         </div>
         <div class="topbar-right">
           <span class="pill" id="storeNamePill">Mağaza 1</span>
-          <button class="btn btn-ghost btn-sm" id="btnQuickTest"><svg class="ico" aria-hidden="true"><use href="#ic-bell"/></svg>Test Uyarısı</button>
+          <button class="btn btn-ghost btn-sm" id="btnQuickTest">Test uyarısı gönder</button>
         </div>
       </header>
 
       <main class="content" id="mainContent" tabindex="-1">
         <div id="globalBanner" style="display:none"></div>
+        <div id="licenseBanner" style="display:none"></div>
 
         <!-- ==================== 1. CANLI İZLEME ==================== -->
         <section class="section active" id="sec-live">
           <div class="live-grid">
-            <div class="card" id="liveCard">
+            <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Canlı Kamera Akışı</h2>
-                  <div class="card-sub" id="liveQuietStatus">Sakin. Alarm olunca bu kamera tam ekrana gelir.</div>
+                  <h2 class="card-title">Canlı görüntü</h2>
+                  <div class="card-sub">Analiz bu bilgisayarda yapılır; görüntü buluta gönderilmez.</div>
                 </div>
-                <div class="live-head-tools">
-                  <div style="display:flex;gap:6px;flex-wrap:wrap" id="camButtons"></div>
-                  <div class="live-view-toggle" role="group" aria-label="Görünüm">
-                    <button class="btn btn-sm" id="btnLiveGrid" title="Tüm kameraları ızgarada göster"><svg class="ico" aria-hidden="true"><use href="#ic-grid"/></svg>Izgara</button>
-                    <button class="btn btn-sm" id="btnLiveSingle" title="Tek kamera görünümü"><svg class="ico" aria-hidden="true"><use href="#ic-square"/></svg>Tek</button>
-                    <button class="btn btn-sm" id="btnLiveFull" title="Tam ekran büyüt" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#ic-expand"/></svg>Büyüt</button>
-                    <button class="btn btn-ghost btn-sm" id="btnExitFocus" style="display:none" type="button">Odak modundan çık</button>
-                  </div>
-                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap" id="camButtons"></div>
               </div>
 
               <div class="video-stage" id="liveStage">
                 <img id="liveImg" alt="Canlı güvenlik kamerası görüntüsü" src="/video_feed">
                 <canvas id="roiCanvas" style="display:none"></canvas>
               </div>
-              <div class="cam-grid" id="liveCamGrid" style="display:none"></div>
 
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                  <span style="font-size:0.84rem;color:var(--muted);font-weight:700">Bölge Çizimi:</span>
-                  <button class="btn btn-sm" id="btnDrawShelf"><span class="swatch sw-shelf"></span>Raf Çiz</button>
-                  <button class="btn btn-sm" id="btnDrawCashier"><span class="swatch sw-cash"></span>Kasa Çiz</button>
-                  <button class="btn btn-sm" id="btnDrawExclude"><span class="swatch sw-excl"></span>Hariç Tut (Personel)</button>
-                  <button class="btn btn-sm" id="btnDrawRestricted" title="Bu alana giren veya elini uzatan olursa uyarır"><span class="swatch sw-restr"></span>Yasak Bölge</button>
-                  <button class="btn btn-sm" id="btnDrawLoiter" title="Bu alanda uzun süre bekleyen olursa uyarır"><span class="swatch sw-loit"></span>Bekleme Bölgesi</button>
-                  <button class="btn btn-sm" id="btnDrawPrivacy" title="Bu alan görüntüde ve kayıtlarda tamamen karartılır, orada tespit yapılmaz"><span class="swatch sw-priv"></span>Gizlilik (Karart)</button>
-                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Çizimi Kaydet</button>
+                  <span style="font-size:0.84rem;color:var(--muted);font-weight:700">Bölgeler:</span>
+                  <button class="btn btn-sm" id="btnDrawShelf">Raf bölgesi çiz</button>
+                  <button class="btn btn-sm" id="btnDrawCashier">Kasa bölgesi çiz</button>
+                  <button class="btn btn-sm" id="btnDrawExit" title="Mağaza çıkışı: raftan ürün alıp kasaya uğramadan buraya giden kişi için uyarı verilir">Çıkış bölgesi çiz</button>
+                  <button class="btn btn-sm" id="btnDrawExclude">Hariç bölge çiz</button>
+                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none">Bölgeyi kaydet</button>
                   <button class="btn btn-ghost btn-sm" id="btnCancelRoi" style="display:none">İptal</button>
                   <button class="btn btn-ghost btn-sm" id="btnClearShelf">Temizle</button>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <label style="font-size:0.84rem;color:var(--muted);font-weight:700">Hassasiyet:</label>
                   <select id="liveSensitivity" style="width:auto;padding:6px 10px" aria-label="Hassasiyet seviyesi">
-                    <option value="low">Düşük (Az Uyarı)</option>
-                    <option value="medium" selected>Orta (Önerilen)</option>
-                    <option value="high">Yüksek (Hassas)</option>
+                    <option value="low">Düşük (daha az uyarı)</option>
+                    <option value="medium" selected>Orta (önerilen)</option>
+                    <option value="high">Yüksek (daha çok uyarı)</option>
                   </select>
-                  <button class="btn btn-sm" id="btnToggleHeatmap"><svg class="ico" aria-hidden="true"><use href="#ic-heat"/></svg>Isı Haritası</button>
+                  <button class="btn btn-sm" id="btnToggleHeatmap">Isı haritası</button>
                 </div>
               </div>
               <div id="roiHint" style="font-size:0.82rem;color:var(--cyan);margin-top:6px;display:none">
-                Görüntü üzerine en az 3 köşe noktası tıklayın, ardından "Çizimi Kaydet" butonuna basın. Raf ve dolapları çizin: oraya uzanan el en hızlı yakalanır. Her raf grubunu (duvar rafı, orta ada, teşhir masası) ayrı ayrı çizip kaydedin; her kayıt yeni bir raf alanı ekler. Çizilmeyen yerlere uzun uzanmalar da sayılır.
+                Görüntü üzerinde en az 3 köşe noktasına tıklayın, ardından "Bölgeyi kaydet"e basın. Raf bölgesi çizildiğinde yalnızca rafa uzanan hareketler değerlendirilir.
               </div>
             </div>
 
@@ -153,10 +103,10 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Son Uyarılar</h2>
-                  <div class="card-sub">Tek tıkla üstlenin veya inceleyin.</div>
+                  <h2 class="card-title">Son uyarılar</h2>
+                  <div class="card-sub">Uyarıyı üstlenmek veya incelemek için seçin.</div>
                 </div>
-                <button class="btn btn-ghost btn-sm" onclick="switchSection('incidents')">Tümünü Gör →</button>
+                <button class="btn btn-ghost btn-sm" onclick="switchSection('incidents')">Tüm olaylar</button>
               </div>
               <div id="liveAlertsList" style="max-height:560px;overflow-y:auto"></div>
             </div>
@@ -169,10 +119,10 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Olay ve Vaka Listesi</h2>
-                  <div class="card-sub">İncelemek istediğiniz uyarıya tıklayın; klibi ve sinyal zaman çizelgesini görün.</div>
+                  <h2 class="card-title">Olay listesi</h2>
+                  <div class="card-sub">Kanıt klibini ve karar gerekçesini görmek için bir olay seçin.</div>
                 </div>
-                <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">↻ Yenile</button>
+                <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">Yenile</button>
               </div>
               <div id="incidentsList" style="max-height:680px;overflow-y:auto"></div>
             </div>
@@ -180,11 +130,11 @@
             <div class="card" id="incidentInspector">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Olay İnceleme Aracı</h2>
-                  <div class="card-sub">Soldan bir olay seçin; kanıt videosu, sinyal zaman çizelgesi ve personel kararı burada açılır.</div>
+                  <h2 class="card-title">Olay ayrıntısı</h2>
+                  <div class="card-sub">Kanıt videosu, sinyal zaman çizelgesi ve personel kararı burada görünür.</div>
                 </div>
               </div>
-              <div id="inspectorBody" style="color:var(--muted)">Henüz bir olay seçilmedi.</div>
+              <div id="inspectorBody" style="color:var(--muted)">Listeden bir olay seçin.</div>
             </div>
           </div>
         </section>
@@ -197,15 +147,15 @@
           <div class="card" style="margin-top:16px">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Kamera Sağlığı ve Akış Durumu</h2>
-                <div class="card-sub">Her kameranın canlı bağlantısı, son kare zamanı, işlem hızı ve kesinti süresi.</div>
+                <h2 class="card-title">Kamera durumu</h2>
+                <div class="card-sub">Bağlantı, son kare zamanı, işlem hızı ve kesinti süresi.</div>
               </div>
-              <button class="btn btn-primary btn-sm" id="btnRefreshHealth">↻ Durumu Yenile</button>
+              <button class="btn btn-primary btn-sm" id="btnRefreshHealth">Yenile</button>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Kamera</th><th>Durum</th><th>Son Kare</th><th>Ölçülen FPS</th><th>Kopma</th><th>Toplam Kesinti</th><th>İşlem</th></tr>
+                  <tr><th>Kamera</th><th>Durum</th><th>Son kare</th><th>FPS</th><th>Kopma</th><th>Toplam kesinti</th><th>İşlem</th></tr>
                 </thead>
                 <tbody id="healthCamRows"></tbody>
               </table>
@@ -215,10 +165,10 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Adım Adım Bağlantı Tanılama Ekranı</h2>
-                <div class="card-sub">Kamera, disk, yerel ağ veya 4G/5G telefon bağlantısında sorun varsa tek tıkla sebebi görün.</div>
+                <h2 class="card-title">Bağlantı tanılama</h2>
+                <div class="card-sub">Kamera, disk, yerel ağ ve uzaktan erişim adım adım kontrol edilir.</div>
               </div>
-              <button class="btn btn-success btn-sm" id="btnRunDiag"><svg class="ico" aria-hidden="true"><use href="#ic-health"/></svg>Bağlantıyı Tanıla</button>
+              <button class="btn btn-success btn-sm" id="btnRunDiag">Tanılamayı başlat</button>
             </div>
             <div id="diagSteps"></div>
           </div>
@@ -229,30 +179,30 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Mağaza ve Kamera Bazında Performans Raporu</h2>
-                <div class="card-sub">Yanlış alarm, kaçırılan olay, kamera kesintisi ve ortalama tespit gecikmesi ayrı ayrı ölçülür.</div>
+                <h2 class="card-title">Kamera bazında performans</h2>
+                <div class="card-sub">Uyarı sayısı, onaylanan ve kaçırılan olaylar, kesinti ve ortalama tespit gecikmesi.</div>
               </div>
-              <button class="btn btn-ghost btn-sm" id="btnRefreshReports">↻ Raporu Yenile</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="/api/reports/daily/print">Günlük Yönetici Raporu (PDF)</a>
+                <button class="btn btn-ghost btn-sm" id="btnRefreshReports">Yenile</button>
+              </div>
             </div>
-            <div class="grid-3" id="perfStoreKpis" style="margin-bottom:14px"></div>
-            <div style="font-weight:800;margin-top:8px">Saatlik risk</div>
-            <div id="hourChart"></div>
-            <div id="hourChartHint" class="card-sub">Günün hangi saatinde alarm düştüğü.</div>
+            <div class="grid-4" id="perfStoreKpis" style="margin-bottom:14px"></div>
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Kamera</th><th>Toplam Uyarı</th><th>Onaylı</th><th>Yanlış Alarm</th><th>Kaçırılan Olay</th><th>Kesinlik</th><th>Kesinti (sn)</th><th>Ort. Gecikme</th></tr>
+                  <tr><th>Kamera</th><th>Uyarı</th><th>Onaylı</th><th>Kaçırılan</th><th>Kesinti (sn)</th><th>Ort. gecikme</th></tr>
                 </thead>
                 <tbody id="perfCamRows"></tbody>
               </table>
             </div>
 
             <div class="card" style="background:#0c1428;margin-top:16px">
-              <div class="card-title" style="font-size:0.94rem;margin-bottom:8px">Kaçırılan Olay Bildir (Doğruluk Takibi İçin)</div>
+              <div class="card-title" style="font-size:0.94rem;margin-bottom:8px">Kaçırılan olay bildir</div>
               <div class="grid-3">
-                <input class="input" id="missCam" placeholder="Kamera Adı (Örn: Kamera 1)">
+                <input class="input" id="missCam" placeholder="Kamera adı (Örn: Kamera 1)">
                 <input class="input" id="missNote" placeholder="Kısa açıklama (Örn: 14:20 kozmetik reyonu)">
-                <button class="btn btn-warn" id="btnLogMissed">+ Kaçırılan Olay Kaydet</button>
+                <button class="btn btn-warn" id="btnLogMissed">Kaçırılan olayı kaydet</button>
               </div>
             </div>
           </div>
@@ -261,12 +211,12 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Kalibrasyon Önerisi (İzlenebilir &amp; Geri Alınabilir)</h2>
-                <div class="card-sub">Personel geri bildirimlerine göre eşik değişikliği önce öneri olarak gösterilir; siz onaylamadan otomatik değişmez.</div>
+                <h2 class="card-title">Kalibrasyon önerisi</h2>
+                <div class="card-sub">Personel geri bildirimlerinden hesaplanır. Siz uygulamadan hiçbir eşik değişmez ve her değişiklik geri alınabilir.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-primary btn-sm" id="btnApplyCalib"><svg class="ico" aria-hidden="true"><use href="#ic-check"/></svg>Öneriyi Uygula</button>
-                <button class="btn btn-warn btn-sm" id="btnRollbackCalib"><svg class="ico" aria-hidden="true"><use href="#ic-back"/></svg>Önceki Kalibrasyona Geri Al</button>
+                <button class="btn btn-primary btn-sm" id="btnApplyCalib">Öneriyi uygula</button>
+                <button class="btn btn-warn btn-sm" id="btnRollbackCalib">Önceki kalibrasyona dön</button>
               </div>
             </div>
             <div id="calibProposalBox"></div>
@@ -285,25 +235,30 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Telefon Bağlantısı</h2>
-                  <div class="card-sub">Tek QR. Telefonu bu bilgisayarla aynı Wi-Fi ağına alın ve okutun. İnternet olmasa da bağlanır.</div>
+                  <h2 class="card-title">Personel telefonları</h2>
+                  <div class="card-sub">Uzaktan erişim açıkken telefonlar mağaza Wi-Fi'ı dışında, mobil veri üzerinden de bağlanır.</div>
                 </div>
-                <span class="pill pill-green" id="mobTunnelPill">QR hazır</span>
+                <span class="pill pill-amber" id="mobTunnelPill">Kontrol ediliyor…</span>
               </div>
 
               <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
-                <div class="qr-box"><canvas id="mobQrCanvas" width="220" height="220"></canvas></div>
+                <div class="qr-box"><canvas id="mobQrCanvas" width="200" height="200"></canvas></div>
                 <div style="flex:1;min-width:220px">
                   <div class="field">
-                    <label>QR adresi</label>
+                    <label>Eşleştirme bağlantısı</label>
                     <div class="code-box" id="mobLinkBox" style="font-size:0.8rem">—</div>
                   </div>
-                  <button class="btn btn-ghost btn-sm" id="btnMobRotate"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>QR kodunu yenile</button>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" id="btnMobCopyLink">Bağlantıyı kopyala</button>
+                    <button class="btn btn-success btn-sm" id="btnMobStartTunnel">Uzaktan erişimi aç</button>
+                    <button class="btn btn-ghost btn-sm" id="btnMobStopTunnel">Uzaktan erişimi kapat</button>
+                    <button class="btn btn-ghost btn-sm" id="btnMobRotate">Yeni kod üret</button>
+                  </div>
                 </div>
               </div>
 
               <div style="margin-top:16px">
-                <div style="font-weight:700;margin-bottom:8px">Eşleşmiş Personel Telefonları</div>
+                <div style="font-weight:700;margin-bottom:8px">Eşleşmiş telefonlar</div>
                 <div id="pairedDevicesList"></div>
               </div>
             </div>
@@ -311,37 +266,36 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Hızlı Kamera &amp; Sistem Ayarları</h2>
-                  <div class="card-sub">Yeni kamera ekleyin veya temel gizlilik/KVKK ayarlarını düzenleyin.</div>
+                  <h2 class="card-title">Kamera ve sistem ayarları</h2>
+                  <div class="card-sub">Kamera ekleyin, performans ve KVKK saklama ayarlarını düzenleyin.</div>
                 </div>
               </div>
-              <div class="field"><label>Yeni Kamera Kaynağı (0, rtsp://... veya video yolu)</label><input class="input" id="cfgNewCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/stream1"></div>
-              <div class="field"><label>Kamera Adı</label><input class="input" id="cfgNewCamName" placeholder="Örn: Kasa Yanı"></div>
-              <button class="btn btn-primary btn-sm" id="btnCfgAddCam">+ Test Et ve Kamera Ekle</button>
+              <div class="field"><label>Kamera adresi (USB numarası, rtsp://... veya dosya yolu)</label><input class="input" id="cfgNewCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/stream1"></div>
+              <div class="field"><label>Kamera adı</label><input class="input" id="cfgNewCamName" placeholder="Örn: Kasa Yanı"></div>
+              <button class="btn btn-primary btn-sm" id="btnCfgAddCam">Test et ve ekle</button>
               <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
               <div class="grid-2">
                 <div class="field">
-                  <label>Performans Profili</label>
+                  <label>Performans profili</label>
                   <select id="cfgProfile">
-                    <option value="eco">Eco (Eski PC / Düşük CPU)</option>
-                    <option value="balanced">Dengeli (Önerilen)</option>
-                    <option value="pro">Pro (Güçlü PC)</option>
+                    <option value="eco">Ekonomik (eski bilgisayar)</option>
+                    <option value="balanced">Dengeli (önerilen)</option>
+                    <option value="pro">Yüksek (güçlü bilgisayar)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label>KVKK Otomatik Silme (Saat)</label>
+                  <label>Doğrulanmamış klipleri sil (saat sonra)</label>
                   <input class="input" type="number" id="cfgRetention" min="24" max="168" value="48">
                 </div>
               </div>
-              <div class="grid-2">
-                <div class="field"><label>Bildirim başlangıcı</label><input class="input" id="cfgNotifyFrom" value="09:00"></div>
-                <div class="field"><label>Bildirim bitişi</label><input class="input" id="cfgNotifyUntil" value="22:00"></div>
-              </div>
-              <div class="card-sub" style="margin-bottom:12px">Bu saatlerin dışında Telegram susar. Gece mal kabul alarmı gitmez.</div>
               <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
                 <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini kaydet (KVKK varsayılan: KAPALI)
               </label>
-              <button class="btn btn-success" id="btnSaveBasicCfg"><svg class="ico" aria-hidden="true"><use href="#ic-save"/></svg>Ayarları Kaydet</button>
+              <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:12px;cursor:pointer">
+                <input type="checkbox" id="cfgVlmCheck" style="margin-top:3px">
+                <span>Yapay zekâ ile ikinci kontrol<br><span class="card-sub">Her uyarı, bu bilgisayardaki görüntü-dil modeline (Ollama, qwen2.5vl:7b) sorulur. "Hayır" derse uyarı telefona gitmez, yalnızca panelde kalır. Ekran kartı gerektirir; görüntü bilgisayardan dışarı çıkmaz.</span></span>
+              </label>
+              <button class="btn btn-success" id="btnSaveBasicCfg">Ayarları kaydet</button>
             </div>
           </div>
         </section>
@@ -352,11 +306,11 @@
           <div class="card" id="adminLoginCard" style="max-width:460px;margin:30px auto">
             <div style="text-align:center;margin-bottom:16px">
               <img class="brand-logo" src="/web_assets/logo.png" alt="Ghost Detection Pro" style="margin:0 auto 10px;width:62px;height:62px;object-fit:cover">
-              <h2 style="margin:0">Yönetici Paneli Girişi</h2>
-              <div class="card-sub">Canlı Video Hırsızlık Testi, Yedekleme, Güncelleme ve Çoklu Mağaza araçları için giriş yapın.</div>
+              <h2 style="margin:0">Yönetim girişi</h2>
+              <div class="card-sub">Lisans, yedekleme, güncelleme, kullanıcı ve şube yönetimi için yönetici hesabıyla giriş yapın.</div>
             </div>
             <div class="field">
-              <label for="loginUser">Kullanıcı Adı</label>
+              <label for="loginUser">Kullanıcı adı</label>
               <input class="input" id="loginUser" value="admin" autocomplete="username">
             </div>
             <div class="field">
@@ -364,61 +318,47 @@
               <input class="input" id="loginPass" type="password" placeholder="Yönetici şifresini girin" autocomplete="current-password">
             </div>
             <div id="loginErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
-            <button class="btn btn-primary btn-lg" style="width:100%" id="btnAdminLogin"><svg class="ico" aria-hidden="true"><use href="#ic-unlock"/></svg>Giriş Yap</button>
+            <div id="loginInitHint" class="card-sub" style="display:none;margin-bottom:10px"></div>
+            <button class="btn btn-primary btn-lg" style="width:100%" id="btnAdminLogin">Giriş yap</button>
           </div>
 
-          <!-- First run: set admin password (store PC only) -->
-          <div class="card" id="adminBootstrapCard" style="max-width:460px;margin:30px auto;display:none">
-            <h2 style="margin:0 0 6px">Yönetici Şifresi Belirleyin</h2>
-            <div class="card-sub" id="bootstrapSub" style="margin-bottom:14px">Bu kurulumda henüz yönetici şifresi yok. En az 10 karakter, harf ve rakam içeren bir şifre seçin. Bu şifreyi kimseyle paylaşmayın.</div>
+          <!-- Forced password change (first login / admin-reset password) -->
+          <div class="card" id="pwChangeCard" style="max-width:460px;margin:30px auto;display:none">
+            <h2 style="margin:0 0 6px">Yeni şifre belirleyin</h2>
+            <div class="card-sub" style="margin-bottom:12px">Devam etmeden önce şifrenizi değiştirin. En az 10 karakter; harf ve rakam veya sembol içermeli.</div>
             <div class="field">
-              <label for="bootPass1">Yeni Şifre</label>
-              <input class="input" id="bootPass1" type="password" autocomplete="new-password">
+              <label for="pwOld">Mevcut şifre</label>
+              <input class="input" id="pwOld" type="password" autocomplete="current-password">
             </div>
             <div class="field">
-              <label for="bootPass2">Yeni Şifre (Tekrar)</label>
-              <input class="input" id="bootPass2" type="password" autocomplete="new-password">
-            </div>
-            <div id="bootErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
-            <button class="btn btn-primary btn-lg" style="width:100%" id="btnBootstrap"><svg class="ico" aria-hidden="true"><use href="#ic-lock"/></svg>Şifreyi Kaydet</button>
-          </div>
-
-          <!-- Password chosen by someone else: must be changed before use -->
-          <div class="card" id="adminChangePassCard" style="max-width:460px;margin:30px auto;display:none">
-            <h2 style="margin:0 0 6px">Şifrenizi Değiştirin</h2>
-            <div class="card-sub" style="margin-bottom:14px">Bu hesabın şifresi başka biri tarafından belirlendi. Devam etmek için kendi şifrenizi seçin.</div>
-            <div class="field">
-              <label for="cpOld">Mevcut Şifre</label>
-              <input class="input" id="cpOld" type="password" autocomplete="current-password">
+              <label for="pwNew">Yeni şifre</label>
+              <input class="input" id="pwNew" type="password" autocomplete="new-password">
             </div>
             <div class="field">
-              <label for="cpNew1">Yeni Şifre</label>
-              <input class="input" id="cpNew1" type="password" autocomplete="new-password">
+              <label for="pwNew2">Yeni şifre (tekrar)</label>
+              <input class="input" id="pwNew2" type="password" autocomplete="new-password">
             </div>
-            <div class="field">
-              <label for="cpNew2">Yeni Şifre (Tekrar)</label>
-              <input class="input" id="cpNew2" type="password" autocomplete="new-password">
-            </div>
-            <div id="cpErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
-            <button class="btn btn-primary btn-lg" style="width:100%" id="btnChangePass"><svg class="ico" aria-hidden="true"><use href="#ic-lock"/></svg>Şifreyi Değiştir</button>
+            <div id="pwErr" style="color:var(--red);font-size:0.86rem;margin-bottom:10px"></div>
+            <button class="btn btn-primary btn-lg" style="width:100%" id="btnPwChange">Şifreyi kaydet</button>
           </div>
 
           <!-- Authenticated Admin Workspace -->
           <div id="adminWorkspace" style="display:none">
             <div class="card-head" style="margin-bottom:14px">
               <div>
-                <h2 style="margin:0"><svg class="ico" aria-hidden="true"><use href="#ic-lock"/></svg>Yönetici Kontrol Merkezi</h2>
+                <h2 style="margin:0">Yönetim</h2>
                 <div class="card-sub" id="adminWelcome">Oturum açık</div>
               </div>
-              <button class="btn btn-ghost btn-sm" id="btnAdminLogout"><svg class="ico" aria-hidden="true"><use href="#ic-logout"/></svg>Çıkış Yap</button>
+              <button class="btn btn-ghost btn-sm" id="btnAdminLogout">Çıkış yap</button>
             </div>
 
             <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-atab="videolab"><svg class="ico" aria-hidden="true"><use href="#ic-incidents"/></svg>Canlı Video Hırsızlık Testi</button>
-              <button class="tab-btn" data-atab="backup"><svg class="ico" aria-hidden="true"><use href="#ic-save"/></svg>Yedekleme &amp; Geri Yükleme</button>
-              <button class="tab-btn" data-atab="updates"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Güncelleme &amp; Geri Alma</button>
-              <button class="tab-btn" data-atab="fleet"><svg class="ico" aria-hidden="true"><use href="#ic-store"/></svg>Çoklu Mağaza Filosu</button>
-              <button class="tab-btn" data-atab="rbac"><svg class="ico" aria-hidden="true"><use href="#ic-users"/></svg>Roller &amp; İşlem Kaydı</button>
+              <button class="tab-btn active" data-atab="videolab">Video testi</button>
+              <button class="tab-btn" data-atab="licenses">Lisanslar</button>
+              <button class="tab-btn" data-atab="backup">Yedekleme</button>
+              <button class="tab-btn" data-atab="updates">Güncellemeler</button>
+              <button class="tab-btn" data-atab="fleet">Şubeler</button>
+              <button class="tab-btn" data-atab="rbac">Kullanıcılar ve işlem kaydı</button>
             </div>
 
             <!-- ADMIN TAB 1: CANLI VİDEO HIRSIZLIK TEST LABORATUVARI -->
@@ -427,8 +367,8 @@
                 <div class="card">
                   <div class="card-head">
                     <div>
-                      <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-incidents"/></svg>Canlı Video Hırsızlık Test Laboratuvarı</h3>
-                      <div class="card-sub">Herhangi bir hırsızlık videosu yükleyin; yapay zekânın kare kare tespitini gözünüzün önünde canlı izleyin!</div>
+                      <h3 class="card-title">Video ile tespit testi</h3>
+                      <div class="card-sub">Bir video dosyası yükleyerek tespit motorunun kare kare kararlarını izleyin.</div>
                     </div>
                     <span class="pill" id="vlabBadge">Hazır</span>
                   </div>
@@ -436,13 +376,13 @@
                   <div class="video-stage" id="vlabStage" style="margin-bottom:12px">
                     <img id="vlabImg" alt="Canlı video testi görüntüsü" style="display:none">
                     <div id="vlabEmpty" style="text-align:center;color:var(--muted);padding:24px">
-                      Sağ taraftan bir video yükleyin (veya örnek seçin) ve <b>"Canlı Tespiti Başlat"</b> butonuna basın.
+                      Sağ taraftan bir video yükleyin (veya örnek seçin) ve <b>"Testi başlat"</b> butonuna basın.
                     </div>
                   </div>
 
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
                     <div id="vlabProgressText" style="font-size:0.86rem;font-weight:700">İlerleme: %0</div>
-                    <button class="btn btn-danger btn-sm" id="btnVlabStop" style="display:none">⏹ Testi Durdur</button>
+                    <button class="btn btn-danger btn-sm" id="btnVlabStop" style="display:none">Testi durdur</button>
                   </div>
                   <div class="timeline-bar"><div id="vlabProgressBar" style="width:0%"></div></div>
 
@@ -451,52 +391,20 @@
                 </div>
 
                 <div class="card">
-                  <h3 class="card-title" style="margin-bottom:10px">Video Yükle ve Başlat</h3>
+                  <h3 class="card-title" style="margin-bottom:10px">Video yükle</h3>
                   <div class="field">
-                    <label for="vlabFile">Bilgisayardan Video Seç (.mp4, .avi, .mov)</label>
+                    <label for="vlabFile">Video dosyası (.mp4, .avi, .mov)</label>
                     <input class="input" type="file" id="vlabFile" accept="video/*">
                   </div>
                   <div class="field">
-                    <label for="vlabSample">veya Hazır Test Videosu Seç</label>
-                    <select id="vlabSample"><option value="">— Hazır örnek seçin (isteğe bağlı) —</option></select>
+                    <label for="vlabSample">veya örnek video</label>
+                    <select id="vlabSample"><option value="">Örnek video seçin (isteğe bağlı)</option></select>
                   </div>
-                  <hr style="border:0;border-top:1px solid var(--border);margin:14px 0">
-                  <div style="font-weight:800;margin-bottom:6px">Kendi kameralarından seç</div>
-                  <div class="card-sub" style="margin-bottom:10px">Bu bilgisayarın kamerası ve aynı ağdaki kayıt cihazınız. İstediğiniz kanalı seçip testi başlatın.</div>
-                  <button class="btn btn-ghost btn-sm" id="btnVlabScan" type="button">Kameraları tara</button>
-                  <div class="field" style="margin-top:10px">
-                    <label for="vlabSavedCam">Kayıtlı veya bilgisayar kamerası</label>
-                    <select id="vlabSavedCam"><option value="">— Önce tarayın —</option></select>
-                  </div>
-                  <div class="field">
-                    <label for="vlabNetCam">Ağdaki kayıt cihazı</label>
-                    <select id="vlabNetCam"><option value="">— Henüz taranmadı —</option></select>
-                  </div>
-                  <div class="grid-2">
-                    <div class="field"><label for="vlabCamUser">Kullanıcı</label><input class="input" id="vlabCamUser" value="admin" autocomplete="username"></div>
-                    <div class="field"><label for="vlabCamPass">Şifre</label><input class="input" id="vlabCamPass" type="password" autocomplete="current-password"></div>
-                  </div>
-                  <div class="field">
-                    <label for="vlabCamBrand">Marka</label>
-                    <select id="vlabCamBrand">
-                      <option value="Hikvision">Hikvision</option>
-                      <option value="Dahua">Dahua</option>
-                      <option value="Uniview">Uniview</option>
-                      <option value="XMeye">XMeye</option>
-                      <option value="Generic">Diğer</option>
-                    </select>
-                  </div>
-                  <button class="btn btn-ghost btn-sm" id="btnVlabChannels" type="button">Kanalları getir</button>
-                  <div class="field" style="margin-top:10px">
-                    <label for="vlabChannel">Kanal</label>
-                    <select id="vlabChannel"><option value="">— Kayıt cihazı seçip kanalları getirin —</option></select>
-                  </div>
-                  <button class="btn btn-success" style="width:100%;margin-bottom:12px" id="btnVlabCamStart" type="button">Seçili kamerayla testi başlat</button>
                   <div class="grid-2">
                     <div class="field">
-                      <label for="vlabSpeed">Oynatma Hızı</label>
-                      <select id="vlabSpeed">
-                        <option value="1.0" selected>1.0x (Canlı izleme hızı)</option>
+                      <label for="vlabCam">Ayarlar</label>
+                      <select id="vlabCam" title="Bir kamera seçildiğinde test o kameranın bölgeleri, kalibrasyonu, hassasiyeti ve analiz hızıyla çalışır; sonuç canlı izlemeyle aynı olur.">
+                        <option value="">Bağımsız test (bölge ve kalibrasyon yok)</option>
                       </select>
                     </div>
                     <div class="field">
@@ -508,50 +416,90 @@
                       </select>
                     </div>
                   </div>
-                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnVlabStart"><svg class="ico" aria-hidden="true"><use href="#ic-play"/></svg>Canlı Tespiti Başlat</button>
+                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnVlabStart">Testi başlat</button>
 
                   <div style="margin-top:16px">
-                    <div style="font-weight:700;margin-bottom:6px">Canlı Sinyal Akışı</div>
+                    <div style="font-weight:700;margin-bottom:6px">Sinyal akışı</div>
                     <div id="vlabTimelineLog" style="max-height:240px;overflow-y:auto;font-size:0.82rem"></div>
                   </div>
                 </div>
               </div>
+            </div>
 
-              <!-- ÇOKLU KAMERA TESTİ: 1-8 video, tek motorda gerçek kameralar gibi aynı anda -->
-              <div class="card" style="margin-top:16px">
+            <!-- ADMIN TAB 2: MÜŞTERİ LİSANS ANAHTARI ÜRETİCİ -->
+            <div class="admin-tab" id="atab-licenses" style="display:none">
+              <div class="card" id="signingCard" style="margin-bottom:16px">
                 <div class="card-head">
                   <div>
-                    <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-grid"/></svg>Çoklu Kamera Testi</h3>
-                    <div class="card-sub">Pencere sayısını seçin, her pencereye bir video koyun. Videolar mağazadaki kameralar gibi tek motorda aynı anda çalışır; bittiğinde başa sarar.</div>
+                    <h3 class="card-title">Satıcı imza anahtarı</h3>
+                    <div class="card-sub" id="signingStatusText">Durum kontrol ediliyor.</div>
                   </div>
-                  <span class="pill" id="mcamBadge">Hazır</span>
+                  <span class="pill" id="signingPill"><span class="dot"></span>Kontrol ediliyor</span>
+                </div>
+                <div id="signingImport" style="display:none">
+                  <div class="field">
+                    <label for="signingKeyInput">İmza anahtarı</label>
+                    <input class="input" id="signingKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="vendor_signing.key dosyasındaki satırı yapıştırın">
+                    <span class="hint">Yalnızca kendi bilgisayarınıza yükleyin. Anahtar bu bilgisayarda şifreli saklanır ve yedeklere dahil edilmez. Müşteri bilgisayarlarına asla yüklemeyin.</span>
+                  </div>
+                  <button class="btn btn-primary" id="btnInstallSigningKey">Anahtarı yükle</button>
+                </div>
+                <div id="signingInstalled" style="display:none">
+                  <button class="btn btn-ghost btn-sm" id="btnRemoveSigningKey">Anahtarı bu bilgisayardan kaldır</button>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="card">
+                  <h3 class="card-title" style="margin-bottom:4px">Lisans anahtarı üret</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Anahtar satıcı imzasıyla (Ed25519) imzalanır ve müşterinin bilgisayarında internet olmadan doğrulanır.</div>
+
+                  <div class="grid-2">
+                    <div class="field"><label>Müşteri / firma</label><input class="input" id="licCust" placeholder="Örn: Yılmaz Market A.Ş."></div>
+                    <div class="field"><label>Mağaza / şube</label><input class="input" id="licStore" placeholder="Örn: Kadıköy Şube"></div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label>Paket</label>
+                      <select id="licTier">
+                        <option value="TRL">Deneme (14 gün)</option>
+                        <option value="STD">Standart (4 kamera)</option>
+                        <option value="PRO" selected>Pro (8 kamera)</option>
+                        <option value="ENT">Kurumsal (32 kamera)</option>
+                        <option value="LFT">Süresiz</option>
+                      </select>
+                    </div>
+                    <div class="field"><label>Süre (gün)</label><input class="input" type="number" id="licDays" value="365" min="1" max="36500"></div>
+                    <div class="field"><label>Kamera sınırı</label><input class="input" type="number" id="licCams" value="8" min="1" max="99"></div>
+                  </div>
+                  <div class="field"><label>Cihaz kimliği (HWID) — müşterinin kurulum ekranında görünür; anahtarı bu bilgisayara kilitler</label><input class="input" id="licHwid" placeholder="GHOST-XXXX-XXXX-XXXX"></div>
+                  <div class="field"><label>Not</label><input class="input" id="licNotes" placeholder="Örn: Yıllık sözleşme ödendi"></div>
+                  <button class="btn btn-primary btn-lg" style="width:100%" id="btnIssueLic">Lisans anahtarı üret</button>
+
+                  <div id="issuedLicBox" style="display:none;margin-top:16px">
+                    <div class="banner banner-ok"><span>Lisans üretildi ve kayda alındı.</span></div>
+                    <div class="code-box" id="issuedLicKey" style="margin-bottom:10px"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button class="btn btn-primary btn-sm" id="btnCopyLicKey">Anahtarı kopyala</button>
+                      <button class="btn btn-success btn-sm" id="btnCopyHandover">Müşteri mesajını kopyala</button>
+                    </div>
+                  </div>
                 </div>
 
-                <div class="mcam-controls">
-                  <div class="field" style="margin:0">
-                    <label for="mcamCount">Pencere Sayısı</label>
-                    <select id="mcamCount">
-                      <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-                      <option value="4" selected>4</option><option value="5">5</option><option value="6">6</option>
-                      <option value="7">7</option><option value="8">8</option>
-                    </select>
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">Verilen lisanslar</h3>
+                      <div class="card-sub">İptal yalnızca bu kayıtta işaretlenir; müşteri bilgisayarındaki anahtar süresi dolana kadar çalışır.</div>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshLics">Yenile</button>
                   </div>
-                  <div class="field" style="margin:0">
-                    <label for="mcamSens">Hassasiyet</label>
-                    <select id="mcamSens">
-                      <option value="0.50">Düşük</option>
-                      <option value="0.65" selected>Orta</option>
-                      <option value="0.78">Yüksek</option>
-                    </select>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Müşteri / şube</th><th>Anahtar</th><th>Paket</th><th>Bitiş</th><th>Durum</th><th>İşlem</th></tr></thead>
+                      <tbody id="licTableRows"></tbody>
+                    </table>
                   </div>
-                  <button class="btn btn-ghost btn-sm" id="btnMcamFillSamples" title="Boş pencerelere sırayla hazır örnek videoları koyar"><svg class="ico" aria-hidden="true"><use href="#ic-shuffle"/></svg>Boşlara Örnek Koy</button>
-                  <button class="btn btn-primary" id="btnMcamStart"><svg class="ico" aria-hidden="true"><use href="#ic-play"/></svg>Hepsini Başlat</button>
-                  <button class="btn btn-danger" id="btnMcamStop" style="display:none">⏹ Durdur</button>
                 </div>
-
-                <div id="mcamStats" class="card-sub" style="margin:10px 0 0"></div>
-                <div class="mcam-grid" id="mcamGrid"></div>
-                <div id="mcamAlerts" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:12px"></div>
               </div>
             </div>
 
@@ -559,25 +507,30 @@
             <div class="admin-tab" id="atab-backup" style="display:none">
               <div class="grid-2">
                 <div class="card">
-                  <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-save"/></svg>Tam Yedek Al (.ZIP)</h3>
-                  <div class="card-sub" style="margin-bottom:14px">Tüm ayarlar, raf/kasa çizimleri, vakalar, kalibrasyonlar, kullanıcılar SHA-256 doğrulamalı tek .ZIP olarak indirilir. Yeni bilgisayara taşındığında şifreler otomatik o bilgisayarın DPAPI'si ile yeniden şifrelenir.</div>
+                  <h3 class="card-title">Yedek al</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Ayarlar, bölge çizimleri, olaylar, kalibrasyon, kullanıcılar ve lisans kayıtları tek bir doğrulanmış .zip dosyasına alınır. Başka bilgisayara taşındığında şifreler orada yeniden şifrelenir.</div>
                   <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer">
                     <input type="checkbox" id="bakIncludeMedia"> Uyarı fotoğraflarını da ekle (maks. 64 MB)
                   </label>
-                  <button class="btn btn-primary btn-lg" id="btnCreateBackup"><svg class="ico" aria-hidden="true"><use href="#ic-download"/></svg>Doğrulanmış Yedek İndir (.ZIP)</button>
+                  <button class="btn btn-primary btn-lg" id="btnCreateBackup">Yedeği indir</button>
                   <div style="margin-top:16px">
-                    <div style="font-weight:700;margin-bottom:8px">Son Yerel Yedekler</div>
+                    <div style="font-weight:700;margin-bottom:8px">Son yedekler</div>
                     <div id="backupListBox"></div>
                   </div>
                 </div>
 
                 <div class="card">
-                  <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Yeni Bilgisayarda / Mevcut PC'de Geri Yükle</h3>
-                  <div class="card-sub" style="margin-bottom:14px">Geri yüklemeden önce tüm dosyaların SHA-256 bütünlüğü doğrulanır ve mevcut verilerin otomatik güvenlik yedeği alınır.</div>
-                  <div class="field"><label>Yedek Dosyası (.zip)</label><input class="input" type="file" id="restoreFile" accept=".zip"></div>
-                  <button class="btn btn-warn btn-lg" id="btnRestoreBackup"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Doğrula ve Geri Yükle</button>
+                  <h3 class="card-title">Yedekten geri yükle</h3>
+                  <div class="card-sub" style="margin-bottom:14px">Geri yüklemeden önce dosya bütünlüğü doğrulanır ve mevcut verilerin yedeği alınır.</div>
+                  <div class="field"><label>Yedek dosyası (.zip)</label><input class="input" type="file" id="restoreFile" accept=".zip"></div>
+                  <button class="btn btn-warn btn-lg" id="btnRestoreBackup">Doğrula ve geri yükle</button>
                   <div id="restoreResultBox" style="margin-top:14px"></div>
                 </div>
+              </div>
+              <div class="card" style="margin-top:16px">
+                <h3 class="card-title">Model eğitim paketi</h3>
+                <div class="card-sub" style="margin-bottom:14px">Personelin "Onayla" ve "Yanlış" olarak işaretlediği uyarıların kliplerini, bildirilen kaçırılan olaylarla birlikte tek bir .zip dosyasına alır. Bu paket, tespit modelinin mağazanızın kameralarına göre yeniden eğitilmesi için kullanılır. Yüz kırpıntıları pakete eklenmez.</div>
+                <button class="btn btn-primary btn-lg" id="btnTrainingPackage">Eğitim paketini indir</button>
               </div>
             </div>
 
@@ -586,15 +539,15 @@
               <div class="card">
                 <div class="card-head">
                   <div>
-                    <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-refresh"/></svg>Sürüm, Model ve Ayar Güncelleme + Geri Alma</h3>
-                    <div class="card-sub">Her güncelleme öncesi otomatik anlık görüntü alınır; doğrulama başarısız olursa sistem otomatik olarak önceki çalışan sürüme döner.</div>
+                    <h3 class="card-title">Güncelleme ve geri alma</h3>
+                    <div class="card-sub">Her güncellemeden önce anlık görüntü alınır. Güncelleme doğrulanamazsa sistem önceki sürüme döner. Yalnızca satıcı imzalı paketler uygulanır.</div>
                   </div>
-                  <button class="btn btn-primary btn-sm" id="btnTakeSnap"><svg class="ico" aria-hidden="true"><use href="#ic-snapshot"/></svg>Çalışan Anlık Görüntü Al</button>
+                  <button class="btn btn-primary btn-sm" id="btnTakeSnap">Anlık görüntü al</button>
                 </div>
                 <div class="grid-3" id="updKpis" style="margin-bottom:14px"></div>
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Anlık Görüntü</th><th>Tarih (UTC)</th><th>Sürüm</th><th>Şema</th><th>Dosya</th><th>İşlem</th></tr></thead>
+                    <thead><tr><th>Anlık görüntü</th><th>Tarih (UTC)</th><th>Sürüm</th><th>Şema</th><th>Dosya</th><th>İşlem</th></tr></thead>
                     <tbody id="updSnapRows"></tbody>
                   </table>
                 </div>
@@ -606,22 +559,22 @@
               <div class="card">
                 <div class="card-head">
                   <div>
-                    <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-store"/></svg>Çoklu Mağaza Merkezi Yönetimi</h3>
-                    <div class="card-sub">Tüm şubelerin sağlık, sürüm ve ayar durumunu tek ekrandan izleyin — <b>ham video akışı asla merkeze taşınmaz (KVKK uyumlu)</b>.</div>
+                    <h3 class="card-title">Şube yönetimi</h3>
+                    <div class="card-sub">Şubelerin sağlık, sürüm ve ayar durumu. Video merkeze aktarılmaz.</div>
                   </div>
-                  <button class="btn btn-ghost btn-sm" id="btnRefreshFleet">↻ Filoyu Yenile</button>
+                  <button class="btn btn-ghost btn-sm" id="btnRefreshFleet">Yenile</button>
                 </div>
 
                 <div class="grid-4" style="margin-bottom:14px">
                   <input class="input" id="flStoreId" placeholder="Mağaza HWID (Örn: GHOST-1122-...)">
                   <input class="input" id="flStoreName" placeholder="Şube Adı (Örn: Beşiktaş Şube)">
                   <input class="input" id="flLocation" placeholder="İl / İlçe">
-                  <button class="btn btn-primary" id="btnAddFleetStore">+ Mağaza Ekle</button>
+                  <button class="btn btn-primary" id="btnAddFleetStore">Şube ekle</button>
                 </div>
 
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Mağaza / ID</th><th>Durum</th><th>Sürüm</th><th>Kamera</th><th>FPS</th><th>Video Taşıma</th><th>Mağazaya Özel Ayar Gönder</th></tr></thead>
+                    <thead><tr><th>Şube / kimlik</th><th>Durum</th><th>Sürüm</th><th>Kamera</th><th>FPS</th><th>Video</th><th>Ayar gönder</th></tr></thead>
                     <tbody id="fleetRows"></tbody>
                   </table>
                 </div>
@@ -632,22 +585,22 @@
             <div class="admin-tab" id="atab-rbac" style="display:none">
               <div class="grid-2">
                 <div class="card">
-                  <h3 class="card-title" style="margin-bottom:10px"><svg class="ico" aria-hidden="true"><use href="#ic-users"/></svg>Kullanıcı ve Rol Yönetimi</h3>
+                  <h3 class="card-title" style="margin-bottom:10px">Kullanıcılar</h3>
                   <div class="grid-2">
-                    <div class="field"><label>Kullanıcı Adı</label><input class="input" id="uName" placeholder="Örn: ahmet_kasa"></div>
-                    <div class="field"><label>Görünen Ad</label><input class="input" id="uDisplay" placeholder="Örn: Ahmet Yılmaz"></div>
+                    <div class="field"><label>Kullanıcı adı</label><input class="input" id="uName" placeholder="Örn: ahmet_kasa"></div>
+                    <div class="field"><label>Görünen ad</label><input class="input" id="uDisplay" placeholder="Örn: Ahmet Yılmaz"></div>
                   </div>
                   <div class="grid-2">
                     <div class="field">
                       <label>Rol</label>
                       <select id="uRole">
-                        <option value="staff">Mağaza Personeli (staff)</option>
-                        <option value="admin">Yönetici (admin)</option>
+                        <option value="staff">Personel</option>
+                        <option value="admin">Yönetici</option>
                       </select>
                     </div>
-                    <div class="field"><label>Şifre (personel en az 8, yönetici en az 10 karakter; harf + rakam — kullanıcı ilk girişte değiştirir)</label><input class="input" type="password" id="uPass" placeholder="Yeni/güncel şifre"></div>
+                    <div class="field"><label>Şifre (en az 10 karakter)</label><input class="input" type="password" id="uPass" placeholder="Yeni/güncel şifre"></div>
                   </div>
-                  <button class="btn btn-primary btn-sm" id="btnSaveUser"><svg class="ico" aria-hidden="true"><use href="#ic-save"/></svg>Kullanıcıyı Kaydet</button>
+                  <button class="btn btn-primary btn-sm" id="btnSaveUser">Kullanıcıyı kaydet</button>
                   <div class="table-wrap" style="margin-top:14px">
                     <table>
                       <thead><tr><th>Kullanıcı</th><th>Ad</th><th>Rol</th><th>Durum</th><th>İşlem</th></tr></thead>
@@ -659,14 +612,14 @@
                 <div class="card">
                   <div class="card-head">
                     <div>
-                      <h3 class="card-title"><svg class="ico" aria-hidden="true"><use href="#ic-log"/></svg>İşlem Kaydı (Audit Log)</h3>
-                      <div class="card-sub">Ayar değişikliği, vaka onayı, yanlış alarm ve lisans işlemlerini kim ne zaman yaptı.</div>
+                      <h3 class="card-title">İşlem kaydı</h3>
+                      <div class="card-sub">Ayar, olay kararı ve lisans işlemlerini kimin ne zaman yaptığı.</div>
                     </div>
-                    <button class="btn btn-ghost btn-sm" id="btnRefreshAudit">↻ Yenile</button>
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshAudit">Yenile</button>
                   </div>
                   <div class="table-wrap" style="max-height:460px;overflow-y:auto">
                     <table>
-                      <thead><tr><th>Zaman (UTC)</th><th>Kişi / Rol</th><th>İşlem</th><th>Özet</th></tr></thead>
+                      <thead><tr><th>Zaman (UTC)</th><th>Kişi / rol</th><th>İşlem</th><th>Özet</th></tr></thead>
                       <tbody id="auditRows"></tbody>
                     </table>
                   </div>
@@ -680,7 +633,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/web_assets/qr.js?v=__ASSETV__"></script>
-  <script src="/web_assets/app.js?v=__ASSETV__"></script>
+  <script src="/web_assets/qr.js"></script>
+  <script src="/web_assets/app.js"></script>
 </body>
 </html>

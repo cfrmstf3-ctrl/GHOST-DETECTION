@@ -137,6 +137,89 @@ class CalibrationAdvisor:
             self._save_history()
             return {"ok": True, "revision_id": rev["revision_id"], "calibration": after_summary, "proposal": self.build_proposal()}
 
+    # -- guarded automatic application -------------------------------------
+    # Operators only label alerts that fired, so feedback is biased toward false alarms: an
+    # unguarded loop would keep tightening thresholds and slowly kill recall. Hence: enough
+    # samples, small daily steps, a hard ceiling on tightening, and reported missed thefts
+    # on a camera block tightening there (and nudge it the other way).
+    AUTO_MIN_SAMPLES = 15
+    AUTO_MIN_CAMERA_SAMPLES = 8
+    AUTO_MAX_STEP = 0.03
+    AUTO_MAX_TIGHTEN = 0.10
+    AUTO_MAX_RELAX = -0.10
+    AUTO_MIN_INTERVAL_SEC = 24 * 3600
+    AUTO_MISSED_BLOCK = 2
+
+    def _last_auto_ts(self) -> float:
+        for h in self._history:
+            if h.get("action") == "auto_apply":
+                try:
+                    return datetime.strptime(str(h["utc"]), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+                except (KeyError, ValueError):
+                    return 0.0
+        return 0.0
+
+    @classmethod
+    def _step(cls, current: float, target: float, missed: int) -> float:
+        if missed >= cls.AUTO_MISSED_BLOCK:
+            target = min(target, current - 0.02)  # thefts were missed here: never tighten, relax a little
+        nxt = current + max(-cls.AUTO_MAX_STEP, min(cls.AUTO_MAX_STEP, target - current))
+        return round(max(cls.AUTO_MAX_RELAX, min(cls.AUTO_MAX_TIGHTEN, nxt)), 4)
+
+    def auto_apply(self, missed_by_camera: Optional[Dict[str, int]] = None, now_ts: Optional[float] = None) -> Dict[str, Any]:
+        """Apply a bounded step toward the feedback-based proposal (at most once per day)."""
+        import time as _time
+
+        now = float(now_ts if now_ts is not None else _time.time())
+        missed = dict(missed_by_camera or {})
+        with self._lock:
+            if now - self._last_auto_ts() < self.AUTO_MIN_INTERVAL_SEC:
+                return {"ok": True, "applied": False, "reason": "interval"}
+            prop = self.build_proposal()
+            if prop["sample_count"] < self.AUTO_MIN_SAMPLES:
+                return {"ok": True, "applied": False, "reason": "samples"}
+            before = json.loads(json.dumps(self.calibrator._calibration))
+            cur_global = float(before.get("global_threshold_offset", 0.0))
+            cur_cams = dict(before.get("cameras", {}))
+            new_global = self._step(cur_global, float(prop["proposed_global_offset"]), sum(missed.values()))
+            new_cams: Dict[str, Dict[str, Any]] = {}
+            for d in prop["camera_diffs"]:
+                name = d["camera_name"]
+                cur = float(cur_cams.get(name, {}).get("threshold_offset", cur_global))
+                target = float(d["proposed_offset"]) if d["samples"] >= self.AUTO_MIN_CAMERA_SAMPLES else new_global
+                new_cams[name] = {
+                    "samples": d["samples"],
+                    "confirmed": d["confirmed"],
+                    "false_alarm": d["false_alarm"],
+                    "threshold_offset": self._step(cur, target, int(missed.get(name, 0))),
+                }
+            changed = abs(new_global - cur_global) >= 0.005 or any(
+                abs(v["threshold_offset"] - float(cur_cams.get(k, {}).get("threshold_offset", cur_global))) >= 0.005
+                for k, v in new_cams.items()
+            )
+            if not changed:
+                return {"ok": True, "applied": False, "reason": "no_change"}
+            self.calibrator.recalibrate()  # refresh counts + store-local logistic head
+            with self.calibrator._lock:
+                cal = self.calibrator._calibration
+                cal["global_threshold_offset"] = new_global
+                cal["cameras"] = new_cams
+                cal["active"] = True
+                self.calibrator._save_calibration()
+                after = json.loads(json.dumps(cal))
+            rev = {
+                "revision_id": f"cal_{uuid.uuid4().hex[:8]}",
+                "utc": datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "actor": "otomatik",
+                "action": "auto_apply",
+                "reason": "Personel geri bildirimine göre sınırlı otomatik ayar (adım ±0,03)",
+                "before": before,
+                "after": after,
+            }
+            self._history.insert(0, rev)
+            self._save_history()
+            return {"ok": True, "applied": True, "revision_id": rev["revision_id"], "global_offset": new_global, "cameras": new_cams}
+
     def rollback(self, revision_id: Optional[str] = None, actor: str = "admin") -> Dict[str, Any]:
         """Revert active calibration back to the state BEFORE the chosen (or latest) revision."""
         with self._lock:

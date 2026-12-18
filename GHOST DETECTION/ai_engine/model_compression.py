@@ -278,13 +278,13 @@ def run_distill_prune_qat() -> Dict[str, Any]:
 
 
 def run_int8_retail_calibration(num_frames: int = 500) -> Dict[str, Any]:
-    """Static INT8 PTQ Calibration of `yolo26n-pose.onnx` using 500 real store CCTV frames."""
+    """Static INT8 PTQ Calibration of `yolov8n-pose.onnx` using 500 real store CCTV frames."""
     from onnxruntime.quantization import CalibrationDataReader, CalibrationMethod, QuantFormat, QuantType, quantize_static
 
-    src_onnx = ENGINE_DIR / "yolo26n-pose.onnx"
-    out_int8 = ENGINE_DIR / "yolo26n-pose_int8_calib.onnx"
+    src_onnx = ENGINE_DIR / "yolov8n-pose.onnx"
+    out_int8 = ENGINE_DIR / "yolov8n-pose_int8_calib.onnx"
     if not src_onnx.is_file():
-        return {"status": "skipped", "reason": "yolo26n-pose.onnx missing"}
+        return {"status": "skipped", "reason": "yolov8n-pose.onnx missing"}
 
     # Sample `num_frames` real retail frames across our downloaded store datasets
     vids: List[Path] = []
@@ -374,7 +374,7 @@ def export_fp16_tensorrt_if_cuda() -> Dict[str, Any]:
         from ultralytics import YOLO
 
         exported = []
-        for name in ("shoplifting_model.pt", "yolo26n-pose.pt", "yolo26n.pt"):
+        for name in ("shoplifting_model.pt", "yolov8n-pose.pt", "yolov8n-seg.pt"):
             p = ENGINE_DIR / name
             if p.is_file():
                 try:

@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -39,7 +40,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     video_duration_sec REAL DEFAULT 0.0,
     status TEXT DEFAULT 'pending',
     feedback_user TEXT DEFAULT '',
-    feedback_utc TEXT DEFAULT ''
+    feedback_utc TEXT DEFAULT '',
+    level TEXT DEFAULT 'alarm'
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_ts DESC);
 """
@@ -70,6 +72,8 @@ class AlertStore:
                     conn.execute("ALTER TABLE alerts ADD COLUMN feedback_user TEXT DEFAULT ''")
                 if "feedback_utc" not in cols:
                     conn.execute("ALTER TABLE alerts ADD COLUMN feedback_utc TEXT DEFAULT ''")
+                if "level" not in cols:
+                    conn.execute("ALTER TABLE alerts ADD COLUMN level TEXT DEFAULT 'alarm'")
 
     def save_alert(self, event: Dict[str, Any]) -> None:
         with self._lock, closing(self._connect()) as conn:
@@ -79,8 +83,8 @@ class AlertStore:
                     INSERT OR REPLACE INTO alerts (
                         id, created_ts, timestamp, camera_name, track_id, confidence, reason,
                         suspect_image_path, face_image_path, full_frame_path, video_path,
-                        video_status, video_duration_sec, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        video_status, video_duration_sec, status, level
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(event.get("id", "")),
@@ -97,17 +101,28 @@ class AlertStore:
                         str(event.get("video_status", "recording")),
                         float(event.get("video_duration_sec", 0.0)),
                         str(event.get("status", "pending")),
+                        str(event.get("level", "alarm")),
                     ),
                 )
 
     def update_video(self, alert_id: str, video_status: str, duration_sec: float = 0.0) -> None:
-        self._init_db()
         with self._lock, closing(self._connect()) as conn:
             with conn:
                 conn.execute(
                     "UPDATE alerts SET video_status = ?, video_duration_sec = ? WHERE id = ?",
                     (str(video_status), float(duration_sec), str(alert_id)),
                 )
+                row = conn.execute("SELECT video_path FROM alerts WHERE id = ?", (str(alert_id),)).fetchone()
+        # Staff often give feedback while the clip is still recording: archive it once it is ready.
+        clip = Path(row["video_path"] or "") if row is not None else Path("")
+        if clip.is_file():
+            for bucket in ("confirmed", "false_alarm"):
+                dest = self.feedback_dir / bucket / str(alert_id)
+                if dest.is_dir() and not (dest / clip.name).is_file():
+                    try:
+                        shutil.copy2(clip, dest / clip.name)
+                    except OSError:
+                        pass
 
     def load_recent(self, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock, closing(self._connect()) as conn:
@@ -165,7 +180,7 @@ class AlertStore:
         dest = self.feedback_dir / bucket / str(alert_id)
         dest.mkdir(parents=True, exist_ok=True)
         copied: List[str] = []
-        for key in ("full_frame_path", "suspect_image_path", "face_image_path", "video_path"):
+        for key in ("full_frame_path", "suspect_image_path", "video_path"):  # never face crops (KVKK)
             p = Path(info.get(key) or "")
             if p.is_file():
                 try:
@@ -186,6 +201,24 @@ class AlertStore:
             "archived_dir": str(dest.resolve()),
             "files": copied,
         }
+
+    def build_training_package(self, out_path: Path, extra_files: Optional[Dict[str, bytes]] = None) -> Dict[str, int]:
+        """Zip the staff-labelled feedback archive (clips, frames, meta) for model retraining."""
+        counts = {"confirmed": 0, "false_alarm": 0, "clips": 0}
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for bucket in ("confirmed", "false_alarm"):
+                root = self.feedback_dir / bucket
+                if not root.is_dir():
+                    continue
+                for case in sorted(p for p in root.iterdir() if p.is_dir()):
+                    counts[bucket] += 1
+                    for f in case.iterdir():
+                        if f.is_file() and not f.name.startswith("face_"):
+                            zf.write(f, f"{bucket}/{case.name}/{f.name}")
+                            counts["clips"] += int(f.suffix.lower() in (".mp4", ".avi"))
+            for name, data in (extra_files or {}).items():
+                zf.writestr(name, data)
+        return counts
 
     def cleanup(self) -> Dict[str, int]:
         """Delete raw alert media older than max_age_days or exceeding max_bytes. Never touches feedback/."""

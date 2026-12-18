@@ -5,6 +5,20 @@ plugins {
     id "com.google.gms.google-services"
 }
 
+// Release signing comes from android/key.properties (never committed):
+//   storeFile=/abs/path/ghost-release.jks
+//   storePassword=...
+//   keyAlias=ghost
+//   keyPassword=...
+// Without it a release build fails, unless -PallowDebugSigning=true is passed for local testing.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+def hasReleaseKeystore = keystorePropertiesFile.exists()
+def allowDebugSigning = project.hasProperty("allowDebugSigning") && project.property("allowDebugSigning") == "true"
+
 android {
     namespace = "com.ghostdetection.mobile"
     compileSdk = flutter.compileSdkVersion
@@ -25,9 +39,25 @@ android {
         multiDexEnabled true
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile = file(keystoreProperties["storeFile"])
+                storePassword = keystoreProperties["storePassword"]
+                keyAlias = keystoreProperties["keyAlias"]
+                keyPassword = keystoreProperties["keyPassword"]
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.release
+            } else if (allowDebugSigning) {
+                logger.warn("UYARI: Release APK debug anahtariyla imzalaniyor (yalnizca yerel test icin).")
+                signingConfig = signingConfigs.debug
+            }
             minifyEnabled false
             shrinkResources false
         }
@@ -46,4 +76,14 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def wantsRelease = graph.allTasks.any { it.name.toLowerCase().contains("release") && it.project == project }
+    if (wantsRelease && !hasReleaseKeystore && !allowDebugSigning) {
+        throw new GradleException(
+            "android/key.properties bulunamadi. Release APK icin gercek bir yukleme anahtari gerekir " +
+            "(bkz. app/build.gradle). Yerel test icin: flutter build apk --release -PallowDebugSigning=true"
+        )
+    }
 }

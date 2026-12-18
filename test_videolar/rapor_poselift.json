@@ -1,0 +1,686 @@
+{
+  "dataset": "PoseLift (real retail CCTV, 6 cameras) — independent of all training data",
+  "train_videos": 104,
+  "test_videos": 46,
+  "test_theft_videos": 40,
+  "test_normal_videos": 6,
+  "frame_positive_ratio": 0.3143,
+  "published_baselines_frame_auc": {
+    "STG-NF": 0.6746,
+    "TSGAD": 0.6335,
+    "GEPC": 0.6061
+  },
+  "signals": {
+    "stgcn": {
+      "frame_auc": 0.5735,
+      "threshold_from_train": 0.4415,
+      "train_video_fpr": 0.1058,
+      "test_theft_recall": "1/40",
+      "test_theft_recall_pct": 2.5,
+      "test_videos_with_false_alarm": "1/46"
+    },
+    "graph": {
+      "frame_auc": 0.5408,
+      "threshold_from_train": 0.7391,
+      "train_video_fpr": 0.1058,
+      "test_theft_recall": "1/40",
+      "test_theft_recall_pct": 2.5,
+      "test_videos_with_false_alarm": "0/46"
+    },
+    "max": {
+      "frame_auc": 0.5673,
+      "threshold_from_train": 0.7391,
+      "train_video_fpr": 0.1058,
+      "test_theft_recall": "1/40",
+      "test_theft_recall_pct": 2.5,
+      "test_videos_with_false_alarm": "0/46"
+    }
+  },
+  "seconds": 35.2,
+  "per_video": [
+    {
+      "video": "01_0222",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4078866243362427,
+        "graph": 0.5759999752044678,
+        "max": 0.5759999752044678
+      },
+      "max_outside_theft": {
+        "stgcn": 0.40997314453125,
+        "graph": 0.6355999708175659,
+        "max": 0.6355999708175659
+      }
+    },
+    {
+      "video": "01_0225",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4356894791126251,
+        "graph": 0.5001999735832214,
+        "max": 0.5001999735832214
+      },
+      "max_outside_theft": {
+        "stgcn": 0.43784743547439575,
+        "graph": 0.3440000116825104,
+        "max": 0.43784743547439575
+      }
+    },
+    {
+      "video": "01_0240",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4027104079723358,
+        "graph": 0.5950999855995178,
+        "max": 0.5950999855995178
+      },
+      "max_outside_theft": {
+        "stgcn": 0.40253618359565735,
+        "graph": 0.588100016117096,
+        "max": 0.588100016117096
+      }
+    },
+    {
+      "video": "01_0242",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.42918017506599426,
+        "graph": 0.274399995803833,
+        "max": 0.42918017506599426
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4285266697406769,
+        "graph": 0.24160000681877136,
+        "max": 0.4285266697406769
+      }
+    },
+    {
+      "video": "01_0245",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4188310503959656,
+        "graph": 0.37869998812675476,
+        "max": 0.4188310503959656
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41694992780685425,
+        "graph": 0.45899999141693115,
+        "max": 0.45899999141693115
+      }
+    },
+    {
+      "video": "01_0251",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.42452868819236755,
+        "graph": 0.3418999910354614,
+        "max": 0.42452868819236755
+      },
+      "max_outside_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      }
+    },
+    {
+      "video": "01_0257",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.3982587158679962,
+        "graph": 0.6689000129699707,
+        "max": 0.6689000129699707
+      },
+      "max_outside_theft": {
+        "stgcn": 0.39755478501319885,
+        "graph": 0.5874999761581421,
+        "max": 0.5874999761581421
+      }
+    },
+    {
+      "video": "01_0272",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41223031282424927,
+        "graph": 0.5831999778747559,
+        "max": 0.5831999778747559
+      }
+    },
+    {
+      "video": "01_0273",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.41137826442718506,
+        "graph": 0.46470001339912415,
+        "max": 0.46470001339912415
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41610145568847656,
+        "graph": 0.40450000762939453,
+        "max": 0.41610145568847656
+      }
+    },
+    {
+      "video": "01_0282",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.39909106492996216,
+        "graph": 0.5042999982833862,
+        "max": 0.5042999982833862
+      },
+      "max_outside_theft": {
+        "stgcn": 0.3984123766422272,
+        "graph": 0.5042999982833862,
+        "max": 0.5042999982833862
+      }
+    },
+    {
+      "video": "01_0293",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.40347692370414734,
+        "graph": 0.2727000117301941,
+        "max": 0.40347692370414734
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4041421413421631,
+        "graph": 0.2727000117301941,
+        "max": 0.4041421413421631
+      }
+    },
+    {
+      "video": "02_0216",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4118391275405884,
+        "graph": 0.5773000121116638,
+        "max": 0.5773000121116638
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41561418771743774,
+        "graph": 0.5026000142097473,
+        "max": 0.5026000142097473
+      }
+    },
+    {
+      "video": "02_0270",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.39882487058639526,
+        "graph": 0.5149999856948853,
+        "max": 0.5149999856948853
+      },
+      "max_outside_theft": {
+        "stgcn": 0.3987608551979065,
+        "graph": 0.5152000188827515,
+        "max": 0.5152000188827515
+      }
+    },
+    {
+      "video": "02_0290",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4105011820793152,
+        "graph": 0.4643999934196472,
+        "max": 0.4643999934196472
+      }
+    },
+    {
+      "video": "02_0305",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.427749902009964,
+        "graph": 0.6729999780654907,
+        "max": 0.6729999780654907
+      }
+    },
+    {
+      "video": "02_0310",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.42838743329048157,
+        "graph": 0.6055999994277954,
+        "max": 0.6055999994277954
+      }
+    },
+    {
+      "video": "02_0311",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      }
+    },
+    {
+      "video": "02_0313",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4021073877811432,
+        "graph": 0.4738999903202057,
+        "max": 0.4738999903202057
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4021073877811432,
+        "graph": 0.47510001063346863,
+        "max": 0.47510001063346863
+      }
+    },
+    {
+      "video": "02_0314",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4074001908302307,
+        "graph": 0.3743000030517578,
+        "max": 0.4074001908302307
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4074001908302307,
+        "graph": 0.3774000108242035,
+        "max": 0.4074001908302307
+      }
+    },
+    {
+      "video": "02_0316",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      }
+    },
+    {
+      "video": "02_0325",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4046034812927246,
+        "graph": 0.28369998931884766,
+        "max": 0.4046034812927246
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4060744643211365,
+        "graph": 0.06509999930858612,
+        "max": 0.4060744643211365
+      }
+    },
+    {
+      "video": "03_0219",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.41220974922180176,
+        "graph": 0.6055999994277954,
+        "max": 0.6055999994277954
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4311366677284241,
+        "graph": 0.6136999726295471,
+        "max": 0.6136999726295471
+      }
+    },
+    {
+      "video": "03_0247",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.43328994512557983,
+        "graph": 0.6664000153541565,
+        "max": 0.6664000153541565
+      }
+    },
+    {
+      "video": "03_0248",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.40901362895965576,
+        "graph": 0.5981000065803528,
+        "max": 0.5981000065803528
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4117704927921295,
+        "graph": 0.10779999941587448,
+        "max": 0.4117704927921295
+      }
+    },
+    {
+      "video": "03_0260",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.42019638419151306,
+        "graph": 0.576200008392334,
+        "max": 0.576200008392334
+      },
+      "max_outside_theft": {
+        "stgcn": 0.423334002494812,
+        "graph": 0.5672000050544739,
+        "max": 0.5672000050544739
+      }
+    },
+    {
+      "video": "03_0262",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.41092705726623535,
+        "graph": 0.5895000100135803,
+        "max": 0.5895000100135803
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41092705726623535,
+        "graph": 0.5895000100135803,
+        "max": 0.5895000100135803
+      }
+    },
+    {
+      "video": "03_0265",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.41705435514450073,
+        "graph": 0.6155999898910522,
+        "max": 0.6155999898910522
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4172587990760803,
+        "graph": 0.5954999923706055,
+        "max": 0.5954999923706055
+      }
+    },
+    {
+      "video": "03_0267",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.42494481801986694,
+        "graph": 0.5579000115394592,
+        "max": 0.5579000115394592
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4194015860557556,
+        "graph": 0.5109999775886536,
+        "max": 0.5109999775886536
+      }
+    },
+    {
+      "video": "03_0276",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.40438538789749146,
+        "graph": 0.5910999774932861,
+        "max": 0.5910999774932861
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4041406214237213,
+        "graph": 0.5910999774932861,
+        "max": 0.5910999774932861
+      }
+    },
+    {
+      "video": "03_0285",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.42288917303085327,
+        "graph": 0.569599986076355,
+        "max": 0.569599986076355
+      },
+      "max_outside_theft": {
+        "stgcn": 0.42398345470428467,
+        "graph": 0.569599986076355,
+        "max": 0.569599986076355
+      }
+    },
+    {
+      "video": "03_0287",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.39552029967308044,
+        "graph": 0.49390000104904175,
+        "max": 0.49390000104904175
+      },
+      "max_outside_theft": {
+        "stgcn": 0.39552029967308044,
+        "graph": 0.49390000104904175,
+        "max": 0.49390000104904175
+      }
+    },
+    {
+      "video": "03_0296",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4065977931022644,
+        "graph": 0.38909998536109924,
+        "max": 0.4065977931022644
+      },
+      "max_outside_theft": {
+        "stgcn": 0.40623030066490173,
+        "graph": 0.4083000123500824,
+        "max": 0.4083000123500824
+      }
+    },
+    {
+      "video": "04_0213",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4276730418205261,
+        "graph": 0.5306000113487244,
+        "max": 0.5306000113487244
+      },
+      "max_outside_theft": {
+        "stgcn": 0.43136829137802124,
+        "graph": 0.6820999979972839,
+        "max": 0.6820999979972839
+      }
+    },
+    {
+      "video": "04_0234",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4115369915962219,
+        "graph": 0.7522000074386597,
+        "max": 0.7522000074386597
+      },
+      "max_outside_theft": {
+        "stgcn": 0.40959274768829346,
+        "graph": 0.6499000191688538,
+        "max": 0.6499000191688538
+      }
+    },
+    {
+      "video": "04_0237",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4323487877845764,
+        "graph": 0.5769000053405762,
+        "max": 0.5769000053405762
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41814202070236206,
+        "graph": 0.5343000292778015,
+        "max": 0.5343000292778015
+      }
+    },
+    {
+      "video": "04_0301",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4090382754802704,
+        "graph": 0.6485000252723694,
+        "max": 0.6485000252723694
+      }
+    },
+    {
+      "video": "04_0302",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.40994054079055786,
+        "graph": 0.6844000220298767,
+        "max": 0.6844000220298767
+      },
+      "max_outside_theft": {
+        "stgcn": 0.40957391262054443,
+        "graph": 0.5493000149726868,
+        "max": 0.5493000149726868
+      }
+    },
+    {
+      "video": "04_0308",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.40049177408218384,
+        "graph": 0.5993000268936157,
+        "max": 0.5993000268936157
+      },
+      "max_outside_theft": {
+        "stgcn": 0.3980849087238312,
+        "graph": 0.5806000232696533,
+        "max": 0.5806000232696533
+      }
+    },
+    {
+      "video": "04_0319",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.41470572352409363,
+        "graph": 0.3573000133037567,
+        "max": 0.41470572352409363
+      },
+      "max_outside_theft": {
+        "stgcn": 0.41470572352409363,
+        "graph": 0.3573000133037567,
+        "max": 0.41470572352409363
+      }
+    },
+    {
+      "video": "05_0228",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4202106297016144,
+        "graph": 0.46209999918937683,
+        "max": 0.46209999918937683
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4184914231300354,
+        "graph": 0.4691999852657318,
+        "max": 0.4691999852657318
+      }
+    },
+    {
+      "video": "05_0231",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4224167764186859,
+        "graph": 0.4796999990940094,
+        "max": 0.4796999990940094
+      },
+      "max_outside_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      }
+    },
+    {
+      "video": "05_0254",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4286365211009979,
+        "graph": 0.12229999899864197,
+        "max": 0.4286365211009979
+      }
+    },
+    {
+      "video": "05_0298",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.4157602787017822,
+        "graph": 0.3824999928474426,
+        "max": 0.4157602787017822
+      }
+    },
+    {
+      "video": "05_0299",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      },
+      "max_outside_theft": {
+        "stgcn": 0.0,
+        "graph": 0.0,
+        "max": 0.0
+      }
+    },
+    {
+      "video": "06_0112",
+      "theft": false,
+      "max_in_theft": {
+        "stgcn": null,
+        "graph": null,
+        "max": null
+      },
+      "max_outside_theft": {
+        "stgcn": 0.42004382610321045,
+        "graph": 0.600600004196167,
+        "max": 0.600600004196167
+      }
+    },
+    {
+      "video": "06_0279",
+      "theft": true,
+      "max_in_theft": {
+        "stgcn": 0.4468078911304474,
+        "graph": 0.6191999912261963,
+        "max": 0.6191999912261963
+      },
+      "max_outside_theft": {
+        "stgcn": 0.44716328382492065,
+        "graph": 0.5446000099182129,
+        "max": 0.5446000099182129
+      }
+    }
+  ]
+}

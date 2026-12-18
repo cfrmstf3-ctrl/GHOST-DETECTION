@@ -98,7 +98,7 @@ class _CasesHistoryScreenState extends State<CasesHistoryScreen> {
                   ],
                 ),
               ),
-              if (al.isVideoReady) LoopingClipPlayer(url: widget.client.clipUrl(al.id)),
+              if (al.isVideoReady) LoopingClipPlayer(url: widget.client.clipUrl(al.id), headers: widget.client.authHeaders),
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: SizedBox(

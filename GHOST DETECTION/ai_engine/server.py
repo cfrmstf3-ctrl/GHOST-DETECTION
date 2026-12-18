@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -34,39 +35,22 @@ from app_storage import ConfigStore, ensure_data_dirs, get_engine_logger, load_o
 from auth_rbac import RBACAuditManager
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
+from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras
 from detector import ShopliftingDetector
 from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
+from license_manager import LicenseLedger
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
 from routers import admin_router, health_router, incidents_router, setup_router
-from server_state import is_loopback_request, state
+from server_state import state
 from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
 from video_lab import VideoLabManager
 
 WEB_UI_DIR = Path(__file__).resolve().parent / "web_ui"
-
-
-def _asset_version() -> str:
-    """Cache-busting token for web assets: app version + newest asset mtime. Changes on every
-    release and on every local edit, so browsers never run a stale UI after an update."""
-    newest = 0.0
-    for name in ("style.css", "app.js", "qr.js"):
-        fp = WEB_UI_DIR / name
-        if fp.is_file():
-            newest = max(newest, fp.stat().st_mtime)
-    return f"{APP_VERSION}-{int(newest)}"
-
-
-def _serve_html(filename: str, fallback: str) -> Any:
-    p = WEB_UI_DIR / filename
-    if not p.is_file():
-        return HTMLResponse(fallback)
-    html = p.read_text(encoding="utf-8").replace("__ASSETV__", _asset_version())
-    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
 
 _MOBILE_ALLOWED_PREFIXES = (
     "/mobile",
@@ -77,6 +61,8 @@ _MOBILE_ALLOWED_PREFIXES = (
     "/api/cases",
 )
 
+_MEDIA_TICKET_PREFIXES = ("/media/alert/", "/clips/")
+
 _PUBLIC_PATHS = (
     "/health",
     "/mobile",
@@ -85,14 +71,24 @@ _PUBLIC_PATHS = (
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
-    "/api/auth/bootstrap",
     "/api/auth/change-password",
     "/api/admin/fleet/heartbeat",
 )
 
 
 def _is_loopback(request_or_ws: Any) -> bool:
-    return is_loopback_request(request_or_ws)
+    try:
+        host = request_or_ws.client.host if request_or_ws.client else ""
+    except AttributeError:
+        host = ""
+    # Note: traffic arriving through local cloudflared tunnel has CF-Connecting-IP / X-Forwarded-For
+    try:
+        hdrs = request_or_ws.headers
+        if hdrs.get("cf-connecting-ip") or hdrs.get("cf-ray"):
+            return False
+    except AttributeError:
+        pass
+    return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
 
 
 @asynccontextmanager
@@ -105,6 +101,7 @@ async def lifespan(app: FastAPI):
     state.config_store = ConfigStore()
     state.device_mgr = PairedDeviceManager(state.data_dirs["config"])
     state.rbac = RBACAuditManager(state.data_dirs["config"], logger=state.logger)
+    state.license_ledger = LicenseLedger(state.data_dirs["config"], logger=state.logger)
     state.backup_mgr = BackupRestoreManager(data_root=state.data_dirs["root"], logger=state.logger)
     state.missed_store = MissedEventStore(state.data_dirs["config"])
     state.fleet_mgr = MultiStoreFleetManager(state.data_dirs["config"], logger=state.logger)
@@ -116,26 +113,22 @@ async def lifespan(app: FastAPI):
     saved = state.config_store.load()
     no_auto = os.environ.get("GHOST_NO_AUTOSTART", "0").strip() == "1"
 
-    if not no_auto and saved.get("cloudflare_tunnel_enabled", True) and state.tunnel_mgr.find_binary():
-        state.tunnel_mgr.start(
-            state.active_port,
-            str(saved.get("cloudflare_tunnel_token", "")),
-            str(saved.get("cloudflare_custom_url", "")),
-        )
+    if not no_auto:
+        # Remote tunnel is opened only once setup is complete and the admin password is set.
+        if not state.maybe_start_tunnel():
+            state.logger.info("Uzaktan erisim tuneli baslatilmadi (kurulum tamamlanmadi veya kapali).")
 
     if not state.config_store.path.is_file():
         rec = state.hw_profile_cache.get("recommended_profile", "balanced")
         saved = state.config_store.merge_partial({"performance_profile": rec})
         state.logger.info("Ilk kurulum donanim testi: %s -> profil=%s", state.hw_profile_cache.get("cpu_name"), rec)
 
-    if not no_auto and not saved.get("cameras_discovered", False):
+    first_scan_pending = not no_auto and not saved.get("cameras_discovered", False)
+    if first_scan_pending:
         found = discover_local_cameras(max_index=8, timeout_sec=1.5)
         if found:
-            saved["source"] = found[0]["source"]
-            saved["camera_name"] = found[0]["name"]
-            if len(found) > 1:
-                saved["extra_cameras"] = "\n".join(f"{c['name']} | {c['source']}" for c in found[1:])
-            state.logger.info("Otomatik kamera taramasi: %d kamera bulundu", len(found))
+            saved, _ = merge_into_config(saved, found, replace=True)
+            state.logger.info("Otomatik kamera taramasi: %d yerel kamera bulundu", len(found))
         saved["cameras_discovered"] = True
         saved["first_run_done"] = True
         state.config_store.save(saved)
@@ -152,8 +145,38 @@ async def lifespan(app: FastAPI):
         logger=state.logger,
     )
 
-    if not no_auto:
+    state.autostart_enabled = not no_auto
+    lic_state = state.apply_license_state()
+    if not no_auto and lic_state["active"]:
         state.detector.start()
+    elif not lic_state["active"]:
+        state.logger.warning("Lisans aktif degil (%s); analiz baslatilmadi.", lic_state["reason"])
+
+    if first_scan_pending:
+        # Network cameras/NVRs that stream without a password are connected in the background so
+        # the service boots instantly; password-protected ones are added in the setup wizard.
+        def _first_run_network_scan() -> None:
+            try:
+                res = find_all_cameras(include_local=False)
+                if res["cameras"] and state.config_store is not None and state.detector is not None:
+                    cfg, added = merge_into_config(state.config_store.load(), res["cameras"])
+                    merged = state.config_store.save(cfg)
+                    state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+                    state.logger.info("Ilk acilis ag taramasi: %d kamera eklendi", added)
+            except Exception as exc:  # background best-effort; never blocks boot
+                state.logger.warning("Ilk acilis ag kamera taramasi basarisiz: %s", exc)
+
+        threading.Thread(target=_first_run_network_scan, daemon=True, name="first-run-camera-scan").start()
+
+    async def _license_watchdog() -> None:
+        while True:
+            await asyncio.sleep(3600)
+            try:
+                state.apply_license_state()
+            except Exception as exc:
+                state.logger.warning("Lisans kontrolu yapilamadi: %s", exc)
+
+    license_task = asyncio.create_task(_license_watchdog())
 
     def _on_heartbeat(payload: dict) -> Optional[bool]:
         payload["tunnel_url"] = state.tunnel_mgr.public_url if (state.tunnel_mgr and state.tunnel_mgr.running) else ""
@@ -177,6 +200,7 @@ async def lifespan(app: FastAPI):
     )
     state.ops_scheduler.start()
     yield
+    license_task.cancel()
     if state.ops_scheduler is not None:
         state.ops_scheduler.stop()
     if state.tunnel_mgr is not None:
@@ -195,11 +219,6 @@ async def edge_auth_middleware(request: Request, call_next):
     is_local = _is_loopback(request)
 
     if path in _PUBLIC_PATHS or path.startswith("/web_assets/"):
-        return await call_next(request)
-
-    # The live <img> is requested with the page. On the store PC it must not wait for a cookie,
-    # or the browser draws a broken-camera icon while the camera itself is open.
-    if is_local and path in ("/video_feed", "/snapshot.jpg"):
         return await call_next(request)
 
     if path in ("/", "/setup"):
@@ -222,22 +241,25 @@ async def edge_auth_middleware(request: Request, call_next):
 
     admin_tok = (
         request.headers.get("X-Ghost-Token")
-        or request.query_params.get("token")
         or (request.cookies.get("ghost_admin") if is_local else None)
     )
     if state.check_admin_token(admin_tok):
         return await call_next(request)
 
-    if state.get_rbac_session(request) is not None:
+    rbac_sess = state.get_rbac_session(request)
+    if rbac_sess is not None and not rbac_sess.get("must_change_password"):
         return await call_next(request)
 
-    dev_tok = (
-        request.headers.get("X-Device-Token")
-        or request.query_params.get("device_token")
-        or request.cookies.get("ghost_device")
-    )
+    dev_tok = request.headers.get("X-Device-Token") or request.cookies.get("ghost_device")
     if dev_tok and any(path.startswith(pref) for pref in _MOBILE_ALLOWED_PREFIXES):
         if state.check_device_token(dev_tok) is not None:
+            return await call_next(request)
+
+    # <video>/<img> tags cannot send headers: they use a short-lived, device-scoped ticket instead
+    # of the long-lived device token, so proxy/history logs never capture a reusable credential.
+    ticket = request.query_params.get("ticket")
+    if ticket and request.method == "GET" and any(path.startswith(pref) for pref in _MEDIA_TICKET_PREFIXES):
+        if state.device_mgr is not None and state.device_mgr.verify_media_ticket(ticket) is not None:
             return await call_next(request)
 
     return JSONResponse({"ok": False, "error": "Yetkisiz istek"}, status_code=401)
@@ -256,17 +278,26 @@ async def web_root():
         cfg = state.config_store.load()
         if not cfg.get("setup_completed", False):
             return RedirectResponse(url="/setup", status_code=302)
-    return _serve_html("index.html", "<h2>Ghost Detection Pro AI Engine Aktif</h2>")
+    idx = WEB_UI_DIR / "index.html"
+    if idx.is_file():
+        return FileResponse(str(idx), media_type="text/html; charset=utf-8")
+    return HTMLResponse("<h2>Ghost Detection Pro AI Engine Aktif</h2>")
 
 
 @app.get("/setup")
 async def web_setup():
-    return _serve_html("setup.html", "<h2>Kurulum Sihirbazı Yükleniyor...</h2>")
+    p = WEB_UI_DIR / "setup.html"
+    if p.is_file():
+        return FileResponse(str(p), media_type="text/html; charset=utf-8")
+    return HTMLResponse("<h2>Kurulum Sihirbazı Yükleniyor...</h2>")
 
 
 @app.get("/mobile")
 async def web_mobile():
-    return _serve_html("mobile.html", "<h2>Ghost Detection Personel Bildirim Ekranı</h2>")
+    p = WEB_UI_DIR / "mobile.html"
+    if p.is_file():
+        return FileResponse(str(p), media_type="text/html; charset=utf-8")
+    return HTMLResponse("<h2>Ghost Detection Personel Bildirim Ekranı</h2>")
 
 
 @app.get("/manifest.json")
@@ -290,50 +321,47 @@ async def web_asset(filename: str):
         else "image/x-icon" if safe.endswith(".ico")
         else "application/octet-stream"
     )
-    # Code assets (js/css) must revalidate so a software update never leaves a stale UI cached in the
-    # browser; images keep a short cache. FileResponse adds ETag/Last-Modified for cheap 304s.
-    revalidate = safe.endswith((".js", ".css"))
-    headers = {"Cache-Control": "no-cache, must-revalidate" if revalidate else "public, max-age=86400"}
-    return FileResponse(str(p), media_type=media, headers=headers)
+    return FileResponse(str(p), media_type=media)
 
 
 @app.get("/video_feed")
 async def video_feed(camera: Optional[str] = Query(default=None)):
     async def frame_generator():
-        # Push every new JPEG once, as soon as it exists (live view runs at camera FPS, up to 30).
-        # A frame that has not changed is re-sent every 2 s only to keep proxies from closing the stream.
-        last = None
-        last_sent = 0.0
+        boundary = b"frame"
         while True:
-            jpg = state.detector.get_latest_jpeg(camera) if state.detector is not None else None
-            now = time.monotonic()
-            if jpg and (jpg is not last or (now - last_sent) >= 2.0):
-                last = jpg
-                last_sent = now
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
-                    + jpg
-                    + b"\r\n"
-                )
-            await asyncio.sleep(0.008)
+            if state.detector is not None:
+                jpg = state.detector.get_latest_jpeg(camera)
+                if jpg:
+                    yield (
+                        b"--" + boundary + b"\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Cache-Control: no-cache\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                        + jpg
+                        + b"\r\n"
+                    )
+            await asyncio.sleep(0.10)
 
-    return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame")
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
+    return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)
 
 
 @app.get("/snapshot.jpg")
 async def snapshot(camera: Optional[str] = Query(default=None)):
     jpg = state.detector.get_latest_jpeg(camera) if state.detector else None
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
     if not jpg:
-        return StreamingResponse(iter([b""]), media_type="image/jpeg")
-    return StreamingResponse(iter([jpg]), media_type="image/jpeg")
+        return StreamingResponse(iter([b""]), media_type="image/jpeg", headers=headers)
+    return StreamingResponse(iter([jpg]), media_type="image/jpeg", headers=headers)
 
 
 @app.websocket("/ws/mobile")
 async def ws_mobile(websocket: WebSocket):
-    tok = websocket.headers.get("x-device-token") or websocket.query_params.get("device_token") or websocket.cookies.get("ghost_device")
+    tok = websocket.headers.get("x-device-token") or websocket.cookies.get("ghost_device")
     dev = state.check_device_token(tok)
+    if dev is None and state.device_mgr is not None:
+        # Browsers cannot set WebSocket headers -> short-lived ticket from POST /api/mobile/ticket.
+        dev = state.device_mgr.verify_media_ticket(websocket.query_params.get("ticket"))
     if dev is None:
         await websocket.close(code=1008)
         return
@@ -351,7 +379,8 @@ async def ws_mobile(websocket: WebSocket):
                     "type": "init",
                     "store_name": store_name,
                     "device_name": dev["name"],
-                    "alerts": state.detector.alerts_history[:30] if state.detector else [],
+                    "alerts": [a for a in state.detector.alerts_history if a.get("level", "alarm") != "suspect"][:30]
+                    if state.detector else [],
                 },
                 ensure_ascii=False,
             )
@@ -373,11 +402,11 @@ async def ws_alerts(websocket: WebSocket):
     is_local = _is_loopback(websocket)
     provided = (
         websocket.headers.get("x-ghost-token")
-        or websocket.query_params.get("token")
         or (websocket.cookies.get("ghost_admin") if is_local else None)
     )
     rbac_tok = websocket.headers.get("x-rbac-token") or websocket.cookies.get("ghost_rbac")
-    authed = state.check_admin_token(provided) or (state.rbac is not None and state.rbac.verify_session(rbac_tok) is not None)
+    rbac_sess = state.rbac.verify_session(rbac_tok) if state.rbac is not None else None
+    authed = state.check_admin_token(provided) or (rbac_sess is not None and not rbac_sess.get("must_change_password"))
     if not authed:
         await websocket.close(code=1008)
         return

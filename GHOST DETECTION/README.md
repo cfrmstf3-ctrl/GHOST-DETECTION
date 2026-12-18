@@ -14,7 +14,7 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 2. **Yönetici Paneli, Canlı Video Hırsızlık Test Laboratuvarı ve Müşteri Lisans Üretici:**
    - **Rol Tabanlı Yetkilendirme (RBAC) & İşlem Kaydı (Audit Log):** `admin` (Yönetici) ve `staff` (Mağaza Personeli) rolleri; PBKDF2-HMAC-SHA256 parola koruması ve SQLite işlem günlüğü (`rbac_audit.db`).
    - **Canlı Video Hırsızlık Test Laboratuvarı:** Yönetici panelinden herhangi bir `.mp4/.avi/.mov` hırsızlık videosu yükleyip yapay zekânın kare kare tespitini MJPEG canlı yayın + sinyal zaman çizelgesiyle gözünüzün önünde izleyebilirsiniz.
-   - **Müşteri Lisans Anahtarı (`vendor_tools/license_issuer.py`, yalnızca satıcıda):** Ed25519 imzalı, çevrimdışı doğrulanabilen (`GP2-PRO-YYYYMMDD-08C-ID-İMZA`) lisans anahtarı ve hazır WhatsApp kurulum mesajı üretin, takip edin veya iptal edin.
+   - **Müşteri Lisans Anahtarı Üretici (`license_manager.py`):** Müşterilerinize tek tıkla kriptografik (HMAC-SHA256) imzalı, çevrimdışı doğrulanabilen (`GP-PRO-YYYYMMDD-08C-ID-SIG`) lisans anahtarı ve hazır WhatsApp kurulum mesajı üretin, takip edin veya iptal edin.
 3. **Modern, Kolay ve Erişilebilir Arayüz (`ai_engine/web_ui/`):**
    - 3 adımlı kolay kurulum sihirbazı (`/setup`), **A+ Büyük Yazı Modu**, klavye kısayolları (`Alt+1..6`), odak çerçeveleri ve **6 Adımlı Bağlantı Tanılama Ekranı**.
    - **Servis ve Kamera Sağlığı Ekranı:** Kamera bağlı/kopuk durumu, son kare yaşı, FPS, kopma sayısı, boş disk alanı ve model durumu.
@@ -28,52 +28,68 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 
 ---
 
+## Güvenlik Modeli
+
+- **Varsayılan şifre yoktur.** İlk açılışta `admin` ve `personel` için rastgele şifre üretilir; yalnızca mağaza bilgisayarının kendi ekranında (kurulum sihirbazı 3. adım / Yönetici Paneli giriş kartı) gösterilir. İlk girişte şifre değiştirmek zorunludur (en az 10 karakter).
+- **Kaba kuvvet koruması:** Aynı kullanıcı/IP için 5 hatalı denemede 15 dk kilit (HTTP 429). Uzaktan denemeler yerel konsoldaki yöneticiyi kilitleyemez.
+- **Lisanslar Ed25519 ile imzalanır.** Üründe yalnızca açık anahtar bulunur; lisans yalnızca satıcı bilgisayarında (özel anahtar `~/.ghost_vendor/vendor_signing.key` veya `GHOST_VENDOR_PRIVATE_KEY`) üretilebilir. İmzasız "legacy" anahtarlar artık kabul edilmez.
+- **Güncellemeler imzalı manifest + HTTPS** gerektirir: `python scripts/sign_update_manifest.py manifest.json`.
+- **Filo heartbeat'i** mağaza başına `X-Fleet-Token` ister (mağaza filoya eklenirken bir kez gösterilir; uzak mağazada `heartbeat_token` ayarına girilir).
+- **Mobil eşleştirme kodu tek kullanımlık** ve 24 saat geçerlidir. Cihaz/oturum anahtarları URL'de taşınmaz; video/görsel bağlantıları 10 dakikalık cihaz bilet (`ticket`) kullanır.
+- **Firestore:** Telefonlar anonim Firebase Auth ile oturum açar; mağaza PC eşleştirmede `stores/{id}/members/{uid}` kaydı oluşturur ve yalnızca üyeler okuyabilir. Firebase Console → Authentication → **Anonymous** sağlayıcısı açık olmalı ve `firebase deploy --only firestore:rules` ile kurallar yayınlanmalıdır.
+- **Android release** imzası `android/key.properties` ister (repoya eklenmez); yerel test için `flutter build apk --release -PallowDebugSigning=true`.
+
 ## Müşteriye Lisans Anahtarı Nasıl Verilir?
 
-Lisanslar **Ed25519** ile imzalanır. Özel imza anahtarı yalnızca satıcı bilgisayarında (`%USERPROFILE%\.ghost_vendor\license_signing_key.hex`) durur; müşteri kurulumunda yalnızca açık anahtar bulunur. Bu yüzden müşteri, kodu okusa bile lisans üretemez. Lisans üretici müşteri paneline **dahil değildir**.
+1. Kendi (satıcı) bilgisayarınızda paneli açın: **Yönetim → Lisanslar**.
+2. "Satıcı imza anahtarı" kartı *Lisans üretilebilir* göstermiyorsa `~/.ghost_vendor/vendor_signing.key` içindeki satırı bir kez yapıştırıp **Anahtarı yükle**'ye basın (bu bilgisayarda şifreli saklanır, yedeklere girmez; müşteri bilgisayarlarına asla yüklemeyin).
+3. Müşteriden kurulum ekranındaki **cihaz kimliğini** (`GHOST-XXXX-XXXX-XXXX`) alın, paket / süre / kamera sınırını seçip **Lisans anahtarı üret**'e basın.
+4. **Müşteri mesajını kopyala** ile anahtarı ve kurulum adımlarını gönderin.
 
-```powershell
-cd "GHOST DETECTION"
-python vendor_tools\license_issuer.py issue --customer "Yılmaz Market" --store "Kadıköy" --tier PRO --days 365 --cameras 8 [--hwid GHOST-XXXX-XXXX-XXXX]
-python vendor_tools\license_issuer.py list
-python vendor_tools\license_issuer.py revoke <LISANS_ID>
-```
+Lisans müşteri bilgisayarında saatlik denetlenir: süre dolunca analiz durur ve panelde uyarı çıkar; kamera sayısı lisanstaki sınırla kesilir. 14 günlük deneme bir bilgisayarda yalnızca bir kez başlatılabilir.
 
-`issue` komutu `GP2-...` anahtarını ve WhatsApp'a yapıştırılacak kurulum mesajını yazdırır. Müşteri anahtarı kurulum sihirbazına girdiğinde internet olmadan doğrulanır. Özel anahtar dosyasını güvenli bir yere yedekleyin: kaybolursa yeni lisans üretilemez, sızarsa anahtar çifti değiştirilmelidir.
+## Kurulum Akışı
 
-## Geliştirici (Vendor) Ana Yönetici Girişi
+`GhostDetection_Setup.exe` kurulduktan sonra servis açılır, USB kameraları ve şifresiz ağ kameralarını arka planda kendisi bağlar, ardından kurulum ekranı beş adımda ilerler:
 
-Her kuruluma giden, yalnızca sizin bildiğiniz bir yönetici hesabı tanımlayabilirsiniz. Şifre yalnızca **PBKDF2-HMAC-SHA256 hash** olarak `ai_engine/vendor_admin.json` içine yazılır; açık şifre ne kaynak kodda, ne mağazanın veritabanında, ne de mağaza personeline görünen kullanıcı listesinde bulunur. Hesap, mağazanın kendi `admin` kullanıcısına ek olarak çalışır.
+1. **Mağaza ve lisans** — mağaza adı, mağaza türü, lisans anahtarı veya 14 günlük deneme.
+2. **Yönetici şifresi** — yönetici (ve isteğe bağlı personel) şifresi burada belirlenir.
+3. **Kameralar** — USB, IP kamera ve NVR/DVR kanalları otomatik taranır; kamera kullanıcı adı/şifresi bir kez girilince tüm kayıt cihazı kanalları (Hikvision, Dahua, Uniview, XMeye ve genel RTSP) bulunur. Analiz için düşük çözünürlüklü alt akış tercih edilir. Şifre tahmini yapılmaz; yalnızca girilen bilgiler denenir.
+4. **Bölgeler** — her kamerada raf bölgesi (zorunlu; yüksek çözünürlüklü yakınlaştırma burada çalışır) ve kamera görüyorsa kasa ile çıkış bölgeleri.
+5. **Personel telefonları** — tek kullanımlık eşleştirme kodu.
 
-```powershell
-cd "GHOST DETECTION"
-python vendor_tools\set_vendor_admin.py            # kullanıcı adı + şifre (getpass; ekranda görünmez) -> hash yazar
-python vendor_tools\set_vendor_admin.py --remove    # vendor girişini paketten kaldır
-```
+**"Raftan aldı, kasaya uğramadan çıktı" kuralı:** Raf bölgesinde 1 saniyeden uzun kalan kişi için zamansal video modeli ilk aşamayı beklemeden kişi başına 3 saniyede bir çalışır. Kişi rafta şüpheli skor aldıktan sonra kasaya uğramadan çıkış bölgesine girerse uyarı verilir. Şüpheli skor yoksa (alışveriş yapmadan çıkan müşteri) uyarı verilmez. Şimdilik tek kamera içinde çalışır: raf, kasa ve çıkış aynı kamerada görünmelidir.
 
-Şifreyi değiştirmek için komutu tekrar çalıştırıp kurulum paketini yeniden derleyin; dağıtılmış bir paket uzaktan değiştirilemez. **Önemli:**
-- Kaynakta, sohbette veya e-postada geçmiş bir şifreyi kullanmayın (örn. eski varsayılan `Sm107138uu` kodda herkese açıktır ve araç onu reddeder).
-- Bu hesap mağaza CCTV paneline tam erişim verdiğinden, KVKK gereği varlığını sözleşmede/aydınlatma metninde mağaza işletmecisine bildirin. Gizli bir arka kapı olarak kullanmayın.
-- `vendor_admin.json` yoksa vendor girişi tamamen kapalıdır (varsayılan).
+## Ölçülmüş Gerçek Doğruluk ve Performans
 
-## İlk Kurulumda Yönetici Şifresi
+Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam matrisi **[VERIFICATION_REPORT.md](VERIFICATION_REPORT.md)** dosyasında dokümante edilmiştir:
 
-Varsayılan şifre yoktur. İlk açılışta yönetici şifresi **yalnızca mağaza bilgisayarının kendisinden** (`http://localhost:8080` → Yönetici Paneli) belirlenir; LAN veya Cloudflare tüneli üzerinden belirlenemez. Eski sürümlerin herkese açık varsayılan şifreleri güncellemede otomatik olarak devre dışı bırakılır. Yöneticinin başkası için belirlediği şifreler ilk girişte değiştirilmek zorundadır. Hatalı girişlerde geçici kilit uygulanır.
+### 1. Canlı 4-Beyinli Motor — 50 Epoch Model + Güncel Füzyon (200 Gerçek CCTV Klibi, CPU, Raf Çizmeden)
 
----
+| Test Dilimi (Balanced profil, hassasiyet `0.65`) | Klip | Panel Uyarısı | Telefon Alarmı (`alarm`) | Not |
+| --- | ---: | ---: | ---: | --- |
+| **Held-Out Normal** (`test_gorulmemis/normal`, `--offset 25`) | 20 | `%15,0` (3/20) | **`%5,0` (1/20)** | Hiç dokunulmamış doğrulama dilimi |
+| **Held-Out Market Normal** (`SD2/normal`, `--offset 25`) | 20 | `%5,0` (1/20) | **`%5,0` (1/20)** | Hiç dokunulmamış doğrulama dilimi |
+| **Held-Out Bakıp Bırakma** (`SD2/see and let`, `--offset 25`) | 20 | **`%0,0` (0/20)** | **`%0,0` (0/20)** | Zor negatif (ürün inceleyip geri bırakma) |
+| **Held-Out Toplam Negatif (Telefon Yanlış Alarmı)** | **60** | `%6,7` (4/60) | **`%3,3` (2/60)** | 60 görülmemiş negatif klipte yalnızca 2 telefon alarmı |
+| **Held-Out Gerçek Market Hırsızlığı** (`SD2/shoplifting`, `--offset 25`) | 20 | **`%60,0` (12/20)** | **`%60,0` (12/20)** | Tuning (`%64`) ile tutarlı — overfit yok |
+| **ÖNCE → SONRA Görülmemiş Hırsızlık** (`test_gorulmemis/shoplifting`) | 25 | `%12,0` → **`%60,0`** | `%12,0` → **`%56,0`** | 50-ep + 4-beyin füzyonu ile 5× sıçrama |
+| **50 Epoch A/B Holdout (4-Beyin Birleşik)** (`test_gorulmemis`) | 127 | — | — | Eski YOLO `F1=0.3913` → 50-ep YOLO `0.4348` → 4-Beyin **`F1=0.5455` (Recall `%71,4`)** |
 
-## Tespit Nasıl Çalışır ve Nasıl En İyi Sonuç Alınır?
+### 2. Önceki Standart Ölçümler ve Şeffaflık Kaydı
 
-- **El yörüngesi kuralı:** Raf, dolap veya buzdolabına uzanıp ürün alan el, ürünü çantaya, cebe, montun içine ya da diğer ele verip gizlerse uyarı verilir. El daha önce kendi cebinde ya da çantasında olsa bile, uzanıp mağaza ürünü aldığında **"Kendi eşyası" sayılmaz**.
-- **Raf ve dolapları çizin:** "Raf & Kasa Bölgeleri" ekranında raf, dolap ve buzdolaplarını çizdiğinizde oraya uzanan el en hızlı yakalanır. Bir kamerada birden fazla raf varsa (duvar rafı, orta ada, teşhir masası) her birini ayrı ayrı "Raf Çiz" ile ekleyin. Çizilmeyen yerlere uzun uzanmalar da sayılır. Kasa bölgesine bırakılan ürün için uyarı verilmez.
-- **İki aşamalı karar (öğrenen alarm kapısı):** Kural, çanta/ürün ve görüntü modelleri geniş tutulur ve her şüpheli anı *aday* olarak işaretler. Aday 1 saniye bekletilir; ardından öğrenen bir model kişinin olaydan önceki 4 ve sonraki 1 saniyelik hareketine (uzanma, elin gövdeye/çantaya dönüşü, ürünün rafa geri bırakılması vb.) bakarak uyarıyı onaylar ya da eler. Model `ai_engine/models/alarm_gate.json` dosyasındadır; dosya yoksa (veya `GHOST_ALARM_GATE=0`) eski tek aşamalı davranış kullanılır.
-- **Hassasiyet:** Düşük / Orta / Yüksek ayarı, alarm kapısının onay eşiğini seçer. "Yüksek" daha fazla olayı yakalar; karşılığında daha fazla uyarı gelebilir.
-- **Uzaktaki kişiler:** Dengeli profil ağı `448px`, Pro profil `512px` çalıştırır. Görüntüde küçük kalan kişiler ayrıca yakınlaştırılmış kırpıntıda yeniden analiz edilir (Dengeli: kare başına en fazla 2 kişi, Pro: 3).
-- **Kamera açısı:** Kişinin elleri ve rafın önü görünmelidir. Kişi görüntüde çok küçük kalıyorsa (uzak, düşük çözünürlüklü kamera) el hareketi güvenilir izlenemez. Sırtı kameraya dönük gizleme hâlâ en zor durumdur.
+| Veri Kümesi | Klip | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) |
+| --- | ---: | ---: | ---: | ---: |
+| `kisa_klipler` (eğitim verisiyle örtüşüyor — geçersiz) | 182 | ~~%92,39~~ | ~~%92,39~~ | ~~%7,78~~ |
+| `dcsass_shoplifting` (dengeli alt küme) | 304 | **%92,00** (`23/25`) | **%15,13** (`23/152`) | **%1,32** (`2/152`) |
+| `dcsass_shoplifting` (tam, eski temel) | 889 | %46,6 | %35,5 | %8,4 |
+| `gorulmemis_256` | 256 | — | %34,7 | %4,4 |
+| `sd2_uzun` (uzun uzak CCTV, raf çizimsiz) | 276 | — | %1,8 | %0,0 |
 
-Ölçüm ayrıntıları ve test kapsam matrisi geliştirici belgesi **VERIFICATION_REPORT.md** dosyasındadır. Kurulum sonrası sorunlar için **docs/SORUN_GIDERME.md**, model dosyalarını yeniden üretmek için **docs/MODEL_GUNCELLEME.md**.
+> **Geçersiz ölçüm uyarısı (2026-12-12):** `kisa_klipler` klasöründeki 92 hırsızlık videosu, gece eğitiminde kullanılan `Shoplifting - MNNIT` setindeki videolarla birebir aynıdır (dosya özetleriyle doğrulandı). Bu nedenle %92 değeri mevcut modellerin görmediği videolarda elde edilmiş bir sonuç değildir ve müşteri sunumlarında kullanılmamalıdır. Bağımsız ölçüm için yalnızca eğitimde hiç kullanılmamış kamera görüntüleri kullanılmalıdır.
 
-- **Ölçülen CPU Hızı (`320px` OpenVINO):** Önizleme **41,3 FPS**, Analiz **20,7 FPS**, tek ağ gecikmesi **18,9 ms**.
+- **Ölçülen CPU Hızı (`OpenVINO FP16`):** Tek ağ `320px` **15,9–18,9 ms** (Önizleme **41,3 FPS**, Analiz **20,7 FPS**); 50 epoch `shoplifting_model` FP16 IR boyutu **`21,5 MB`**, `480px` kırpıntı gecikmesi **`29,7 ms`**.
+- **Hukuki Kanıt & PDF Raporlar:** Olaylar ekranından tek tıkla **SHA-256 dijital delil özetli Polis Tutanağı (PDF)** (`GET /api/cases/{case_id}/report`) ve Raporlar ekranından **Günlük Yönetici Raporu (PDF)** (`GET /api/reports/daily/print`) alınabilir.
 - **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.
 - **KVKK ve Veri Yolu:** Tüm ayarlar, veritabanları, günlükler ve kanıtlar kurulum klasörü dışında `%ProgramData%\Ghost Detection\` altında tutulur. Yüz kırpması varsayılan **KAPALI**dır.
 

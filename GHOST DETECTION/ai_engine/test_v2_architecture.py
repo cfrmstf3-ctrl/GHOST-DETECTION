@@ -28,7 +28,7 @@ from native_accel import (
     nms_boxes_fast,
     temporal_smooth_vote_fast,
 )
-from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
+from ops_runtime import EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
 from zero_copy_bus import GpuZeroCopyPreprocessor, SharedFrameRingBuffer
 
 
@@ -190,85 +190,38 @@ def test_ops_runtime() -> None:
     print(f"OPS_RUNTIME_OK: ZeroMQ={zmq_ms:.2f}ms | Watchdog=backoff_ok | RingMP4=ok | Telemetry={snap}")
 
 
-def test_concurrent_theft_clips_dont_crash() -> None:
-    """Several thefts at the same instant: two clips record in parallel and the queue never stalls.
-
-    Reproduces the field case of two people concealing on different cameras within the same second.
-    """
-    import threading
-
-    def frames(n: int, shade: int):
-        base = time.time() - 2.0
-        return [(base + i * 0.1, np.full((96, 128, 3), shade, np.uint8)) for i in range(n)]
-
-    def post_frames(alert_ts: float):
-        return [(alert_ts + i * 0.1, np.full((96, 128, 3), 80, np.uint8)) for i in range(6)]
-
-    q = ClipRecorderQueue(max_workers=2, max_pending=8)
-    done: dict = {}
-    lock = threading.Lock()
-
-    def on_finish(ev):
-        with lock:
-            done[ev["id"]] = ev.get("video_status")
-
-    peak_active = 0
-    with tempfile.TemporaryDirectory() as td:
-        out = Path(td)
-        now = time.time()
-        for i in (1, 2):
-            q.submit(
-                event={"id": f"clip{i}"},
-                pre_frames=frames(8, 40 * i),
-                out_path=out / f"clip{i}.mp4",
-                alert_ts=now,
-                post_seconds=0.4,
-                clip_fps=8.0,
-                get_post_frames=post_frames,
-                on_finish=on_finish,
-            )
-        for _ in range(40):
-            peak_active = max(peak_active, q.active_count)
-            if len(done) >= 2:
-                break
-            time.sleep(0.1)
-        time.sleep(0.4)
-        q.stop()
-        sizes = {p.name: (p.stat().st_size if p.exists() else 0) for p in (out / "clip1.mp4", out / "clip2.mp4")}
-        assert done.get("clip1") == "ready" and done.get("clip2") == "ready", f"both clips must finish: {done}"
-        assert all(v > 1000 for v in sizes.values()), f"both MP4s must be written: {sizes}"
-        assert peak_active == 2, f"both clips must record concurrently, peak was {peak_active}"
-    print(f"CONCURRENT_CLIPS_OK: 2 eszamanli klip yazildi (peak={peak_active}, {sizes})")
-
-
 def test_compression_artifacts() -> None:
     import onnxruntime as ort
 
-    # Every model the installer ships without `skipifsourcedoesntexist` (installer/GhostDetection.iss).
     for fn in (
-        "yolo26n-pose_openvino_model/yolo26n-pose.xml",
-        "yolo26n-pose_openvino_model/yolo26n-pose.bin",
-        "yolo26n.onnx",
+        "student_distilled_action.onnx",
+        "yolov8n-pose_int8_calib.onnx",
         "skeleton_stgcn_action.onnx",
-        "temporal_action_model_int8.onnx",
+        "temporal_action_model_int8_emb.onnx",
         "multimodal_ensemble.joblib",
         "ghost_native_core.dll",
     ):
         p = ENGINE_DIR / fn
         assert p.is_file() and p.stat().st_size > 1024, f"Missing/empty artifact: {p}"
+    # Smoke-run INT8 calibrated pose model + distilled student ONNX
+    s_pose = ort.InferenceSession(str(ENGINE_DIR / "yolov8n-pose_int8_calib.onnx"), providers=["CPUExecutionProvider"])
+    in_p = s_pose.get_inputs()[0]
+    h_p = in_p.shape[2] if len(in_p.shape) >= 4 and isinstance(in_p.shape[2], int) else 192
+    w_p = in_p.shape[3] if len(in_p.shape) >= 4 and isinstance(in_p.shape[3], int) else 192
+    s_pose.run(None, {in_p.name: np.zeros((1, 3, h_p, w_p), dtype=np.float32)})
 
-    # Smoke-run the YOLO26 object net at the candidate-stage size: end-to-end head, one row per box.
-    s_obj = ort.InferenceSession(str(ENGINE_DIR / "yolo26n.onnx"), providers=["CPUExecutionProvider"])
-    in_o = s_obj.get_inputs()[0]
-    out_o = s_obj.run(None, {in_o.name: np.zeros((1, 3, 256, 256), dtype=np.float32)})[0]
-    assert out_o.ndim == 3 and out_o.shape[-1] == 6, f"yolo26n.onnx is not an end-to-end export: {out_o.shape}"
-    print(f"COMPRESSION_ARTIFACTS_OK: shipped models verified (yolo26n e2e output {tuple(out_o.shape)})")
+    s_stu = ort.InferenceSession(str(ENGINE_DIR / "student_distilled_action.onnx"), providers=["CPUExecutionProvider"])
+    in_s = s_stu.get_inputs()[0]
+    dim_s = in_s.shape[1] if len(in_s.shape) >= 2 and isinstance(in_s.shape[1], int) else 68
+    out_s = s_stu.run(None, {in_s.name: np.zeros((1, dim_s), dtype=np.float32)})[0]
+    assert out_s.size == 1
+    print("COMPRESSION_ARTIFACTS_OK: all 6 optimized binaries/models verified (INT8 pose + 14.4KB distilled student)")
+
 
 if __name__ == "__main__":
     test_native_cpp_core()
     test_zero_copy_and_gpu_preproc()
     test_fsm_and_adaptive_threshold()
     test_ops_runtime()
-    test_concurrent_theft_clips_dont_crash()
     test_compression_artifacts()
     print("ALL_V2_ARCHITECTURE_TESTS_PASSED")

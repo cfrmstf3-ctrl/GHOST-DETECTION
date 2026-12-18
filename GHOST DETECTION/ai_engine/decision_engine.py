@@ -201,7 +201,7 @@ class ZoneMaskManager:
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = path or (Path(__file__).resolve().parent / "zones.json")
-        # camera_name -> {"exclude"|"aisle"|"cashier"|"restricted"|"loitering"|"privacy": [[[x,y], ...], ...]}
+        # camera_name -> {"exclude": [[[x,y], ...], ...], "aisle": [[[x,y], ...], ...]}
         self.zones: Dict[str, Dict[str, List[List[List[float]]]]] = {}
         self._load()
 
@@ -218,35 +218,36 @@ class ZoneMaskManager:
     def save(self) -> None:
         self.path.write_text(json.dumps({"cameras": self.zones}, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def set_zone(self, camera_name: str, kind: str, polygons: List[List[List[float]]], append: bool = False) -> None:
+    def set_zone(self, camera_name: str, kind: str, polygons: List[List[List[float]]]) -> None:
         cam = (camera_name or "Kamera 1").strip()
         kl = str(kind or "").strip().lower()
         if kl in ("cashier", "kasa"):
             k = "cashier"
+        elif kl in ("exit", "cikis", "çıkış"):
+            k = "exit"
         elif kl in ("exclude", "staff", "mask"):
             k = "exclude"
-        elif kl in ("restricted", "loitering", "privacy"):
-            k = kl
         else:
             k = "aisle"
         clean_polys: List[List[List[float]]] = []
         for poly in polygons:
             if len(poly) >= 3:
                 clean_polys.append([[round(max(0.0, min(1.0, float(p[0]))), 4), round(max(0.0, min(1.0, float(p[1]))), 4)] for p in poly])
-        cam_z = self.zones.setdefault(cam, {"exclude": [], "aisle": [], "cashier": []})
-        # A new list, never an in-place append: camera threads read it while it is replaced.
-        cam_z[k] = (list(cam_z.get(k) or []) + clean_polys) if append else clean_polys
+        self.zones.setdefault(cam, {"exclude": [], "aisle": [], "cashier": [], "exit": []})[k] = clean_polys
         self.save()
 
-    def privacy_polygons(self, camera_name: str) -> List[List[List[float]]]:
-        return (self.zones.get(camera_name) or {}).get("privacy") or []
-
     def get_cashier_polygons(self, camera_name: str, fw: int, fh: int) -> List[np.ndarray]:
+        return self.get_polygons(camera_name, "cashier", fw, fh)
+
+    def get_exit_polygons(self, camera_name: str, fw: int, fh: int) -> List[np.ndarray]:
+        return self.get_polygons(camera_name, "exit", fw, fh)
+
+    def get_polygons(self, camera_name: str, kind: str, fw: int, fh: int) -> List[np.ndarray]:
         cam_z = self.zones.get(camera_name)
         if not cam_z:
             return []
         out: List[np.ndarray] = []
-        for poly in cam_z.get("cashier") or []:
+        for poly in cam_z.get(kind) or []:
             if len(poly) >= 3:
                 out.append(np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32))
         return out
@@ -289,10 +290,9 @@ class ZoneMaskManager:
         for poly in cam_z.get("aisle") or []:
             pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
             cv2.polylines(frame, [pts], True, (80, 230, 160), 1, cv2.LINE_AA)
-        for kind, color in (("restricted", (60, 60, 255)), ("loitering", (255, 170, 60))):
-            for poly in cam_z.get(kind) or []:
-                pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
-                cv2.polylines(frame, [pts], True, color, 1, cv2.LINE_AA)
+        for poly in cam_z.get("exit") or []:
+            pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
+            cv2.polylines(frame, [pts], True, (63, 73, 217), 2, cv2.LINE_AA)
 
 
 class CustomerFSM:

@@ -9,7 +9,7 @@ cl /nologo /O2 /Oi /Ot /GL /Gy /fp:fast /MD /DNDEBUG /W3 /c src\alert_sound.c /F
 if errorlevel 1 exit /b 1
 
 rem 1) Background Windows Service Supervisor (core_engine.exe)
-cl /nologo /O2 /Oi /Ot /GL /Gy /fp:fast /MD /EHsc /std:c++17 /DNDEBUG /W3 src\service_host.cpp src\http_client.cpp /Fe:build\core_engine.exe /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:CONSOLE advapi32.lib shlwapi.lib winhttp.lib crypt32.lib user32.lib
+cl /nologo /O2 /Oi /Ot /GL /Gy /fp:fast /MD /EHsc /std:c++17 /DNDEBUG /W3 src\service_host.cpp src\http_client.cpp /Fe:build\core_engine.exe /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:CONSOLE advapi32.lib shlwapi.lib winhttp.lib crypt32.lib user32.lib wtsapi32.lib
 if errorlevel 1 exit /b 1
 
 rem 2) Health Watchdog, Service Launcher & Browser Setup Opener (updater_service.exe)

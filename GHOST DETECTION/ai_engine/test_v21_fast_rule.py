@@ -142,7 +142,7 @@ def test_body_intake_semi_automatic_rules() -> None:
     idle_rw = (272.0, 325.0)
     idle_re = (266.0, 232.0)
 
-    # 1. El cepte baslar, disari cikar (telefonu gogus onunde tutar), tekrar cebe girer -> Alarm 0 (Kendi esyasi)
+    # 1. El cepte baslar, disari cikar, tekrar cebe girer -> Alarm 0 (Kendi esyasi)
     st1 = BodyIntakeState()
     saw_kendi_1 = False
     for k in range(18):
@@ -150,7 +150,7 @@ def test_body_intake_semi_automatic_rules() -> None:
         if k < 3:
             rw, re = (255.0, 255.0), (288.0, 225.0)  # right pocket (bent elbow)
         elif k < 10:
-            rw, re = (290.0, 200.0), (300.0, 232.0)  # own phone held next to the body, elbow folded
+            rw, re = (355.0, 200.0), (315.0, 195.0)  # outside (e.g. holding own phone)
         else:
             rw, re = (255.0, 255.0), (288.0, 225.0)  # back into pocket
         kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
@@ -167,7 +167,7 @@ def test_body_intake_semi_automatic_rules() -> None:
         if k < 3:
             rw, re = (228.0, 200.0), (275.0, 235.0)  # inside coat (closed elbow < 110 deg)
         elif k < 10:
-            rw, re = (285.0, 190.0), (298.0, 228.0)  # own item held next to the body, elbow folded
+            rw, re = (360.0, 195.0), (315.0, 190.0)  # outside
         else:
             rw, re = (228.0, 200.0), (275.0, 235.0)  # back inside coat
         kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
@@ -182,7 +182,7 @@ def test_body_intake_semi_automatic_rules() -> None:
         if k < 3:
             lw, le = (172.0, 290.0), (175.0, 220.0)  # inside own bag_box
         elif k < 10:
-            lw, le = (165.0, 200.0), (160.0, 235.0)  # own item held next to the body, elbow folded
+            lw, le = (90.0, 195.0), (145.0, 185.0)  # outside
         else:
             lw, le = (172.0, 290.0), (175.0, 220.0)  # back inside own bag_box
         kps, cf = _make_person_kps(lw, idle_rw, l_elbow=le, r_elbow=idle_re)
@@ -270,13 +270,13 @@ def test_body_intake_semi_automatic_rules() -> None:
     # 8. Once cepte baslayip disari cikarip cebe geri koyar. 2 sn sonra raftan alip cantaya koyar -> Alarm 1!
     st8 = BodyIntakeState()
     alerts8 = []
-    # Episode A (t=800.0..801.5): pocket -> own item next to the body -> back into pocket (silent!)
+    # Episode A (t=800.0..801.5): pocket -> outside -> back into pocket (silent!)
     for k in range(16):
         now = 800.0 + k * 0.1
         if k < 3:
             rw, re = (255.0, 255.0), (288.0, 225.0)
         elif k < 9:
-            rw, re = (290.0, 200.0), (300.0, 232.0)
+            rw, re = (345.0, 200.0), (310.0, 195.0)
         else:
             rw, re = (255.0, 255.0), (288.0, 225.0)
         kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
@@ -345,374 +345,6 @@ def test_body_intake_semi_automatic_rules() -> None:
     assert len(alerts_low) == 1, "Low-confidence frames (<0.22) must NOT reset active DISARDAN episode!"
 
     print("TEST_SEMI_AUTO_BODY_INTAKE_RULES_OK (all 10 scenarios + low-conf passed)")
-
-
-def _run_rule(frames, **kw) -> Tuple[int, List[str]]:
-    """Feed (now, kps, confs, extra_kwargs) frames to one BodyIntakeState; return (alerts, labels)."""
-    st = BodyIntakeState()
-    alerts = 0
-    labels: List[str] = []
-    for now, kps, cf, extra in frames:
-        args = dict(kw)
-        args.update(extra)
-        res = st.update(now, kps, cf, (180, 90, 280, 380), **args)
-        labels.append(res["display_label"])
-        if res["alert"]:
-            assert res["reason"] == ALERT_MESSAGE
-            alerts += 1
-    return alerts, labels
-
-
-def test_v24_store_grasp_never_mistaken_for_own_item() -> None:
-    """v2.4 recall fixes: a hand that rests on the hip / own bag and then takes a store item is NOT 'Kendi esyasi'."""
-    bag_box = (145, 250, 200, 345)  # own bag carried at the left side
-    shelf_poly = np.array([[310, 110], [430, 110], [430, 290], [310, 290]], dtype=np.int32)
-    cabinet_left = np.array([[40, 120], [130, 120], [130, 280], [40, 280]], dtype=np.int32)
-    idle_lw, idle_le = (188.0, 325.0), (194.0, 232.0)
-    idle_rw, idle_re = (272.0, 325.0), (266.0, 232.0)
-    bag_lw, bag_le = (172.0, 290.0), (175.0, 220.0)  # left hand resting inside own bag
-    reach_lw, reach_le = (95.0, 200.0), (140.0, 175.0)  # extended arm into a cabinet on the left
-
-    # 11. El kendi cantasinda durur, dolaba uzanip urun alir, cantaya koyar (raf cizili degil) -> Alarm 1
-    frames = []
-    for k in range(18):
-        lw, le = (bag_lw, bag_le) if (k < 4 or k >= 10) else (reach_lw, reach_le)
-        kps, cf = _make_person_kps(lw, idle_rw, l_elbow=le, r_elbow=idle_re)
-        frames.append((1200.0 + k * 0.1, kps, cf, {}))
-    alerts, labels = _run_rule(frames, bag_box=bag_box, outside_min_sec=0.25)
-    assert alerts == 1, f"Test 11 (canta -> dolap -> canta) must alert once, got {alerts} ({labels})"
-    assert "Elinde" in labels
-
-    # 11b. Ayni hareket, dolap raf olarak cizilmis -> Alarm 1
-    frames = []
-    for k in range(18):
-        lw, le = (bag_lw, bag_le) if (k < 4 or k >= 9) else (reach_lw, reach_le)
-        kps, cf = _make_person_kps(lw, idle_rw, l_elbow=le, r_elbow=idle_re)
-        frames.append((1300.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, bag_box=bag_box, shelf_polys=[cabinet_left], outside_min_sec=0.25)
-    assert alerts == 1, f"Test 11b (cizili dolap -> canta) must alert once, got {alerts}"
-
-    # 12. El cepte baslar, kol uzanarak raftan alir, cebe koyar -> Alarm 1 (eskiden 'Kendi esyasi' sayiliyordu)
-    frames = []
-    for k in range(18):
-        if k < 3 or k >= 10:
-            rw, re = (255.0, 255.0), (288.0, 225.0)  # right pocket
-        else:
-            rw, re = (355.0, 200.0), (315.0, 195.0)  # extended arm far from the body
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        frames.append((1400.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, outside_min_sec=0.25)
-    assert alerts == 1, f"Test 12 (cep -> uzak raf -> cep) must alert once, got {alerts}"
-
-    # 13. Sag el raftan alir, sol ele verir, sol el cebe koyar -> Alarm 1 (el degistirme)
-    frames = []
-    for k in range(16):
-        if k <= 4:
-            rw, re = (355.0, 190.0), (310.0, 190.0)  # right grasps at shelf
-            lw, le = idle_lw, idle_le
-        elif k <= 7:
-            rw, re = (250.0, 165.0), (300.0, 190.0)  # hands meet in front of the chest
-            lw, le = (230.0, 168.0), (160.0, 190.0)
-        else:
-            rw, re = idle_rw, idle_re  # right hand drops empty
-            lw, le = (205.0, 255.0), (172.0, 225.0)  # left hand into the left pocket
-        kps, cf = _make_person_kps(lw, rw, l_elbow=le, r_elbow=re)
-        frames.append((1500.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], outside_min_sec=0.25)
-    assert alerts == 1, f"Test 13 (el degistirip cebe) must alert once, got {alerts}"
-
-    # 14. Raftan alir, cantaya sokar; bilek cantanin icinde kaybolur (gorunmez) -> Alarm 1
-    frames = []
-    for k in range(12):
-        r_conf = 0.92
-        if k <= 3:
-            rw, re = (355.0, 190.0), (310.0, 190.0)
-        elif k == 4:
-            rw, re = (300.0, 240.0), (300.0, 200.0)
-        elif k == 5:
-            rw, re = (198.0, 285.0), (240.0, 245.0)  # enters bag box
-        else:
-            rw, re, r_conf = (0.0, 0.0), (240.0, 245.0), 0.08  # wrist vanishes inside the bag
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re, r_w_conf=r_conf)
-        frames.append((1600.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], bag_box=bag_box, outside_min_sec=0.25)
-    assert alerts == 1, f"Test 14 (bilek cantada kayboldu) must alert once, got {alerts}"
-
-    # 15. Dusuk analiz hizi (3 kare/sn, cok kamerali PC): raf -> canta -> Alarm 1
-    frames = []
-    for k in range(6):
-        rw, re = ((355.0, 190.0), (310.0, 190.0)) if k <= 1 else ((175.0, 290.0), (240.0, 245.0))
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        frames.append((1700.0 + k * 0.33, kps, cf, {}))
-    alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], bag_box=bag_box, outside_min_sec=0.25)
-    assert alerts == 1, f"Test 15 (3 fps) must alert once, got {alerts}"
-
-    # 16. Raftan alir, kol duz asagida (uyluk yaninda) acikta tasir -> Alarm 0
-    frames = []
-    for k in range(30):
-        rw, re = ((355.0, 190.0), (310.0, 190.0)) if k <= 5 else (idle_rw, idle_re)
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        frames.append((1800.0 + k * 0.1, kps, cf, {}))
-    alerts, labels = _run_rule(frames, shelf_polys=[shelf_poly], outside_min_sec=0.25)
-    assert alerts == 0 and labels[-1] == "Elinde", f"Test 16 (acik tasima) must stay silent, got {alerts}"
-
-    # 17. Hassasiyet: Yuksek 2 kare, Orta 3 kare, Dusuk 4 kare gizlemede alarm verir
-    for sens, hidden_frames, expect in ((0.78, 2, 1), (0.65, 2, 0), (0.65, 3, 1), (0.50, 3, 0), (0.50, 4, 1)):
-        frames = []
-        for k in range(5 + hidden_frames + 3):
-            if k <= 4:
-                rw, re = (355.0, 190.0), (310.0, 190.0)
-            elif k < 5 + hidden_frames:
-                rw, re = (175.0, 290.0), (240.0, 245.0)  # in bag
-            else:
-                rw, re = idle_rw, idle_re  # hand leaves the bag
-            kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-            frames.append((1900.0 + k * 0.05, kps, cf, {}))
-        alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], bag_box=bag_box, outside_min_sec=0.18, sensitivity=sens)
-        assert alerts == expect, f"Test 17 sens={sens} hidden={hidden_frames}: expected {expect}, got {alerts}"
-
-    # 18. Raf cizili degil: kol uyluk yaninda duz sarkar (ayakta bekler), sonra el cebe girer -> Alarm 0
-    frames = []
-    for k in range(20):
-        rw, re = (idle_rw, idle_re) if k < 12 else ((255.0, 255.0), (288.0, 225.0))
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        frames.append((2000.0 + k * 0.1, kps, cf, {}))
-    alerts, labels = _run_rule(frames, outside_min_sec=0.25)
-    assert alerts == 0 and "Elinde" not in labels, f"Test 18 (sarkan kol -> cep) must stay silent, got {alerts} {labels}"
-
-    # 19. Sol el cantayi kalca hizasinda acik tutar (canta kutusu yok), sag el raftan alip icine sokar -> Alarm 1
-    frames = []
-    for k in range(14):
-        lw, le = (160.0, 272.0), (178.0, 215.0)  # left hand holds the bag open beside the hip
-        if k <= 4:
-            rw, re = (355.0, 190.0), (310.0, 190.0)
-        else:
-            rw, re = (172.0, 262.0), (235.0, 248.0)  # right hand pushes the item into the held bag
-        kps, cf = _make_person_kps(lw, rw, l_elbow=le, r_elbow=re)
-        frames.append((2100.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], outside_min_sec=0.25)
-    assert alerts == 1, f"Test 19 (iki el, kalcada tutulan canta) must alert once, got {alerts}"
-
-    # 20. Yururken kol disa savrulur, sonra eller karin onunde birlesir (raf cizili degil) -> Alarm 0
-    frames = []
-    for k in range(17):
-        dx = 7.2 * k  # torso moves 1.2 torso widths / s (walking)
-        sh_l, sh_r, hp_l, hp_r = (200.0 + dx, 140.0), (260.0 + dx, 140.0), (205.0 + dx, 260.0), (255.0 + dx, 260.0)
-        rw, re = (272.0 + dx, 325.0), (266.0 + dx, 232.0)
-        if k <= 5:
-            lw, le = (188.0 + dx, 325.0), (194.0 + dx, 232.0)  # hanging
-        elif k <= 10:
-            lw, le = (150.0 + dx, 225.0), (175.0 + dx, 182.0)  # straight arm swung out
-        else:
-            lw, le = (225.0 + dx, 215.0), (185.0 + dx, 200.0)  # hands folded in front of the belly
-        kps, cf = _make_person_kps(lw, rw, l_elbow=le, r_elbow=re, l_sh=sh_l, r_sh=sh_r, l_hip=hp_l, r_hip=hp_r)
-        frames.append((2200.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, outside_min_sec=0.25)
-    assert alerts == 0, f"Test 20 (yuruyus kol savurma) must stay silent, got {alerts}"
-
-    # 21. Telefonla konusur (el yuzde, dirsek kapali, raf cizili degil), sonra eli cebine koyar -> Alarm 0
-    frames = []
-    for k in range(20):
-        if k < 12:
-            rw, re = (250.0, 115.0), (285.0, 170.0)  # hand at the ear
-        else:
-            rw, re = (255.0, 255.0), (288.0, 225.0)  # hand into the right pocket
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        kps[0], cf[0] = (230.0, 110.0), 0.90  # nose
-        frames.append((2300.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, outside_min_sec=0.25)
-    assert alerts == 0, f"Test 21 (telefonla konusma -> cep) must stay silent, got {alerts}"
-
-    # 22. Eski "gizli" kareler yeni olayla birlesmez: 2 kare canta, 2,4 sn kisi seçilemez, 1 kare canta -> Alarm 0
-    frames = []
-    for k in range(35):
-        if k <= 4:
-            rw, re = (355.0, 190.0), (310.0, 190.0)
-        elif k <= 6 or k == 31:
-            rw, re = (175.0, 290.0), (240.0, 245.0)  # in the bag box
-        else:
-            rw, re = (300.0, 205.0), (300.0, 240.0)  # beside the body, not hidden
-        kps, cf = _make_person_kps(idle_lw, rw, l_elbow=idle_le, r_elbow=re)
-        if 7 <= k <= 30:
-            cf[:] = 0.10  # person barely visible (occluded by another shopper)
-        frames.append((2400.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, shelf_polys=[shelf_poly], bag_box=bag_box, outside_min_sec=0.25)
-    assert alerts == 0, f"Test 22 (bayat gizli pencere) must stay silent, got {alerts}"
-
-    # 23. Yururken rafa uzanip 0,8 sn tutar (gecerken kapma), sonra cebe koyar -> Alarm 1
-    frames = []
-    for k in range(20):
-        dx = 7.2 * k
-        sh_l, sh_r, hp_l, hp_r = (200.0 + dx, 140.0), (260.0 + dx, 140.0), (205.0 + dx, 260.0), (255.0 + dx, 260.0)
-        rw, re = (272.0 + dx, 325.0), (266.0 + dx, 232.0)
-        if k <= 5:
-            lw, le = (188.0 + dx, 325.0), (194.0 + dx, 232.0)
-        elif k <= 14:
-            lw, le = (150.0 + dx, 225.0), (175.0 + dx, 182.0)  # arm held out at the shelf while walking
-        else:
-            lw, le = (205.0 + dx, 255.0), (172.0 + dx, 225.0)  # into the left pocket
-        kps, cf = _make_person_kps(lw, rw, l_elbow=le, r_elbow=re, l_sh=sh_l, r_sh=sh_r, l_hip=hp_l, r_hip=hp_r)
-        frames.append((2500.0 + k * 0.1, kps, cf, {}))
-    alerts, _ = _run_rule(frames, outside_min_sec=0.25)
-    assert alerts == 1, f"Test 23 (yururken kapip cebe) must alert once, got {alerts}"
-
-    print("TEST_V24_STORE_GRASP_RECALL_OK (11, 11b, 12-23 passed)")
-
-
-def test_learned_alarm_gate() -> None:
-    """Cascade gate: feature vector, JSON tree export == sklearn, hold / confirm / reject timing."""
-    import logging
-    import types
-
-    import alarm_gate as ag
-    from detector_models import PersonTrackState
-
-    # 1. Features of a held candidate: fixed length, finite, candidate bits and put-back reach visible.
-    rows = []
-    for k in range(40):
-        t = 10.0 + 0.08 * k
-        lw = (205.0, 255.0) if k < 28 else (120.0, 200.0)  # hand goes back out to the shelf after the event
-        kps, cf = _make_person_kps(lw, (272.0, 325.0))
-        rows.append(ag.make_row(
-            t=t, frame_wh=(640, 480), bbox=(170, 90, 300, 440), kps=kps, confs=cf, intake=None,
-            sig={"cand": float(ag.CAND_RULE) if k == 25 else 0.0, "s_score": 0.2, "n_persons": 1.0},
-        ))
-    arr = np.stack(rows)
-    x = ag.window_features(arr, 12.0, ag.CAND_RULE, 10.0)
-    assert x.shape == (ag.N_FEATURES,) and np.all(np.isfinite(x)), "gate feature vector broken"
-    assert x[ag.FEATURE_NAMES.index("ev_1")] == 1.0 and x[ag.FEATURE_NAMES.index("cnt_1")] == 1.0
-    assert x[ag.FEATURE_NAMES.index("reach_post_gain")] > 0.3, "post-event hand reach (put-back) not measured"
-
-    # 2. JSON export of a fitted HistGradientBoosting reproduces sklearn's probabilities.
-    from sklearn.ensemble import HistGradientBoostingClassifier
-
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(400, ag.N_FEATURES)).astype(np.float32)
-    y = (X[:, 0] + 0.5 * X[:, 3] > 0.2).astype(int)
-    m = HistGradientBoostingClassifier(max_iter=30, max_depth=3, random_state=0).fit(X, y)
-    gate = ag.AlarmGate(ag.export_hgb(m, {"low": 0.7, "medium": 0.5, "high": 0.3}, "test"))
-    diff = max(abs(gate.prob(X[i]) - m.predict_proba(X[i:i + 1])[0, 1]) for i in range(50))
-    assert diff < 1e-6, f"gate JSON export differs from sklearn: {diff}"
-    assert gate.threshold_for(0.78) == 0.3 and gate.threshold_for(0.65) == 0.5 and gate.threshold_for(0.50) == 0.7
-
-    # 3. Hold / confirm / reject: nothing is decided before CONFIRM_DELAY_SEC; a rejected rule candidate
-    #    re-arms the hand rule; a confirmed one returns its probability.
-    class _Const:
-        def __init__(self, p: float) -> None:
-            self.p = p
-
-        def prob(self, _x: np.ndarray) -> float:
-            return self.p
-
-        def threshold_for(self, _s: float) -> float:
-            return 0.5
-
-    fake = types.SimpleNamespace(alarm_gate=_Const(0.9), config=types.SimpleNamespace(sensitivity=0.65), _logger=logging.getLogger("t"))
-    st = PersonTrackState(track_id=1)
-    for r in rows:
-        st.gate_hist.append(r)
-    st.gate_pending = {"t": 12.0, "bits": ag.CAND_RULE}
-    assert ShopliftingDetector._gate_decide(fake, st, 12.5) is None and st.gate_pending is not None, "decided too early"
-    assert ShopliftingDetector._gate_decide(fake, st, 12.0 + ag.CONFIRM_DELAY_SEC) == 0.9, "confirmed candidate lost"
-    fake.alarm_gate = _Const(0.1)
-    st.intake.last_alert_ts = 12.0
-    st.gate_pending = {"t": 12.0, "bits": ag.CAND_RULE}
-    assert ShopliftingDetector._gate_decide(fake, st, 13.1) is None and st.gate_pending is None, "rejected candidate kept"
-    assert st.intake.last_alert_ts < 0, "rejected rule candidate must re-arm the hand rule"
-
-    # 4. The shipped model file (if present) loads and matches this engine's feature list.
-    model_path = Path(__file__).resolve().parent / "models" / "alarm_gate.json"
-    if model_path.exists():
-        g = ag.AlarmGate.load(model_path)
-        assert g is not None, "models/alarm_gate.json does not load"
-        p = g.prob(x)
-        assert 0.0 <= p <= 1.0
-    print("TEST_LEARNED_ALARM_GATE_OK")
-
-
-def test_temporal_sentinel_scores_every_person() -> None:
-    """Second candidate source: the whole-body sentinel fills its own tube for any tracked person,
-    scores it off the hot path no more often than SENTINEL_INTERVAL_SEC, and lands the result on the
-    person's state -- even when no other signal (hand rule, bag, visual model) has flagged them."""
-    import logging
-    import types
-
-    from detector_models import SENTINEL_INTERVAL_SEC, PersonTrackState
-    from pipeline_utils import AsyncTaskWorker
-
-    calls: List[int] = []
-
-    class _FakeTemporal:
-        available = True
-
-        def predict_with_embedding(self, crops, use_tta=None):
-            calls.append(len(crops))
-            return ("shoplifting", 0.93, {}, None)
-
-    worker = AsyncTaskWorker(maxsize=4)
-    worker.start()
-    fake = types.SimpleNamespace(
-        _aux_loaded_once=True,
-        _aux_lock=threading.Lock(),
-        temporal_verifier=_FakeTemporal(),
-        _temporal_lock=threading.Lock(),
-        _sentinel_inflight=set(),
-        _temporal_worker=worker,
-        _logger=logging.getLogger("t"),
-    )
-    frame = np.full((480, 640, 3), 120, np.uint8)
-    st = PersonTrackState(track_id=7)
-    try:
-        t = 100.0
-        for _ in range(15):  # tube still short: nothing scored yet
-            ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
-            t += 0.1
-        time.sleep(0.1)
-        assert not calls and not st.sentinel_probs, "sentinel scored before the tube had 16 crops"
-        ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
-        for _ in range(5):  # within the interval: no second job
-            t += 0.1
-            ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
-        deadline = time.time() + 2.0
-        while not st.sentinel_probs and time.time() < deadline:
-            time.sleep(0.02)
-        assert len(calls) == 1 and calls[0] == 16, f"expected one 16-crop job, got {calls}"
-        assert list(st.sentinel_probs) == [0.93], f"result did not land on the person: {list(st.sentinel_probs)}"
-        assert not fake._sentinel_inflight, "inflight marker not released"
-        t += SENTINEL_INTERVAL_SEC  # next interval: scored again
-        ShopliftingDetector._sentinel_step(fake, st, frame, (250, 100, 330, 400), 1.0, 1.0, t)
-        deadline = time.time() + 2.0
-        while len(st.sentinel_probs) < 2 and time.time() < deadline:
-            time.sleep(0.02)
-        assert len(calls) == 2, f"second interval not scored: {calls}"
-    finally:
-        worker.stop()
-    print("TEST_TEMPORAL_SENTINEL_OK")
-
-
-def test_motion_gate_never_sleeps_blind() -> None:
-    """A still or distant person changes too few pixels to wake the motion gate, and the person count
-    that keeps a camera awake only comes from an analysis. The gate must still probe every camera at
-    least once per MOTION_PROBE_SEC, so a camera with someone standing in it is never skipped forever."""
-    import types
-
-    from detector import CameraSlot, ZoneMaskManager
-    from detector_models import MOTION_PROBE_SEC
-    from pipeline_utils import FramePreprocessor
-
-    fake = types.SimpleNamespace(config=types.SimpleNamespace(motion_gate=True), zone_manager=ZoneMaskManager(path=None))
-    slot = CameraSlot(source="0", name="Uzak Kamera", camera=None, preprocessor=FramePreprocessor(max_width=960))  # type: ignore[arg-type]
-    still = np.full((576, 704, 3), 90, np.uint8)
-    assert ShopliftingDetector._has_motion(fake, still, slot) is True  # first frame always wakes
-    slot.motion_until = 0.0
-    slot.last_analyzed_ts = time.time()  # just analysed, nobody seen, nothing moves
-    assert ShopliftingDetector._has_motion(fake, still, slot) is False, "an empty still camera should sleep"
-    slot.last_analyzed_ts = time.time() - (MOTION_PROBE_SEC + 0.05)
-    assert ShopliftingDetector._has_motion(fake, still, slot) is True, "camera skipped past the probe interval"
-    slot.last_analyzed_ts = time.time()
-    slot.person_count = 1
-    assert ShopliftingDetector._has_motion(fake, still, slot) is True, "a camera with a person must stay awake"
-    print("TEST_MOTION_GATE_PROBE_OK")
 
 
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
@@ -807,7 +439,7 @@ def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
 
 
 def test_real_cpu_fps_single_and_dual_camera() -> None:
-    """Section 1: Real CPU benchmark with the shipped live network size (448px OpenVINO, no heavy aux models)."""
+    """Section 1: Real CPU benchmark with single live network (320px OpenVINO, no heavy aux models)."""
     # Create moving synthetic scenes (person-like moving shapes so motion gate stays open!)
     seq_frames = []
     for i in range(30):
@@ -821,9 +453,9 @@ def test_real_cpu_fps_single_and_dual_camera() -> None:
         cfg = DetectorConfig(
             source="0",
             camera_name="Kamera 1",
-            model_path="yolo26n-pose.pt",
+            model_path="yolov8n-pose.pt",
             mode="pose",
-            imgsz=448,
+            imgsz=320,
             process_every_n=2,
             alerts_dir=str(Path(td) / "alerts"),
             motion_gate=True,
@@ -847,15 +479,18 @@ def test_real_cpu_fps_single_and_dual_camera() -> None:
         cam1.start()
         det.slots = [CameraSlot(source="0", name="Kamera 1", camera=cam1, preprocessor=FramePreprocessor(max_width=960))]
         det.camera = cam1
-        det._start_pipeline_threads()
+        det.running = True
+        det._render_thread = threading.Thread(target=det._render_loop, daemon=True)
+        det._render_thread.start()
+        det.worker_thread = threading.Thread(target=det._process_loop, daemon=True)
+        det.worker_thread.start()
 
         time.sleep(3.5)
         fps_1 = float(det.stats["fps"])
         afps_1 = float(det.stats["analyze_fps"])
         lat_1 = float(det.stats["latency_ms"])
         stage_1 = dict(det.stats["stage_ms"])
-        # Stage-2 models are preloaded in the background ~3 s after start (never inside a live tick),
-        # so the first suspicious move does not freeze the live view.
+        assert det._candidate_obj_model is None, "2nd network must remain UNLOADED when no candidate occurred!"
 
         # Now add a 2nd camera (round-robin!) and verify Cam 1 preview stays >= 10 fps
         cam2 = _FakeCamera(seq_frames, fps=35.0)
@@ -910,10 +545,6 @@ def test_camera_probe_and_discovery() -> None:
 if __name__ == "__main__":
     test_store_scene_disabled_and_empty_wall_30s()
     test_body_intake_semi_automatic_rules()
-    test_v24_store_grasp_never_mistaken_for_own_item()
-    test_learned_alarm_gate()
-    test_temporal_sentinel_scores_every_person()
-    test_motion_gate_never_sleeps_blind()
     test_30s_ring_buffer_clip_and_bounded_queue()
     test_real_cpu_fps_single_and_dual_camera()
     test_camera_probe_and_discovery()

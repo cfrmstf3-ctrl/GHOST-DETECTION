@@ -138,13 +138,14 @@ class _AlertCard extends StatelessWidget {
 
           // Looping 10s Oxania Video Player (auto-plays muted, tap to fullscreen) or Snapshot while encoding
           if (alert.isVideoReady)
-            LoopingClipPlayer(url: client.clipUrl(alert.id))
+            LoopingClipPlayer(url: client.clipUrl(alert.id), headers: client.authHeaders)
           else
             Stack(
               alignment: Alignment.bottomCenter,
               children: [
                 Image.network(
                   client.bodyPhotoUrl(alert.id),
+                  headers: client.authHeaders,
                   height: 210,
                   width: double.infinity,
                   fit: BoxFit.contain,
@@ -248,7 +249,8 @@ class _AlertCard extends StatelessWidget {
 /// Auto-playing muted looping 10s MP4 player; tapping opens full-screen playback.
 class LoopingClipPlayer extends StatefulWidget {
   final String url;
-  const LoopingClipPlayer({super.key, required this.url});
+  final Map<String, String> headers;
+  const LoopingClipPlayer({super.key, required this.url, this.headers = const {}});
 
   @override
   State<LoopingClipPlayer> createState() => _LoopingClipPlayerState();
@@ -261,7 +263,7 @@ class _LoopingClipPlayerState extends State<LoopingClipPlayer> {
   @override
   void initState() {
     super.initState();
-    _ctrl = VideoPlayerController.networkUrl(Uri.parse(widget.url))
+    _ctrl = VideoPlayerController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers)
       ..setLooping(true)
       ..setVolume(0)
       ..initialize().then((_) {

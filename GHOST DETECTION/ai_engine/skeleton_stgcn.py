@@ -150,7 +150,6 @@ class SkeletonActionClassifier:
 
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 4) - 1))
-                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(str(self.onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
                 self.ort_session = sess

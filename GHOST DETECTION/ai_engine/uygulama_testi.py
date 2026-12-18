@@ -98,8 +98,8 @@ def main() -> None:
 
     cfg = DetectorConfig(
         model_path=str(model_arg),
-        pose_model_path=str(ENGINE_DIR / "yolo26n-pose.pt"),
-        object_model_path=str(ENGINE_DIR / "yolo26n.pt"),
+        pose_model_path=str(ENGINE_DIR / "yolov8n-pose.pt"),
+        object_model_path=str(ENGINE_DIR / "yolov8n.pt"),
         mode="custom",
         imgsz=args.imgsz,
         conf_threshold=args.conf,

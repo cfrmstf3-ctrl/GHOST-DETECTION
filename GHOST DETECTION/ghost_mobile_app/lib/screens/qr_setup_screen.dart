@@ -15,8 +15,10 @@ class QrSetupScreen extends StatefulWidget {
 
 class _QrSetupScreenState extends State<QrSetupScreen> {
   final _nameCtrl = TextEditingController();
+  final _linkCtrl = TextEditingController();
   bool _scanning = false;
   bool _pairing = false;
+  bool _showManualLink = false;
   String? _error;
 
   Future<void> _handleQr(String code) async {
@@ -38,6 +40,7 @@ class _QrSetupScreenState extends State<QrSetupScreen> {
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _linkCtrl.dispose();
     super.dispose();
   }
 
@@ -111,7 +114,7 @@ class _QrSetupScreenState extends State<QrSetupScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Telefonu mağaza bilgisayarıyla aynı Wi-Fi ağına alın.\nTek QR kodu okutun. İnternet gerekmez.',
+                'Aynı Wi-Fi şart değil — 4G/5G ile her yerden bağlanır.\nQR kodu okutun veya uzaktan bağlantı linkini yapıştırın.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 13.5, color: Color(0xFF94A3B8)),
               ),
@@ -149,6 +152,46 @@ class _QrSetupScreenState extends State<QrSetupScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: _pairing ? null : () => setState(() => _showManualLink = !_showManualLink),
+                icon: const Icon(Icons.link_rounded, color: Color(0xFF38BDF8)),
+                label: const Text(
+                  'Farklı Ağdasınız? Uzaktan Link Yapıştır',
+                  style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (_showManualLink) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _linkCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Mağaza Uzaktan Bağlantı Linki (https://...)',
+                    hintText: 'PC panelinden kopyaladığınız linki yapıştırın',
+                    hintStyle: const TextStyle(color: Color(0xFF5E6C84)),
+                    labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                    filled: true,
+                    fillColor: const Color(0xFF101522),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _pairing || _linkCtrl.text.trim().isEmpty
+                        ? () {
+                            if (_linkCtrl.text.trim().isNotEmpty) _handleQr(_linkCtrl.text.trim());
+                          }
+                        : () => _handleQr(_linkCtrl.text.trim()),
+                    icon: const Icon(Icons.public_rounded),
+                    label: const Text('Uzaktan Bağlan (4G/5G)'),
+                  ),
+                ),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Container(

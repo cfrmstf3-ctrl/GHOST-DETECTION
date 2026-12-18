@@ -217,8 +217,8 @@ def main() -> None:
     os.environ["GHOST_TEMPORAL_TTA"] = "0"
     cfg = DetectorConfig(
         model_path=str(ENGINE_DIR / "shoplifting_model.pt"),
-        pose_model_path=str(ENGINE_DIR / "yolo26n-pose.pt"),
-        object_model_path=str(ENGINE_DIR / "yolo26n.pt"),
+        pose_model_path=str(ENGINE_DIR / "yolov8n-pose.pt"),
+        object_model_path=str(ENGINE_DIR / "yolov8n.pt"),
         mode="custom",
         imgsz=args.imgsz,
         conf_threshold=0.30,

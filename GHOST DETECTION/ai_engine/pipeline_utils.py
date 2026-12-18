@@ -246,44 +246,30 @@ def merge_tta_boxes(
 
 
 class LightweightBoxPropagator:
-    """Carries detections between network runs so the live view moves at camera FPS.
+    """Detect + Track box interpolator for skipped frames (`process_every_n > 1`).
 
-    The network thread calls `update()` with each analysed frame's people (box, and optionally
-    the full overlay: keypoints, status, pocket box). The display thread calls `propagate()` on
-    every camera frame: each person's box is extrapolated with a smoothed velocity, and the
-    shown box/skeleton glide toward that target instead of snapping when the next detection
-    lands. Thread-safe; < 0.2 ms CPU for a dozen people.
+    On detection ticks, `update()` records each tracked box and estimates its
+    smoothed velocity (vx, vy). On skipped frames, `propagate()` extrapolates
+    boxes forward with velocity damping (< 0.1 ms CPU, zero heavy inference).
     """
 
-    def __init__(self, max_extrapolate_sec: float = 0.4, hold_sec: float = 0.9, smooth_tau: float = 0.07) -> None:
+    def __init__(self, max_extrapolate_sec: float = 0.55) -> None:
         self.max_extrapolate_sec = max_extrapolate_sec
-        self.hold_sec = max(hold_sec, max_extrapolate_sec)
-        self.smooth_tau = smooth_tau
-        self._lock = threading.Lock()
-        # track_id -> {bbox, vx, vy, label, color, confirmed, ts, overlay}
+        # track_id -> {bbox, vx, vy, label, color, confirmed, ts}
         self._tracks: Dict[int, Dict[str, Any]] = {}
-        # Display-side state, only touched by propagate(): track_id -> (bbox array, kps array | None, ts)
-        self._shown: Dict[int, Tuple[Any, Any, float]] = {}
 
     def update(
         self,
         detections: Sequence[Dict[str, Any]],
         now: float,
-        group: str = "pose",
     ) -> None:
-        """Replace the people of one `group` ("pose": analysed people, "crowd": tracked-only small
-        people from the crowd scan); the other group's people are kept as they are."""
-        with self._lock:
-            old = self._tracks
-        fresh: Dict[int, Dict[str, Any]] = {t: st for t, st in old.items() if st.get("group", "pose") != group}
+        fresh: Dict[int, Dict[str, Any]] = {}
         for d in detections:
             tid = int(d["track_id"])
             bbox = tuple(float(v) for v in d["bbox"])
             cx = 0.5 * (bbox[0] + bbox[2])
             cy = 0.5 * (bbox[1] + bbox[3])
-            prev = old.get(tid)
-            if prev is not None and prev.get("group", "pose") != group:
-                prev = None
+            prev = self._tracks.get(tid)
             vx = vy = 0.0
             if prev is not None:
                 dt = max(0.02, now - float(prev["ts"]))
@@ -303,94 +289,40 @@ class LightweightBoxPropagator:
                 "label": str(d.get("label", "")),
                 "color": tuple(d.get("color", (40, 220, 120))),
                 "confirmed": bool(d.get("confirmed", False)),
-                "thin": bool(d.get("thin", False)),
                 "ts": now,
-                "overlay": d.get("overlay"),
-                "group": group,
-                "hold": max(self.hold_sec, float(d.get("hold") or 0.0)),
             }
-        with self._lock:
-            self._tracks = fresh
+        self._tracks = fresh
 
-    def propagate(self, now: float, frame_w: int, frame_h: int, smooth: bool = True) -> List[Dict[str, Any]]:
-        import numpy as np
-
-        with self._lock:
-            tracks = self._tracks
+    def propagate(self, now: float, frame_w: int, frame_h: int) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        alive: set = set()
-        for tid, st in tracks.items():
+        for tid, st in self._tracks.items():
             dt = now - float(st["ts"])
-            if dt < -0.5 or dt > st["hold"]:
+            if dt < 0.0 or dt > self.max_extrapolate_sec:
                 continue
-            dt = max(0.0, dt)
-            # Extrapolate briefly, then hold still: a stopped person must not drift off.
-            dt_x = min(dt, self.max_extrapolate_sec)
-            damp = max(0.35, 1.0 - 0.6 * dt_x)
-            dx = float(st["vx"]) * dt_x * damp
-            dy = float(st["vy"]) * dt_x * damp
+            # Mild velocity damping so extrapolated boxes don't overshoot on stops
+            damp = max(0.35, 1.0 - 0.6 * dt)
+            dx = float(st["vx"]) * dt * damp
+            dy = float(st["vy"]) * dt * damp
             x1, y1, x2, y2 = st["bbox"]
             bw = x2 - x1
             bh = y2 - y1
             nx1 = max(0.0, min(float(frame_w) - bw, x1 + dx))
             ny1 = max(0.0, min(float(frame_h) - bh, y1 + dy))
-            target = np.array([nx1, ny1, min(float(frame_w), nx1 + bw), min(float(frame_h), ny1 + bh)], dtype=np.float32)
-
-            ov = st.get("overlay") or None
-            kps_t = None
-            if ov is not None and ov.get("kps") is not None:
-                kps_t = np.asarray(ov["kps"], dtype=np.float32).reshape(-1, 2) + np.array(
-                    [nx1 - x1, ny1 - y1], dtype=np.float32
-                )
-
-            shown = self._shown.get(tid) if smooth else None
-            if shown is not None:
-                sb, sk, sts = shown
-                step = max(0.0, now - sts)
-                a = 1.0 - float(np.exp(-step / max(1e-3, self.smooth_tau))) if step > 0 else 0.0
-                # Snap on a big jump (ID re-assigned / re-acquired) instead of sliding across the room.
-                jump = float(np.max(np.abs(target - sb)))
-                if jump > 0.6 * max(bw, bh, 1.0):
-                    a = 1.0
-                box_s = sb + a * (target - sb)
-                if kps_t is not None and sk is not None and sk.shape == kps_t.shape and a < 1.0:
-                    kps_s = sk + a * (kps_t - sk)
-                else:
-                    kps_s = kps_t
-            else:
-                box_s, kps_s = target, kps_t
-            self._shown[tid] = (box_s, kps_s, now)
-            alive.add(tid)
-
-            item: Dict[str, Any] = {
-                "track_id": tid,
-                "bbox": tuple(int(round(float(v))) for v in box_s),
-                "label": st["label"],
-                "color": st["color"],
-                "confirmed": st["confirmed"],
-                "thin": st.get("thin", False),
-                "group": st.get("group", "pose"),
-            }
-            if ov is not None:
-                sx = float(box_s[0]) - x1
-                sy = float(box_s[1]) - y1
-                pocket = ov.get("pocket")
-                if pocket is not None:
-                    pocket = (
-                        int(round(pocket[0] + sx)),
-                        int(round(pocket[1] + sy)),
-                        int(round(pocket[2] + sx)),
-                        int(round(pocket[3] + sy)),
-                    )
-                item["overlay"] = {**ov, "kps": kps_s, "pocket": pocket}
-            out.append(item)
-        for tid in [t for t in self._shown if t not in alive]:
-            del self._shown[tid]
+            nx2 = min(float(frame_w), nx1 + bw)
+            ny2 = min(float(frame_h), ny1 + bh)
+            out.append(
+                {
+                    "track_id": tid,
+                    "bbox": (int(round(nx1)), int(round(ny1)), int(round(nx2)), int(round(ny2))),
+                    "label": st["label"],
+                    "color": st["color"],
+                    "confirmed": st["confirmed"],
+                }
+            )
         return out
 
     def clear(self) -> None:
-        with self._lock:
-            self._tracks = {}
+        self._tracks.clear()
 
 
 class FramePreprocessor:
