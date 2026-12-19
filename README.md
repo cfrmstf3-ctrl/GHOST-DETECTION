@@ -61,7 +61,7 @@ Sevk edilen model: 68.657 etiketli perakende/CCTV görüntüsü üzerinde **50 e
 | **4 Katmanlı Birleşik Beyin — sevk edilen YOLO26n ile** | 127 | **`0.5185`** | **`%66,7`** | **`%42,4`** | `%17,9` |
 | 4 Katmanlı Birleşik Beyin — 22 MB aday ile (karşılaştırma) | 127 | `0.5455` | `%71,4` | `%44,1` | `%17,9` |
 
-> **Takas notu:** YOLO26n, 22 MB adaya göre CPU'da yaklaşık 4 kat hızlıdır; buna karşılık birleşik sistemde görülmemiş kliplerde yakalama `%71,4 → %66,7` düşer (yanlış alarm aynı). Multimodal ensemble 22 MB modelin özellikleriyle eğitildiği için YOLO26n özellikleriyle yeniden eğitilmesi farkı kapatabilir. Eşikler holdout üzerinde seçildiğinden bu değerler iyimser üst sınırdır.
+> **Takas notu:** YOLO26n, 22 MB adaya göre CPU'da yaklaşık 4 kat hızlıdır; buna karşılık birleşik sistemde görülmemiş kliplerde yakalama `%71,4 → %66,7` düşer (yanlış alarm aynı). Multimodal ensemble'ı YOLO26n özellikleriyle yeniden eğitmek farkı kapatmadı (en iyi aday F1 0,444 < 0,519); mevcut ensemble korunuyor. Eşikler holdout üzerinde seçildiğinden bu değerler iyimser üst sınırdır.
 
 ### 4. Önceki Standart Veri Kümesi Ölçümleri ve Şeffaflık Notu
 
