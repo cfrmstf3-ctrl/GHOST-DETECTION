@@ -328,7 +328,7 @@ async def web_asset(filename: str):
 @app.get("/video_feed")
 async def video_feed(camera: Optional[str] = Query(default=None)):
     async def frame_generator():
-        # Push every new JPEG once as soon as it exists (smooth camera FPS, up to 30 FPS).
+        # Push every new JPEG once as soon as it exists (smooth camera FPS, up to 60 FPS).
         # Unchanged frames are re-sent every 2 s only as keep-alive for reverse proxies.
         boundary = b"frame"
         last = None
@@ -347,7 +347,7 @@ async def video_feed(camera: Optional[str] = Query(default=None)):
                     + jpg
                     + b"\r\n"
                 )
-            await asyncio.sleep(0.008)
+            await asyncio.sleep(0.003)
 
     headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
     return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)

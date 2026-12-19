@@ -144,6 +144,11 @@ class LegacyCameraAdapter:
                     if not cap or not cap.isOpened():
                         continue
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    try:
+                        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                        cap.set(cv2.CAP_PROP_FPS, 60)
+                    except (cv2.error, AttributeError):
+                        pass
                     apply_shutter_tuning(cap)
                     deadline = time.monotonic() + 1.0
                     while time.monotonic() < deadline:

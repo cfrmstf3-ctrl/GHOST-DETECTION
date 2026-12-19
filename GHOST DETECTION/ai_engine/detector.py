@@ -1173,22 +1173,22 @@ class ShopliftingDetector:
         return False
 
     def _render_loop(self) -> None:
-        """Consumer stage: JPEG encoding off inference thread, smooth up to 30 FPS."""
+        """Consumer stage: JPEG encoding off inference thread, smooth up to 60 FPS."""
         while self.running:
-            item = self._render_queue.get_latest(timeout=0.1)
+            item = self._render_queue.get_latest(timeout=0.05)
             if item is None:
                 continue
-            now_r = time.time()
-            min_gap = 0.85 / 30.0
+            now_r = time.perf_counter()
+            min_gap = 0.85 / 60.0
             wait_s = min_gap - (now_r - self._last_jpeg_ts)
-            if wait_s > 0.003:
+            if wait_s > 0.0015:
                 time.sleep(min(wait_s, min_gap))
                 newer = self._render_queue.get_latest(timeout=0.0)
                 if newer is not None:
                     item = newer
             annotated, raw, updated_cam = item
             self._encode_and_store(annotated, raw, updated_cam)
-            self._last_jpeg_ts = time.time()
+            self._last_jpeg_ts = time.perf_counter()
 
     def _submit_render(self, annotated: np.ndarray, raw: Optional[np.ndarray], updated_cam: str = "") -> None:
         if self._render_thread is not None and self._render_thread.is_alive():
@@ -1359,7 +1359,7 @@ class ShopliftingDetector:
                             cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                             cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
                     if self.config.focus_zoom_enabled and carried:
-                        render_best_dual_hand_zooms(raw_frame=frame, annotated=preview, items=carried)
+                        render_best_dual_hand_zooms(raw_frame=frame, annotated=preview, items=carried, now=now_loop)
                     slot.last_view = preview
                     slot.drawn_seq += 1
                     if not updated_cam_name:
@@ -1485,7 +1485,7 @@ class ShopliftingDetector:
 
             self._submit_render(self._compose_views(), raw_keep, updated_cam_name)
             if chosen_due is None:
-                time.sleep(0.004)
+                time.sleep(0.001)
 
     def _encode_and_store(self, annotated: np.ndarray, raw: Optional[np.ndarray], updated_cam: str = "") -> None:
         t0 = time.perf_counter()
@@ -3278,10 +3278,11 @@ class ShopliftingDetector:
             self.heatmap.render_overlay(annotated, self._active_camera_name, alpha=0.40)
 
         # Render Oxania green focus circle + magnified PiP auto-crop & dual-hand live zoom insets
+        hi_zoom_src = raw_frame if raw_frame is not None else frame
         if self.config.focus_zoom_enabled and focus_candidate is not None:
             f_tid, f_bbox, f_kps, f_confs, f_bag, f_tag = focus_candidate
             render_oxania_focus_zoom(
-                raw_frame=frame,
+                raw_frame=hi_zoom_src,
                 annotated=annotated,
                 bbox=f_bbox,
                 track_id=f_tid,
@@ -3293,9 +3294,10 @@ class ShopliftingDetector:
             )
         if self.config.focus_zoom_enabled and propagator_items:
             render_best_dual_hand_zooms(
-                raw_frame=raw_frame if raw_frame is not None else frame,
+                raw_frame=hi_zoom_src,
                 annotated=annotated,
                 items=propagator_items,
+                now=now,
             )
 
         if self._active_propagator is not None:

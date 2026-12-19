@@ -165,9 +165,9 @@ class VideoLabJob:
 
             frame_idx = 0
             alert_flash_until = -1.0
-            target_dt = (1.0 / min(30.0, max(8.0, fps))) / self.playback_speed  # playback-speed paced
+            target_dt = (1.0 / min(60.0, max(8.0, fps))) / self.playback_speed  # playback-speed paced up to 60 FPS
             analysis_stride = max(1, int(cfg.process_every_n))  # same cadence as the live camera
-            preview_stride = max(1, int(round(fps / 30.0)))
+            preview_stride = max(1, int(round(fps / 60.0)))
 
             while not self._stop.is_set():
                 t0 = time.perf_counter()
@@ -218,7 +218,7 @@ class VideoLabJob:
                             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                             cv2.putText(annotated, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
                     if det.config.focus_zoom_enabled and carried:
-                        render_best_dual_hand_zooms(raw_frame=frame, annotated=annotated, items=carried)
+                        render_best_dual_hand_zooms(raw_frame=frame, annotated=annotated, items=carried, now=cur_sec)
 
                 new_alert = len(self.alerts) > prev_alert_cnt
                 if new_alert:

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, List, Optional, Tuple
+import math
+import time
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -158,6 +160,125 @@ def draw_oxania_focus_circle(
     cv2.circle(canvas, (cx, cy), 3, color, -1, cv2.LINE_AA)
 
 
+def _one_euro_alpha(cutoff: float, dt: float) -> float:
+    tau = 1.0 / (2.0 * math.pi * max(1e-4, cutoff))
+    return 1.0 / (1.0 + tau / max(1e-4, dt))
+
+
+class _OneEuroScalar:
+    """Adaptive One-Euro filter: rock-steady when still (zero jitter), instant response when moving fast."""
+
+    __slots__ = ("x", "dx", "ts", "min_cutoff", "beta", "d_cutoff")
+
+    def __init__(self, min_cutoff: float = 1.8, beta: float = 0.09, d_cutoff: float = 1.2) -> None:
+        self.x: Optional[float] = None
+        self.dx: float = 0.0
+        self.ts: float = 0.0
+        self.min_cutoff = min_cutoff
+        self.beta = beta
+        self.d_cutoff = d_cutoff
+
+    def update(self, val: float, now: float) -> float:
+        if self.x is None or (now - self.ts) > 1.2 or now <= self.ts:
+            self.x = float(val)
+            self.dx = 0.0
+            self.ts = now
+            return self.x
+        dt = max(1e-3, min(0.25, now - self.ts))
+        self.ts = now
+        raw_dx = (val - self.x) / dt
+        a_d = _one_euro_alpha(self.d_cutoff, dt)
+        self.dx = a_d * raw_dx + (1.0 - a_d) * self.dx
+        cutoff = self.min_cutoff + self.beta * abs(self.dx)
+        a_x = _one_euro_alpha(cutoff, dt)
+        self.x = a_x * val + (1.0 - a_x) * self.x
+        return self.x
+
+
+class _ZoomTrackCache:
+    """Sub-pixel gimbal stabilizer per (track_id, slot) for millimeter-accurate hand & focus zooms."""
+
+    def __init__(self) -> None:
+        self._entries: Dict[Tuple[int, str], Tuple[_OneEuroScalar, _OneEuroScalar, _OneEuroScalar, float]] = {}
+
+    def smooth(self, key: Tuple[int, str], cx: float, cy: float, half: float, now: float) -> Tuple[float, float, float]:
+        rec = self._entries.get(key)
+        if rec is None:
+            fx = _OneEuroScalar(min_cutoff=1.7, beta=0.085)
+            fy = _OneEuroScalar(min_cutoff=1.7, beta=0.085)
+            fh = _OneEuroScalar(min_cutoff=0.9, beta=0.015)
+            rec = (fx, fy, fh, now)
+            self._entries[key] = rec
+        else:
+            fx, fy, fh, _ = rec
+            self._entries[key] = (fx, fy, fh, now)
+        if len(self._entries) > 96:
+            stale = [k for k, v in self._entries.items() if (now - v[3]) > 8.0]
+            for k in stale:
+                self._entries.pop(k, None)
+        return fx.update(cx, now), fy.update(cy, now), fh.update(half, now)
+
+
+_ZOOM_GIMBAL = _ZoomTrackCache()
+
+
+def _project_palm_center(
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+    wrist_idx: int,
+    elbow_idx: int,
+    min_conf: float = 0.14,
+) -> Optional[Tuple[float, float, float]]:
+    """Project from elbow->wrist forward by +0.32 forearm length to lock onto the exact palm/fingers!
+
+    Returns (palm_x, palm_y, forearm_px) or None if wrist is unavailable.
+    """
+    if kps is None or confs is None or len(kps) <= wrist_idx or len(confs) <= wrist_idx:
+        return None
+    if float(confs[wrist_idx]) < min_conf:
+        return None
+    wx, wy = float(kps[wrist_idx][0]), float(kps[wrist_idx][1])
+    if wx <= 1.0 or wy <= 1.0:
+        return None
+    if len(kps) > elbow_idx and len(confs) > elbow_idx and float(confs[elbow_idx]) >= min_conf:
+        ex, ey = float(kps[elbow_idx][0]), float(kps[elbow_idx][1])
+        if ex > 1.0 and ey > 1.0:
+            vx, vy = wx - ex, wy - ey
+            flen = math.hypot(vx, vy)
+            if 6.0 <= flen <= 260.0:
+                return wx + 0.32 * vx, wy + 0.32 * vy, flen
+    return wx, wy, 0.0
+
+
+def _subpixel_highres_zoom(
+    raw_frame: np.ndarray,
+    cx_raw: float,
+    cy_raw: float,
+    crop_w_raw: float,
+    crop_h_raw: float,
+    out_w: int,
+    out_h: int,
+    sharpen: bool = True,
+) -> Optional[np.ndarray]:
+    """Sub-pixel accurate high-res crop (zero 1px staircase jitter) + crisp INTER_CUBIC zoom + detail boost."""
+    rh, rw = raw_frame.shape[:2]
+    if rh < 8 or rw < 8 or out_w < 8 or out_h < 8:
+        return None
+    cw = max(16.0, min(float(rw), float(crop_w_raw)))
+    ch = max(16.0, min(float(rh), float(crop_h_raw)))
+    cx = max(cw * 0.5, min(float(rw) - cw * 0.5, float(cx_raw)))
+    cy = max(ch * 0.5, min(float(rh) - ch * 0.5, float(cy_raw)))
+    patch = cv2.getRectSubPix(raw_frame, (max(8, int(round(cw))), max(8, int(round(ch)))), (cx, cy))
+    if patch is None or patch.size == 0:
+        return None
+    interp = cv2.INTER_CUBIC if (out_w > patch.shape[1] or out_h > patch.shape[0]) else cv2.INTER_AREA
+    zoomed = cv2.resize(patch, (out_w, out_h), interpolation=interp)
+    if sharpen:
+        blur = cv2.GaussianBlur(zoomed, (0, 0), 1.0)
+        zoomed = cv2.addWeighted(zoomed, 1.22, blur, -0.22, 0)
+    return zoomed
+
+
 def render_oxania_focus_zoom(
     raw_frame: np.ndarray,
     annotated: np.ndarray,
@@ -169,62 +290,66 @@ def render_oxania_focus_zoom(
     now: float = 0.0,
     tag: str = "ODAK",
 ) -> Tuple[int, int, int]:
-    """Draw Oxania green focus circle on `annotated` AND a magnified PiP zoom inset.
-
-    Uses `raw_frame` for the crisp magnified crop so overlays don't blur when zoomed.
-    Returns (cx, cy, radius).
-    """
+    """Draw Oxania green focus circle on `annotated` AND a sub-pixel gimbal-stabilized high-res PiP zoom."""
     fh, fw = annotated.shape[:2]
-    cx, cy, rad = compute_focus_point(bbox, kps=kps, confs=confs, bag_box=bag_box)
-    draw_oxania_focus_circle(annotated, cx, cy, rad, pulse_phase=now * 6.0)
+    rh, rw = raw_frame.shape[:2]
+    t_now = float(now if now > 0.0 else time.monotonic())
+    cx0, cy0, rad0 = compute_focus_point(bbox, kps=kps, confs=confs, bag_box=bag_box)
+    # Stabilize focus point with One-Euro gimbal filter so zoom never shakes
+    scx, scy, srad = _ZOOM_GIMBAL.smooth((int(track_id), "focus"), float(cx0), float(cy0), float(rad0), t_now)
+    cx, cy, rad = int(round(scx)), int(round(scy)), max(16, int(round(srad)))
+    draw_oxania_focus_circle(annotated, cx, cy, rad, pulse_phase=t_now * 6.0)
 
-    # Magnified PiP inset (compact 176x176 on 960px frame, scales cleanly on small frames)
-    pip_size = max(112, min(184, int(min(fw, fh) * 0.30)))
+    # Magnified PiP inset (scales cleanly on any resolution)
+    pip_size = max(124, min(196, int(min(fw, fh) * 0.32)))
     margin = 14
-    # Place PiP on opposite horizontal side from the suspect so it never blocks them
     if cx < fw // 2:
         px1 = max(margin, fw - pip_size - margin)
     else:
         px1 = margin
-    py1 = max(margin + 36, min(fh - pip_size - margin - 28, margin + 40))
+    py1 = max(margin + 36, min(fh - pip_size - margin - 110, margin + 40))
     px2 = min(fw - 2, px1 + pip_size)
     py2 = min(fh - 2, py1 + pip_size)
     pw, ph = px2 - px1, py2 - py1
     if pw < 64 or ph < 64:
         return cx, cy, rad
 
-    # High-res crop around focus point from raw_frame
-    crop_half = max(48, int(rad * 2.1))
-    sx1 = max(0, cx - crop_half)
-    sy1 = max(0, cy - crop_half)
-    sx2 = min(raw_frame.shape[1], cx + crop_half)
-    sy2 = min(raw_frame.shape[0], cy + crop_half)
-    crop = raw_frame[sy1:sy2, sx1:sx2]
-    if crop.size == 0:
+    # Properly map annotated coordinates -> full-resolution raw_frame coordinates!
+    sx = rw / float(max(1, fw))
+    sy = rh / float(max(1, fh))
+    crop_half = max(36.0, srad * 1.95)
+    zoomed = _subpixel_highres_zoom(
+        raw_frame,
+        cx_raw=scx * sx,
+        cy_raw=scy * sy,
+        crop_w_raw=crop_half * 2.0 * sx,
+        crop_h_raw=crop_half * 2.0 * sy,
+        out_w=pw,
+        out_h=ph,
+        sharpen=True,
+    )
+    if zoomed is None:
         return cx, cy, rad
 
-    zoomed = cv2.resize(crop, (pw, ph), interpolation=cv2.INTER_LINEAR)
-    # Draw matching green focus circle inside the zoomed inset
-    zx = int((cx - sx1) * (pw / max(1.0, float(sx2 - sx1))))
-    zy = int((cy - sy1) * (ph / max(1.0, float(sy2 - sy1))))
-    zr = max(14, int(rad * (pw / max(1.0, float(sx2 - sx1)))))
-    draw_oxania_focus_circle(zoomed, zx, zy, zr, pulse_phase=now * 6.0)
+    # Draw matching crisp focus circle dead-center inside the stabilized zoom inset
+    zr = max(14, int(round(pw * 0.25)))
+    draw_oxania_focus_circle(zoomed, pw // 2, ph // 2, zr, pulse_phase=t_now * 6.0)
 
     # Subtle leader line connecting focus circle to PiP border
     anchor_x = px1 if px1 > cx else px2
     anchor_y = py1 + ph // 2
     cv2.line(annotated, (cx, cy), (anchor_x, anchor_y), (75, 235, 95), 1, cv2.LINE_AA)
 
-    # Composite PiP with crisp green frame + header strip
+    zoom_x = round(pw / max(1.0, crop_half * 2.0), 1)
     annotated[py1:py2, px1:px2] = zoomed
     cv2.rectangle(annotated, (px1, py1), (px2, py2), (75, 235, 95), 2, cv2.LINE_AA)
-    cv2.rectangle(annotated, (px1, py1), (px2, py1 + 22), (16, 24, 18), -1)
+    cv2.rectangle(annotated, (px1, py1), (px2, py1 + 22), (14, 22, 18), -1)
     cv2.putText(
         annotated,
-        f"{tag} ID:{track_id}",
+        f"{tag} ID:{track_id}  {zoom_x:.1f}x",
         (px1 + 7, py1 + 15),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.46,
+        0.44,
         (95, 255, 115),
         1,
         cv2.LINE_AA,
@@ -239,58 +364,92 @@ def render_dual_hand_zooms(
     kps: Optional[np.ndarray] = None,
     confs: Optional[np.ndarray] = None,
     alert: bool = False,
+    track_id: int = 0,
+    now: float = 0.0,
 ) -> None:
-    """Two bottom insets tracking BOTH hands (left & right wrists), green while watching and red while concealing."""
+    """Two millimeter-accurate, One-Euro gimbal-stabilized bottom hand zoom insets (SOL EL & SAG EL).
+
+    Locks onto projected palm/fingertip center (elbow->wrist + 0.32), adapts magnification to forearm length,
+    uses sub-pixel high-res cropping from raw_frame, and draws a crisp tactical palm reticle.
+    """
     if raw_frame is None or raw_frame.size == 0 or annotated is None or annotated.size == 0:
         return
     fh, fw = annotated.shape[:2]
     rh, rw = raw_frame.shape[:2]
     if fw < 160 or fh < 120:
         return
+    t_now = float(now if now > 0.0 else time.monotonic())
     x1, y1, x2, y2 = bbox
-    points: List[Tuple[int, int, str]] = []
-    if kps is not None and confs is not None and len(kps) > 10 and len(confs) > 10:
-        for idx, tag in ((9, "SOL EL"), (10, "SAG EL")):
-            if float(confs[idx]) >= 0.15 and float(kps[idx][0]) > 1.0 and float(kps[idx][1]) > 1.0:
-                points.append((int(kps[idx][0]), int(kps[idx][1]), tag))
     bw, bh = max(1, x2 - x1), max(1, y2 - y1)
-    if len(points) < 2:
-        existing_tags = {p[2] for p in points}
-        if "SOL EL" not in existing_tags:
-            points.insert(0, (int(x1 + 0.28 * bw), int(y1 + 0.42 * bh), "SOL EL"))
-        if "SAG EL" not in existing_tags:
-            points.append((int(x1 + 0.72 * bw), int(y1 + 0.42 * bh), "SAG EL"))
-    pip_w = max(96, min(168, int(fw * 0.17)))
-    pip_h = max(72, min(126, int(fh * 0.23)))
+    default_half = max(30.0, min(96.0, min(bw, bh) * 0.28))
+
+    # Build exact left & right hand targets using elbow->wrist palm projection
+    hand_specs = (
+        ("L", "SOL EL", 9, 7, x1 + 0.28 * bw, y1 + 0.44 * bh),
+        ("R", "SAG EL", 10, 8, x1 + 0.72 * bw, y1 + 0.44 * bh),
+    )
+    pip_w = max(112, min(188, int(fw * 0.19)))
+    pip_h = max(84, min(140, int(fh * 0.25)))
     gap = 18
     left = max(8, (fw - (pip_w * 2 + gap)) // 2)
     top = max(8, fh - pip_h - 10)
     if top + pip_h > fh or left + pip_w * 2 + gap > fw:
         return
-    color = (36, 36, 235) if alert else (70, 220, 80)
-    half = max(40, int(min(bw, bh) * 0.34))
+
+    color = (36, 36, 235) if alert else (70, 225, 90)
     sx = rw / float(max(1, fw))
     sy = rh / float(max(1, fh))
-    for i, (cx, cy, tag) in enumerate(points[:2]):
-        px, py = left + i * (pip_w + gap), top
-        rx, ry = int(cx * sx), int(cy * sy)
-        rhalf = max(28, int(half * sx))
-        sx1, sy1 = max(0, rx - rhalf), max(0, ry - rhalf)
-        sx2, sy2 = min(rw, rx + rhalf), min(rh, ry + rhalf)
-        crop = raw_frame[sy1:sy2, sx1:sx2]
-        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
+    aspect = pip_w / float(max(1, pip_h))
+
+    for i, (side_key, tag, w_idx, e_idx, fb_x, fb_y) in enumerate(hand_specs):
+        proj = _project_palm_center(kps, confs, w_idx, e_idx, min_conf=0.14)
+        locked = proj is not None
+        if proj is not None:
+            raw_cx, raw_cy, flen = proj
+            # Tight magnification scaled directly to forearm length when available
+            target_half = max(24.0, min(88.0, flen * 0.92)) if flen >= 8.0 else default_half
+        else:
+            raw_cx, raw_cy, target_half = fb_x, fb_y, default_half
+
+        scx, scy, shalf = _ZOOM_GIMBAL.smooth((int(track_id), f"hand_{side_key}"), raw_cx, raw_cy, target_half, t_now)
+        crop_h_ann = shalf * 2.0
+        crop_w_ann = crop_h_ann * aspect
+        zoomed = _subpixel_highres_zoom(
+            raw_frame,
+            cx_raw=scx * sx,
+            cy_raw=scy * sy,
+            crop_w_raw=crop_w_ann * sx,
+            crop_h_raw=crop_h_ann * sy,
+            out_w=pip_w,
+            out_h=pip_h,
+            sharpen=True,
+        )
+        if zoomed is None:
             continue
-        zoomed = cv2.resize(crop, (pip_w, pip_h), interpolation=cv2.INTER_LINEAR)
+
+        # Subtle millimeter palm crosshair in the center of the zoom box
+        mx, my = pip_w // 2, pip_h // 2
+        cv2.circle(zoomed, (mx, my), 14, color, 1, cv2.LINE_AA)
+        cv2.line(zoomed, (mx - 20, my), (mx - 7, my), color, 1, cv2.LINE_AA)
+        cv2.line(zoomed, (mx + 7, my), (mx + 20, my), color, 1, cv2.LINE_AA)
+        cv2.line(zoomed, (mx, my - 20), (mx, my - 7), color, 1, cv2.LINE_AA)
+        cv2.line(zoomed, (mx, my + 7), (mx, my + 20), color, 1, cv2.LINE_AA)
+        cv2.circle(zoomed, (mx, my), 2, color, -1, cv2.LINE_AA)
+
+        px, py = left + i * (pip_w + gap), top
         annotated[py:py + pip_h, px:px + pip_w] = zoomed
-        cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 3, cv2.LINE_AA)
-        cv2.rectangle(annotated, (px + 2, py + 2), (px + 62, py + 18), (16, 20, 26), -1)
-        cv2.putText(annotated, tag, (px + 6, py + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.38, color, 1, cv2.LINE_AA)
+        cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 2, cv2.LINE_AA)
+        cv2.rectangle(annotated, (px + 2, py + 2), (px + pip_w - 3, py + 20), (14, 18, 26), -1)
+        zoom_x = round(pip_w / max(1.0, crop_w_ann), 1)
+        badge = f"{tag} • {'UYARI' if alert else ('KILIT' if locked else 'TAKIP')} {zoom_x:.1f}x"
+        cv2.putText(annotated, badge, (px + 6, py + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.36, color, 1, cv2.LINE_AA)
 
 
 def render_best_dual_hand_zooms(
     raw_frame: np.ndarray,
     annotated: np.ndarray,
     items: Sequence[Dict[str, Any]],
+    now: float = 0.0,
 ) -> None:
     """Pick the highest-priority tracked person (alert > suspicious > largest) and draw their 2-hand zooms."""
     if not items:
@@ -317,6 +476,8 @@ def render_best_dual_hand_zooms(
             kps=oz.get("kps"),
             confs=oz.get("kcf"),
             alert=best_zoom[0] >= 2,
+            track_id=int(best_zoom[2].get("track_id") or 0),
+            now=now,
         )
 
 

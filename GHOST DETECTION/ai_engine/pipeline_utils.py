@@ -255,12 +255,12 @@ class LightweightBoxPropagator:
     lands. Thread-safe; < 0.2 ms CPU for a dozen people.
     """
 
-    def __init__(self, max_extrapolate_sec: float = 0.4, hold_sec: float = 0.9, smooth_tau: float = 0.07) -> None:
+    def __init__(self, max_extrapolate_sec: float = 0.35, hold_sec: float = 0.9, smooth_tau: float = 0.045) -> None:
         self.max_extrapolate_sec = max_extrapolate_sec
         self.hold_sec = max(hold_sec, max_extrapolate_sec)
         self.smooth_tau = smooth_tau
         self._lock = threading.Lock()
-        # track_id -> {bbox, vx, vy, label, color, confirmed, ts, overlay}
+        # track_id -> {bbox, vx, vy, kp_v, label, color, confirmed, ts, overlay}
         self._tracks: Dict[int, Dict[str, Any]] = {}
         # Display-side state, only touched by propagate(): track_id -> (bbox array, kps array | None, ts)
         self._shown: Dict[int, Tuple[Any, Any, float]] = {}
@@ -273,6 +273,8 @@ class LightweightBoxPropagator:
     ) -> None:
         """Replace the people of one `group` ("pose": analysed people, "crowd": tracked-only small
         people from the crowd scan); the other group's people are kept as they are."""
+        import numpy as np
+
         with self._lock:
             old = self._tracks
         fresh: Dict[int, Dict[str, Any]] = {t: st for t, st in old.items() if st.get("group", "pose") != group}
@@ -285,27 +287,48 @@ class LightweightBoxPropagator:
             if prev is not None and prev.get("group", "pose") != group:
                 prev = None
             vx = vy = 0.0
+            kp_v = None
+            ov_new = d.get("overlay")
+            kps_new = None
+            if ov_new is not None and ov_new.get("kps") is not None:
+                kps_new = np.asarray(ov_new["kps"], dtype=np.float32).reshape(-1, 2)
             if prev is not None:
-                dt = max(0.02, now - float(prev["ts"]))
-                if dt <= 1.2:
+                dt = max(0.015, now - float(prev["ts"]))
+                if dt <= 1.0:
                     pcx = 0.5 * (prev["bbox"][0] + prev["bbox"][2])
                     pcy = 0.5 * (prev["bbox"][1] + prev["bbox"][3])
                     raw_vx = (cx - pcx) / dt
                     raw_vy = (cy - pcy) / dt
-                    # Exponential smoothing to suppress detector box jitter
-                    vx = 0.55 * raw_vx + 0.45 * float(prev["vx"])
-                    vy = 0.55 * raw_vy + 0.45 * float(prev["vy"])
+                    vx = 0.60 * raw_vx + 0.40 * float(prev["vx"])
+                    vy = 0.60 * raw_vy + 0.40 * float(prev["vy"])
+                    prev_ov = prev.get("overlay")
+                    prev_kps = None if (prev_ov is None or prev_ov.get("kps") is None) else np.asarray(prev_ov["kps"], dtype=np.float32).reshape(-1, 2)
+                    if kps_new is not None and prev_kps is not None and kps_new.shape == prev_kps.shape:
+                        # Independent per-joint velocity (critical so wrists glide at 60 FPS even while torso stands still!)
+                        raw_kv = (kps_new - prev_kps) / dt
+                        # Clamp wild outlier keypoint jumps (> 2.2x body diagonal per second)
+                        max_spd = max(120.0, 2.2 * float(np.hypot(bbox[2] - bbox[0], bbox[3] - bbox[1])))
+                        raw_kv = np.clip(raw_kv, -max_spd, max_spd)
+                        # Zero velocity on missing (<=1px) keypoints
+                        bad = (kps_new[:, 0] <= 1.0) | (kps_new[:, 1] <= 1.0) | (prev_kps[:, 0] <= 1.0) | (prev_kps[:, 1] <= 1.0)
+                        raw_kv[bad] = 0.0
+                        prev_kv = prev.get("kp_v")
+                        if prev_kv is not None and prev_kv.shape == raw_kv.shape:
+                            kp_v = 0.62 * raw_kv + 0.38 * prev_kv
+                        else:
+                            kp_v = raw_kv
             fresh[tid] = {
                 "track_id": tid,
                 "bbox": bbox,
                 "vx": vx,
                 "vy": vy,
+                "kp_v": kp_v,
                 "label": str(d.get("label", "")),
                 "color": tuple(d.get("color", (40, 220, 120))),
                 "confirmed": bool(d.get("confirmed", False)),
                 "thin": bool(d.get("thin", False)),
                 "ts": now,
-                "overlay": d.get("overlay"),
+                "overlay": ov_new,
                 "group": group,
                 "hold": max(self.hold_sec, float(d.get("hold") or 0.0)),
             }
@@ -339,9 +362,18 @@ class LightweightBoxPropagator:
             ov = st.get("overlay") or None
             kps_t = None
             if ov is not None and ov.get("kps") is not None:
-                kps_t = np.asarray(ov["kps"], dtype=np.float32).reshape(-1, 2) + np.array(
-                    [nx1 - x1, ny1 - y1], dtype=np.float32
-                )
+                base_kps = np.asarray(ov["kps"], dtype=np.float32).reshape(-1, 2)
+                kv = st.get("kp_v")
+                if kv is not None and kv.shape == base_kps.shape and dt_x > 0.0:
+                    # Extrapolate each joint independently (hands track smoothly at 60 FPS even if body is still)
+                    kps_t = base_kps + kv * (dt_x * damp * 0.72)
+                    kps_t[:, 0] = np.clip(kps_t[:, 0], 0.0, float(frame_w - 1))
+                    kps_t[:, 1] = np.clip(kps_t[:, 1], 0.0, float(frame_h - 1))
+                    # Preserve zeroed invalid keypoints
+                    inv = (base_kps[:, 0] <= 1.0) | (base_kps[:, 1] <= 1.0)
+                    kps_t[inv] = base_kps[inv]
+                else:
+                    kps_t = base_kps + np.array([nx1 - x1, ny1 - y1], dtype=np.float32)
 
             shown = self._shown.get(tid) if smooth else None
             if shown is not None:
