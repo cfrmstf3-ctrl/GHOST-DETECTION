@@ -3,6 +3,7 @@ const { issueSignedLicense } = require("../_lib/license");
 const { sendLicenseEmail } = require("../_lib/mailer");
 const { createCustomerInvoice } = require("../_lib/invoicing");
 const { retrieveIyzicoCheckout } = require("../_lib/providers");
+const { recordPaidEmail } = require("../_lib/entitlements");
 
 function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -35,6 +36,14 @@ module.exports = async function handler(req, res) {
     });
     const buyerEmail = (detail.buyer && detail.buyer.email) || "";
     const buyerName = (detail.buyer && `${detail.buyer.name || ""} ${detail.buyer.surname || ""}`.trim()) || "";
+    if (buyerEmail && plan.tier !== "DEF") {
+      await recordPaidEmail({
+        email: buyerEmail,
+        tier: plan.tier,
+        licenseId: issued.license_id || "",
+        expiresYmd: issued.expires_ymd || "",
+      });
+    }
     const invRes = await createCustomerInvoice({
       customerName: buyerName,
       email: buyerEmail,

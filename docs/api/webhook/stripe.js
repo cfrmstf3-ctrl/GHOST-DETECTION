@@ -3,6 +3,7 @@ const { issueSignedLicense } = require("../_lib/license");
 const { sendLicenseEmail } = require("../_lib/mailer");
 const { createCustomerInvoice } = require("../_lib/invoicing");
 const { verifyStripeSignature } = require("../_lib/providers");
+const { recordPaidEmail } = require("../_lib/entitlements");
 
 async function readRawBody(req) {
   if (typeof req.body === "string") return req.body;
@@ -44,6 +45,14 @@ module.exports = async function handler(req, res) {
       hwid: meta.hwid || "",
     });
     const customerEmail = (obj.customer_details && obj.customer_details.email) || obj.customer_email || "";
+    if (customerEmail && plan.tier !== "DEF") {
+      await recordPaidEmail({
+        email: customerEmail,
+        tier: plan.tier,
+        licenseId: issued.license_id || "",
+        expiresYmd: issued.expires_ymd || "",
+      });
+    }
     const invRes = await createCustomerInvoice({
       customerName: meta.store_name || (obj.customer_details && obj.customer_details.name) || "",
       email: customerEmail,
