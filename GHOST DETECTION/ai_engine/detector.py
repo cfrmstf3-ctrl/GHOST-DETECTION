@@ -109,6 +109,8 @@ from smart_analytics import (
     StoreHeatmap,
     compute_focus_point,
     highlight_body_evidence,
+    render_best_dual_hand_zooms,
+    render_dual_hand_zooms,
     render_oxania_focus_zoom,
     resolve_performance_profile,
 )
@@ -1354,6 +1356,8 @@ class ShopliftingDetector:
                             col = item["color"]
                             cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                             cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+                    if self.config.focus_zoom_enabled and carried:
+                        render_best_dual_hand_zooms(raw_frame=frame, annotated=preview, items=carried)
                     slot.last_view = preview
                     slot.drawn_seq += 1
                     if not updated_cam_name:
@@ -3271,7 +3275,7 @@ class ShopliftingDetector:
         if self.config.heatmap_enabled:
             self.heatmap.render_overlay(annotated, self._active_camera_name, alpha=0.40)
 
-        # Render Oxania green focus circle + magnified PiP auto-crop on top of live frame
+        # Render Oxania green focus circle + magnified PiP auto-crop & dual-hand live zoom insets
         if self.config.focus_zoom_enabled and focus_candidate is not None:
             f_tid, f_bbox, f_kps, f_confs, f_bag, f_tag = focus_candidate
             render_oxania_focus_zoom(
@@ -3284,6 +3288,12 @@ class ShopliftingDetector:
                 bag_box=f_bag,
                 now=now,
                 tag=f_tag,
+            )
+        if self.config.focus_zoom_enabled and propagator_items:
+            render_best_dual_hand_zooms(
+                raw_frame=raw_frame if raw_frame is not None else frame,
+                annotated=annotated,
+                items=propagator_items,
             )
 
         if self._active_propagator is not None:

@@ -232,6 +232,94 @@ def render_oxania_focus_zoom(
     return cx, cy, rad
 
 
+def render_dual_hand_zooms(
+    raw_frame: np.ndarray,
+    annotated: np.ndarray,
+    bbox: Tuple[int, int, int, int],
+    kps: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+    alert: bool = False,
+) -> None:
+    """Two bottom insets tracking BOTH hands (left & right wrists), green while watching and red while concealing."""
+    if raw_frame is None or raw_frame.size == 0 or annotated is None or annotated.size == 0:
+        return
+    fh, fw = annotated.shape[:2]
+    rh, rw = raw_frame.shape[:2]
+    if fw < 160 or fh < 120:
+        return
+    x1, y1, x2, y2 = bbox
+    points: List[Tuple[int, int, str]] = []
+    if kps is not None and confs is not None and len(kps) > 10 and len(confs) > 10:
+        for idx, tag in ((9, "SOL EL"), (10, "SAG EL")):
+            if float(confs[idx]) >= 0.15 and float(kps[idx][0]) > 1.0 and float(kps[idx][1]) > 1.0:
+                points.append((int(kps[idx][0]), int(kps[idx][1]), tag))
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    if len(points) < 2:
+        existing_tags = {p[2] for p in points}
+        if "SOL EL" not in existing_tags:
+            points.insert(0, (int(x1 + 0.28 * bw), int(y1 + 0.42 * bh), "SOL EL"))
+        if "SAG EL" not in existing_tags:
+            points.append((int(x1 + 0.72 * bw), int(y1 + 0.42 * bh), "SAG EL"))
+    pip_w = max(96, min(168, int(fw * 0.17)))
+    pip_h = max(72, min(126, int(fh * 0.23)))
+    gap = 18
+    left = max(8, (fw - (pip_w * 2 + gap)) // 2)
+    top = max(8, fh - pip_h - 10)
+    if top + pip_h > fh or left + pip_w * 2 + gap > fw:
+        return
+    color = (36, 36, 235) if alert else (70, 220, 80)
+    half = max(40, int(min(bw, bh) * 0.34))
+    sx = rw / float(max(1, fw))
+    sy = rh / float(max(1, fh))
+    for i, (cx, cy, tag) in enumerate(points[:2]):
+        px, py = left + i * (pip_w + gap), top
+        rx, ry = int(cx * sx), int(cy * sy)
+        rhalf = max(28, int(half * sx))
+        sx1, sy1 = max(0, rx - rhalf), max(0, ry - rhalf)
+        sx2, sy2 = min(rw, rx + rhalf), min(rh, ry + rhalf)
+        crop = raw_frame[sy1:sy2, sx1:sx2]
+        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
+            continue
+        zoomed = cv2.resize(crop, (pip_w, pip_h), interpolation=cv2.INTER_LINEAR)
+        annotated[py:py + pip_h, px:px + pip_w] = zoomed
+        cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 3, cv2.LINE_AA)
+        cv2.rectangle(annotated, (px + 2, py + 2), (px + 62, py + 18), (16, 20, 26), -1)
+        cv2.putText(annotated, tag, (px + 6, py + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.38, color, 1, cv2.LINE_AA)
+
+
+def render_best_dual_hand_zooms(
+    raw_frame: np.ndarray,
+    annotated: np.ndarray,
+    items: Sequence[Dict[str, Any]],
+) -> None:
+    """Pick the highest-priority tracked person (alert > suspicious > largest) and draw their 2-hand zooms."""
+    if not items:
+        return
+    best_zoom = None
+    for it in items:
+        if it.get("group") == "crowd":
+            continue
+        ovz = it.get("overlay") or {}
+        stz = str(ovz.get("state") or "")
+        rank = 2 if (stz == "alert" or it.get("confirmed")) else (1 if stz == "suspicious" else 0)
+        bx = it.get("bbox")
+        if not bx:
+            continue
+        area = max(1, (bx[2] - bx[0]) * (bx[3] - bx[1]))
+        if best_zoom is None or rank > best_zoom[0] or (rank == best_zoom[0] and area > best_zoom[1]):
+            best_zoom = (rank, area, it)
+    if best_zoom is not None:
+        oz = best_zoom[2].get("overlay") or {}
+        render_dual_hand_zooms(
+            raw_frame=raw_frame,
+            annotated=annotated,
+            bbox=best_zoom[2]["bbox"],
+            kps=oz.get("kps"),
+            confs=oz.get("kcf"),
+            alert=best_zoom[0] >= 2,
+        )
+
+
 def highlight_body_evidence(
     body_crop: np.ndarray,
     bbox: Tuple[int, int, int, int],

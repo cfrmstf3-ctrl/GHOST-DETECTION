@@ -86,7 +86,7 @@ def draw_skeleton(
     confs: Optional[np.ndarray],
     alert_state: str = "normal",
     pocket_box: Optional[Tuple[int, int, int, int]] = None,
-    min_conf: float = 0.30,
+    min_conf: float = 0.08,
 ) -> None:
     """Draw COCO-17 skeleton limbs, joints, and active hand-pocket interaction link."""
     if kps is None or len(kps) < 13:
@@ -112,7 +112,7 @@ def draw_skeleton(
         if xa <= 1 or ya <= 1 or xb <= 1 or yb <= 1:
             continue
         col = arm_highlight if (a, b) in ARM_EDGES else base_bone
-        thick = 2 if (a, b) in ARM_EDGES else 1
+        thick = 4 if (a, b) in ARM_EDGES else 3
         cv2.line(canvas, (xa, ya), (xb, yb), col, thick, cv2.LINE_AA)
 
     for idx in range(min(17, len(kps))):
@@ -122,9 +122,12 @@ def draw_skeleton(
         if x <= 1 or y <= 1:
             continue
         is_wrist = idx in (9, 10)
-        r = 4 if is_wrist else 2
+        r = 5 if is_wrist else 2
         jcol = COLOR_RED if (is_wrist and alert_state == "alert") else (COLOR_AMBER if is_wrist else COLOR_WHITE)
         cv2.circle(canvas, (x, y), r, jcol, -1, cv2.LINE_AA)
+        if is_wrist:
+            ring_col = COLOR_RED if alert_state == "alert" else (70, 220, 80)
+            cv2.circle(canvas, (x, y), 11, ring_col, 2, cv2.LINE_AA)
 
 
 def _draw_pill(

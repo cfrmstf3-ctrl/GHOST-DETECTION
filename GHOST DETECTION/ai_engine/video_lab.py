@@ -24,6 +24,7 @@ from detector import DetectorConfig, ShopliftingDetector
 from detector_models import PersonTracker
 from overlay_renderer import draw_crowd_person, draw_person_overlay
 from pipeline_utils import LightweightBoxPropagator
+from smart_analytics import render_best_dual_hand_zooms
 
 
 class VideoLabJob:
@@ -192,7 +193,8 @@ class VideoLabJob:
                     annotated = work_frame.copy()
                     fh_p, fw_p = annotated.shape[:2]
                     draw_kps = bool(det.config.draw_skeleton)
-                    for item in propagator.propagate(cur_sec, fw_p, fh_p):
+                    carried = propagator.propagate(cur_sec, fw_p, fh_p)
+                    for item in carried:
                         bx1, by1, bx2, by2 = item["bbox"]
                         if item.get("group") == "crowd":
                             draw_crowd_person(annotated, (bx1, by1, bx2, by2), str(item.get("label", "")))
@@ -215,6 +217,8 @@ class VideoLabJob:
                             col = item["color"]
                             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                             cv2.putText(annotated, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+                    if det.config.focus_zoom_enabled and carried:
+                        render_best_dual_hand_zooms(raw_frame=frame, annotated=annotated, items=carried)
 
                 new_alert = len(self.alerts) > prev_alert_cnt
                 if new_alert:
