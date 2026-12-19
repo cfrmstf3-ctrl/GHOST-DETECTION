@@ -537,6 +537,7 @@ class CameraSlot:
     motion_until: float = 0.0
     motion_probe_ts: float = 0.0
     last_analyzed_ts: float = 0.0
+    last_frame_seq: int = -1
     last_view: Optional[np.ndarray] = None
     drawn_seq: int = 0
     person_count: int = 0

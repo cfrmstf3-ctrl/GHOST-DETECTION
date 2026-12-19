@@ -25,7 +25,7 @@
       <div class="wiz-step active" id="st1Btn"><span class="step-num">1</span>Mağaza ve lisans</div>
       <div class="wiz-step" id="st2Btn"><span class="step-num">2</span>Yönetici şifresi</div>
       <div class="wiz-step" id="st3Btn"><span class="step-num">3</span>Kameralar</div>
-      <div class="wiz-step" id="st4Btn"><span class="step-num">4</span>Bölgeler</div>
+      <div class="wiz-step" id="st4Btn"><span class="step-num">4</span>Bölgeler (isteğe bağlı)</div>
       <div class="wiz-step" id="st5Btn"><span class="step-num">5</span>Personel telefonları</div>
     </nav>
 
@@ -166,6 +166,7 @@
       <div id="step4Msg" style="margin-top:12px"></div>
       <div class="wiz-actions">
         <button class="btn btn-ghost" data-go="3">Geri</button>
+        <button class="btn btn-ghost" id="btnStep4Skip" title="Bölge çizmeden devam edin; kameranın gördüğü tüm alan izlenir. Bölgeleri daha sonra panelden çizebilirsiniz.">Bu adımı atla</button>
         <button class="btn btn-primary btn-lg" id="btnStep4Next">Devam et</button>
       </div>
     </section>
@@ -573,9 +574,8 @@
       const next = zoneKind === 'shelf' ? shelfCams.find(n => !savedPoly(n, 'shelf').length) : null;
       next ? selectShelfCam(next) : renderShelfList();
     };
-    $('btnStep4Next').onclick = () => {
-      const missing = shelfCams.filter(n => !savedPoly(n, 'shelf').length);
-      // Raf çizimi isteğe bağlıdır; çizmeden devam edilirse tüm kamera görüntüsü otomatik izlenir.
+    // Raf/bölge çizimi isteğe bağlıdır; çizmeden devam edilirse tüm kamera görüntüsü otomatik izlenir.
+    $('btnStep4Next').onclick = $('btnStep4Skip').onclick = () => {
       banner('step4Msg', '', '');
       goStep(5);
     };

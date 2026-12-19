@@ -196,6 +196,11 @@ class ShopliftingDetector:
         self._active_recordings = 0
         self._render_queue: LatestFrameQueue[Tuple[np.ndarray, Optional[np.ndarray], str]] = LatestFrameQueue()
         self._render_thread: Optional[threading.Thread] = None
+        # Network stage runs off the display loop so the live view keeps camera FPS while a frame is analysed.
+        self._analysis_queue: LatestFrameQueue[Tuple[CameraSlot, np.ndarray, np.ndarray, float, Optional[int]]] = LatestFrameQueue()
+        self._analysis_thread: Optional[threading.Thread] = None
+        self._analysis_busy = False
+        self._analyze_count = 0
         self._io_worker = AsyncTaskWorker(maxsize=64)
         self._temporal_worker = AsyncTaskWorker(maxsize=4)
         self._temporal_inflight: set[int] = set()
@@ -207,6 +212,7 @@ class ShopliftingDetector:
         self._shop_crop_model: Any = None
         self._shop_crop_lock = threading.Lock()
         self._last_stage_log_ts: float = 0.0
+        self._last_analyze_err_ts: float = -1e9
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
@@ -1020,6 +1026,10 @@ class ShopliftingDetector:
         self.stats["running"] = True
         self._render_thread = threading.Thread(target=self._render_loop, daemon=True)
         self._render_thread.start()
+        self._analysis_queue = LatestFrameQueue()
+        self._analysis_busy = False
+        self._analysis_thread = threading.Thread(target=self._analysis_loop, daemon=True, name="ghost-analysis")
+        self._analysis_thread.start()
         self.worker_thread = threading.Thread(target=self._process_loop, daemon=True)
         self.worker_thread.start()
         return True
@@ -1028,8 +1038,11 @@ class ShopliftingDetector:
         self.running = False
         self.stats["running"] = False
         self._render_queue.close()
+        self._analysis_queue.close()
         if self.worker_thread and self.worker_thread.is_alive():
             self.worker_thread.join(timeout=2.0)
+        if self._analysis_thread and self._analysis_thread.is_alive():
+            self._analysis_thread.join(timeout=3.0)
         if self._render_thread and self._render_thread.is_alive():
             self._render_thread.join(timeout=1.5)
         self._temporal_worker.stop(timeout=1.5)
@@ -1186,6 +1199,65 @@ class ShopliftingDetector:
             return True
         return False
 
+    def _run_analysis(
+        self, slot: CameraSlot, raw: np.ndarray, work_frame: np.ndarray, now_loop: float, view_seq: Optional[int] = None
+    ) -> None:
+        """Network stage for one frame: single-net detection + full per-person analysis.
+
+        `view_seq` is the slot's drawn sequence at hand-off; the annotated result is shown only if no
+        newer preview frame was drawn meanwhile (otherwise the live view would jump back in time)."""
+        from fast_backend import predict
+
+        t_net0 = time.perf_counter()
+        self.tracks = slot.tracks
+        self.camera = slot.camera
+        self._active_scene = slot.scene
+        self._active_camera_name = slot.name
+        self._active_propagator = slot.propagator
+        self._last_candidate_ms = 0.0
+        try:
+            results = predict(
+                self.model,
+                [work_frame],
+                self.config.imgsz,
+                self.config.conf_threshold,
+                self._infer_half,
+                iou=self.config.nms_iou,
+                agnostic_nms=self.config.agnostic_nms,
+            )
+            tek_ag_ms = round((time.perf_counter() - t_net0) * 1000.0, 1)
+            view = self._analyze_frame(work_frame, slot.tracker, results[0] if results else None, raw_frame=raw)
+        except Exception:
+            # One bad frame must never kill the 24/7 pipeline (a dead loop freezes the live view
+            # and silently stops all detection). Show the raw frame and keep going.
+            tek_ag_ms = round((time.perf_counter() - t_net0) * 1000.0, 1)
+            view = work_frame
+            self.stats["analyze_errors"] = int(self.stats.get("analyze_errors", 0)) + 1
+            if now_loop - self._last_analyze_err_ts >= 30.0:
+                self._last_analyze_err_ts = now_loop
+                self._logger.exception("Kare analizi hatasi (dongu devam ediyor): %s", slot.name)
+        if view_seq is None or slot.drawn_seq == view_seq:
+            slot.last_view = view
+            slot.drawn_seq += 1
+        slot.person_count = int(self.stats.get("person_count") or 0)
+        self._analyze_count += 1
+        self.stats["latency_ms"] = tek_ag_ms
+        self.stats["stage_ms"]["tek_ag"] = tek_ag_ms
+        self.stats["stage_ms"]["aday_ag"] = self._last_candidate_ms
+        with self._frame_lock:
+            self._latest_raw_frame = raw
+
+    def _analysis_loop(self) -> None:
+        """Network consumer: analyses the newest frame handed over by the display loop."""
+        while self.running:
+            job = self._analysis_queue.get_latest(timeout=0.05)
+            if job is None:
+                continue
+            try:
+                self._run_analysis(*job)
+            finally:
+                self._analysis_busy = False
+
     def _render_loop(self) -> None:
         """Consumer stage: JPEG encoding off inference thread, smooth up to 60 FPS."""
         while self.running:
@@ -1255,6 +1327,7 @@ class ShopliftingDetector:
         fps_timer = time.time()
         preview_counter = 0
         analyze_counter = 0
+        last_view_seq_sum = -1
 
         while self.running:
             self.stats["camera_count"] = len(self.slots)
@@ -1339,15 +1412,22 @@ class ShopliftingDetector:
                         self.event_bus.publish("watchdog", {"camera": slot.name, "status": "stalled_reconnect"})
                     continue
 
-                self.watchdog.heartbeat(slot.name, now_loop)
                 saw_frame = True
-                self.camera = slot.camera
+                frame_q = getattr(slot.camera, "latest_queue", None)
+                seq = int(frame_q.pushed) if frame_q is not None else slot.last_frame_seq + 1
+                if seq == slot.last_frame_seq:
+                    continue  # camera alive, no new frame yet: never redraw/re-encode the same image
+                slot.last_frame_seq = seq
+                self.watchdog.heartbeat(slot.name, now_loop)
                 slot.frame_idx += 1
 
-                # Equal load-balanced step across all cameras (throttling slows all cameras alike)
+                # Equal load-balanced step across all cameras (throttling slows all cameras alike).
+                # While the network stage is still busy, this frame is just drawn (never waits on it).
                 cam_step = step
                 is_fair_turn = (len(self.slots) == 1) or (slot is oldest_slot)
-                want_analyze = (chosen_due is None) and is_fair_turn and (slot.frame_idx % cam_step == 0)
+                want_analyze = (
+                    (chosen_due is None) and is_fair_turn and (slot.frame_idx % cam_step == 0) and not self._analysis_busy
+                )
 
                 priv_polys = self.zone_manager.privacy_polygons(slot.name)
                 if not want_analyze:
@@ -1356,8 +1436,7 @@ class ShopliftingDetector:
                     if priv_polys:
                         apply_privacy_masks(preview, priv_polys)
                     fh_p, fw_p = preview.shape[:2]
-                    self._active_camera_name = slot.name
-                    self._draw_shelf(preview, self.shelf_pixels(slot.name, fw_p, fh_p))
+                    self._draw_shelf(preview, self.shelf_pixels(slot.name, fw_p, fh_p), slot.name)
                     self.zone_manager.draw(preview, slot.name)
                     if self.config.heatmap_enabled:
                         self.heatmap.render_overlay(preview, slot.name, alpha=0.40)
@@ -1459,8 +1538,7 @@ class ShopliftingDetector:
                     slot.person_count = 0
                     slot.last_analyzed_ts = now_loop
                     fh_w, fw_w = work_frame.shape[:2]
-                    self._active_camera_name = slot.name
-                    self._draw_shelf(work_frame, self.shelf_pixels(slot.name, fw_w, fh_w))
+                    self._draw_shelf(work_frame, self.shelf_pixels(slot.name, fw_w, fh_w), slot.name)
                     self.zone_manager.draw(work_frame, slot.name)
                     slot.last_view = work_frame
                     slot.drawn_seq += 1
@@ -1481,51 +1559,25 @@ class ShopliftingDetector:
                 time.sleep(0.05)
                 continue
 
-            raw_keep: Optional[np.ndarray] = None
-            tek_ag_ms = 0.0
-            self._last_candidate_ms = 0.0
             if chosen_due is not None:
-                from fast_backend import predict
-
                 slot, raw, work_frame = chosen_due
-                t_net0 = time.perf_counter()
-                results = predict(
-                    self.model,
-                    [work_frame],
-                    self.config.imgsz,
-                    self.config.conf_threshold,
-                    self._infer_half,
-                    iou=self.config.nms_iou,
-                    agnostic_nms=self.config.agnostic_nms,
-                )
-                tek_ag_ms = round((time.perf_counter() - t_net0) * 1000.0, 1)
-                self.tracks = slot.tracks
-                self.camera = slot.camera
-                self._active_scene = slot.scene
-                self._active_camera_name = slot.name
-                self._active_propagator = slot.propagator
-                slot.last_view = self._analyze_frame(work_frame, slot.tracker, results[0] if results else None, raw_frame=raw)
-                slot.drawn_seq += 1
-                slot.person_count = int(self.stats.get("person_count") or 0)
-                raw_keep = raw
-                analyze_counter += 1
-                self.stats["latency_ms"] = tek_ag_ms
+                if self._analysis_thread is not None and self._analysis_thread.is_alive():
+                    self._analysis_busy = True
+                    self._analysis_queue.put_latest((slot, raw, work_frame, now_loop, slot.drawn_seq))
+                else:
+                    self._run_analysis(slot, raw, work_frame, now_loop)
 
             self.stats["person_count"] = sum(s.person_count for s in self.slots)
             self.stats["dropped_frames"] = sum(s.camera.dropped_frames for s in self.slots) + self._render_queue.dropped
             self.stats["stage_ms"]["oku"] = oku_ms
-            if chosen_due is not None:
-                self.stats["stage_ms"]["tek_ag"] = tek_ag_ms
-                self.stats["stage_ms"]["aday_ag"] = self._last_candidate_ms
 
-            preview_counter += 1
             now = time.time()
             dt_fps = now - fps_timer
             if dt_fps >= 1.0:
                 self.stats["fps"] = round(preview_counter / dt_fps, 1)
-                self.stats["analyze_fps"] = round(analyze_counter / dt_fps, 1)
+                self.stats["analyze_fps"] = round((self._analyze_count - analyze_counter) / dt_fps, 1)
                 preview_counter = 0
-                analyze_counter = 0
+                analyze_counter = self._analyze_count
                 fps_timer = now
 
             if (now - self._last_stage_log_ts) >= 30.0:
@@ -1551,8 +1603,13 @@ class ShopliftingDetector:
                     self.clip_queue.active_count, self.clip_queue.pending_count,
                 )
 
-            self._submit_render(self._compose_views(), raw_keep, updated_cam_name)
-            if chosen_due is None:
+            # Encode only when some view actually changed (new camera frame or a finished analysis).
+            view_seq_sum = sum(s.drawn_seq for s in self.slots)
+            if view_seq_sum != last_view_seq_sum:
+                last_view_seq_sum = view_seq_sum
+                preview_counter += 1
+                self._submit_render(self._compose_views(), None, updated_cam_name)
+            else:
                 time.sleep(0.001)
 
     def _encode_and_store(self, annotated: np.ndarray, raw: Optional[np.ndarray], updated_cam: str = "") -> None:
@@ -2725,7 +2782,7 @@ class ShopliftingDetector:
             if st_p is not None:
                 score += float(st_p.signals.shop_ema) * 3.0
                 score += min(1.5, float(st_p.behavior.body_speed))
-                ir = st_p.intake_rule
+                ir = st_p.intake
                 intake_active = (
                     ir.source == "DISARDAN"
                     or ir.left.state in ("DISARDAN", "GIZLI")
@@ -3400,10 +3457,12 @@ class ShopliftingDetector:
         self.stats["person_count"] = len(xyxy_list)
         return annotated
 
-    def _draw_shelf(self, annotated: np.ndarray, shelf_px: Optional[Tuple[int, int, int, int]]) -> None:
+    def _draw_shelf(
+        self, annotated: np.ndarray, shelf_px: Optional[Tuple[int, int, int, int]], camera_name: Optional[str] = None
+    ) -> None:
         """Draw ONLY user-drawn shelf polygon(s)/rect as a thin line; draw NOTHING if undrawn."""
         fh, fw = annotated.shape[:2]
-        polys = shelf_polygons_pixels(self.shelves, self._active_camera_name, fw, fh)
+        polys = shelf_polygons_pixels(self.shelves, camera_name or self._active_camera_name, fw, fh)
         if polys:
             cv2.polylines(annotated, polys, isClosed=True, color=(255, 180, 40), thickness=1, lineType=cv2.LINE_AA)
             self.stats["shelf_ready"] = True
