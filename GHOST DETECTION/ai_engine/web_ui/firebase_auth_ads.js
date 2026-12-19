@@ -22,6 +22,7 @@ const FALLBACK_FIREBASE_CONFIG = {
   measurementId: "G-5K0FJ4G4W1",
 };
 
+const DEFAULT_AD_IFRAME_URL = "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html";
 const FB_CDN = "https://www.gstatic.com/firebasejs/11.1.0";
 let _analyticsLog = null;
 let _rotateTimer = null;
@@ -83,9 +84,11 @@ function renderCampaign(host, campaign) {
     host.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px">
         <span style="font-size:10px;font-weight:700;letter-spacing:.06em;color:#94a3b8;padding:2px 6px;border:1px solid rgba(148,163,184,.25);border-radius:4px">REKLAM</span>
-        <iframe src="${escHtml(iframeUrl)}" title="Reklam" loading="lazy" referrerpolicy="no-referrer-when-downgrade"
-          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin"
-          style="flex:1;height:56px;max-width:728px;border:0;border-radius:6px;overflow:hidden;background:#0f172a"></iframe>
+        <div style="flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden">
+          <iframe src="${escHtml(iframeUrl)}" title="Reklam" loading="lazy" referrerpolicy="no-referrer-when-downgrade"
+            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin"
+            style="width:728px;max-width:100%;height:90px;border:0;border-radius:6px;overflow:hidden;background:#0f172a"></iframe>
+        </div>
         <button id="btnCloseAdBar" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px" title="Bu oturum için gizle">✕</button>
       </div>`;
   } else {
@@ -144,9 +147,9 @@ async function resolveRemoteCampaigns(adsCfg, firestoreCampaigns) {
       }
     } catch {}
   }
-  const iframeUrl = (adsCfg && adsCfg.ad_iframe_url ? String(adsCfg.ad_iframe_url).trim() : "");
+  const iframeUrl = (adsCfg && adsCfg.ad_iframe_url ? String(adsCfg.ad_iframe_url).trim() : "") || DEFAULT_AD_IFRAME_URL;
   if (iframeUrl && !list.length) {
-    list.push({ id: "hosted-iframe", mode: "iframe", iframe_url: iframeUrl });
+    list.push({ id: "adsterra-728x90", mode: "iframe", iframe_url: iframeUrl });
   }
   if (!list.length) {
     list.push({

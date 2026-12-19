@@ -328,7 +328,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "telegram_chat_id": "",
     "ads_enabled": True,
     "ad_feed_url": "",
-    "ad_iframe_url": "",
+    "ad_iframe_url": "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html",
     "ad_telegram_footer": "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin.",
     "google_account_email": "",
     "google_account_name": "",
