@@ -129,7 +129,7 @@ class ServerRuntimeState:
             source=str(saved.get("source", "0")),
             camera_name=str(saved.get("camera_name", "Kamera 1")),
             max_cameras=int(saved.get("license_max_cameras", 0) or 0),
-            model_path=str(saved.get("model_path", "yolov8n-pose.pt")),
+            model_path=str(saved.get("model_path", "yolo26n-pose.pt")),
             mode=str(saved.get("mode", "pose")),
             sensitivity=float(saved.get("sensitivity", 0.65)),
             conf_threshold=float(saved.get("conf_threshold", 0.30)),

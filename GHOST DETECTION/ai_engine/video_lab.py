@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -329,6 +329,151 @@ class VideoLabJob:
             return self.latest_jpeg
 
 
+MULTI_CAM_MAX = 8
+
+
+class MultiCameraLab:
+    """Up to 8 videos played as 8 live cameras through ONE engine, exactly like a multi-camera store.
+
+    Each video is a camera source: it plays at its own frame rate and loops at the end like a camera
+    that never stops; the engine shares its network across the cameras round-robin, so the load is
+    the real load of that many cameras on this PC. Alerts go to a temporary folder, never to the
+    store's alert history.
+    """
+
+    def __init__(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65, logger: Any = None) -> None:
+        if not videos:
+            raise ValueError("En az bir video gerekli.")
+        if len(videos) > MULTI_CAM_MAX:
+            raise ValueError(f"En fazla {MULTI_CAM_MAX} kamera.")
+        self.session_id = uuid.uuid4().hex[:10]
+        self.videos = [(Path(p), str(name)) for p, name in videos]
+        self.cam_names = [f"Test Kamera {i + 1}" for i in range(len(self.videos))]
+        self.sensitivity = float(sensitivity)
+        self._logger = logger
+        self._lock = threading.Lock()
+        self.status = "starting"  # starting | running | stopped | error
+        self.error = ""
+        self.started_ts = time.time()
+        self.alerts: List[Dict[str, Any]] = []
+        self._tmp_dir = Path(tempfile.mkdtemp(prefix=f"ghost_mcam_{self.session_id}_"))
+        self._totals: List[int] = []
+        for p, _ in self.videos:
+            cap = cv2.VideoCapture(str(p))
+            self._totals.append(int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) if cap.isOpened() else 0)
+            cap.release()
+        self._last_cams: List[Dict[str, Any]] = []
+        self.det: Optional[ShopliftingDetector] = None
+
+    def start(self) -> None:
+        first_path, _ = self.videos[0]
+        extra = "\n".join(f"{name}|{p}" for (p, _), name in zip(self.videos[1:], self.cam_names[1:]))
+        cfg = DetectorConfig(
+            source=str(first_path),
+            camera_name=self.cam_names[0],
+            extra_cameras=extra,
+            mode="pose",
+            sensitivity=self.sensitivity,
+            cooldown_seconds=8.0,
+            motion_gate=True,
+            save_face_crops=False,
+            clip_pre_seconds=2,
+            clip_post_seconds=2,
+            alerts_dir=str(self._tmp_dir / "alerts"),
+        )
+
+        def _on_alert(ev: Dict[str, Any]) -> None:
+            with self._lock:
+                self.alerts.append({
+                    "id": str(ev.get("id", "")),
+                    "camera": str(ev.get("camera_name", "")),
+                    "elapsed_sec": round(time.time() - self.started_ts, 1),
+                    "confidence": float(ev.get("confidence", 0.0)),
+                    "reason": str(ev.get("reason", "")),
+                    "snapshot_base64": str(ev.get("suspect_image_base64", "")),
+                })
+                if len(self.alerts) > 200:
+                    self.alerts = self.alerts[-200:]
+
+        try:
+            self.det = ShopliftingDetector(cfg, on_alert=_on_alert)
+            self.det.start()
+            with self._lock:
+                self.status = "running"
+        except (OSError, RuntimeError, ValueError, cv2.error) as exc:
+            with self._lock:
+                self.status = "error"
+                self.error = str(exc)
+            if self._logger is not None:
+                self._logger.error("Coklu kamera testi baslatilamadi: %s", exc)
+
+    def stop(self) -> None:
+        det = self.det
+        if det is not None:
+            self._last_cams = self._camera_rows()
+            try:
+                det.stop()
+            except (OSError, RuntimeError) as exc:
+                if self._logger is not None:
+                    self._logger.warning("Coklu kamera testi durdurma hatasi: %s", exc)
+        with self._lock:
+            if self.status in ("starting", "running"):
+                self.status = "stopped"
+        import shutil
+
+        shutil.rmtree(self._tmp_dir, ignore_errors=True)
+
+    def _camera_rows(self) -> List[Dict[str, Any]]:
+        det = self.det
+        slots = list(det.slots) if det is not None else []
+        with self._lock:
+            alert_counts: Dict[str, int] = {}
+            for a in self.alerts:
+                alert_counts[a["camera"]] = alert_counts.get(a["camera"], 0) + 1
+        rows = []
+        for i, ((_, fname), cname) in enumerate(zip(self.videos, self.cam_names)):
+            slot = slots[i] if i < len(slots) else None
+            frames = int(slot.camera.frames_read) if slot is not None else 0
+            total = self._totals[i] if i < len(self._totals) else 0
+            rows.append({
+                "index": i,
+                "camera": cname,
+                "filename": fname,
+                "connected": bool(slot.camera.connected) if slot is not None else False,
+                "persons": int(slot.person_count) if slot is not None else 0,
+                "alerts": alert_counts.get(cname, 0),
+                "loop": (frames // total + 1) if total > 0 else 1,
+                "progress_pct": round(100.0 * (frames % total) / total, 1) if total > 0 else 0.0,
+            })
+        return rows
+
+    def snapshot_status(self) -> Dict[str, Any]:
+        det = self.det
+        running = self.status == "running" and det is not None and det.running
+        cams = self._camera_rows() if running else (self._last_cams or self._camera_rows())
+        stats = det.stats if det is not None else {}
+        with self._lock:
+            return {
+                "session_id": self.session_id,
+                "status": self.status,
+                "error": self.error or (stats.get("error") or ""),
+                "model_loaded": bool(stats.get("model_loaded")),
+                "elapsed_sec": round(time.time() - self.started_ts, 1),
+                "camera_count": len(self.videos),
+                "display_fps": float(stats.get("fps") or 0.0),
+                "analyze_fps": float(stats.get("analyze_fps") or 0.0),
+                "cameras": cams,
+                "alert_count": len(self.alerts),
+                "alerts": list(self.alerts[-24:]),
+            }
+
+    def get_camera_jpeg(self, index: int) -> Tuple[Optional[bytes], int]:
+        det = self.det
+        if det is None or not det.running:
+            return None, -1
+        return det.get_camera_view_jpeg(index, max_width=640)
+
+
 class VideoLabManager:
     """Manages admin test-video jobs (bounded to keep RAM clean)."""
 
@@ -338,6 +483,40 @@ class VideoLabManager:
         self._logger = logger
         self._lock = threading.Lock()
         self._jobs: Dict[str, VideoLabJob] = {}
+        self._multi: Optional[MultiCameraLab] = None
+
+    def save_upload(self, video_bytes: bytes, filename: str) -> Path:
+        safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in Path(filename).name)
+        if not safe.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+            safe += ".mp4"
+        target = self.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe}"
+        target.write_bytes(video_bytes or b"")
+        return target
+
+    def start_multi(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65) -> MultiCameraLab:
+        """One multi-camera test at a time; single-video tests are stopped so the CPU load is honest."""
+        session = MultiCameraLab(videos, sensitivity=sensitivity, logger=self._logger)
+        with self._lock:
+            old = self._multi
+            running_jobs = [j for j in self._jobs.values() if j.status == "running"]
+            self._multi = session
+        if old is not None:
+            old.stop()
+        for j in running_jobs:
+            j.stop()
+        session.start()
+        return session
+
+    def get_multi(self) -> Optional[MultiCameraLab]:
+        with self._lock:
+            return self._multi
+
+    def stop_multi(self) -> bool:
+        session = self.get_multi()
+        if session is None:
+            return False
+        session.stop()
+        return True
 
     def start_job(
         self,
@@ -378,6 +557,9 @@ class VideoLabManager:
             if len(self._jobs) > 12:
                 oldest_id = next(iter(self._jobs))
                 self._jobs.pop(oldest_id, None)
+        multi = self.get_multi()
+        if multi is not None and multi.status == "running":
+            multi.stop()
         job.start()
         return job
 

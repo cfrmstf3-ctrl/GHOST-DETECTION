@@ -82,6 +82,8 @@ from evidence_pipeline import (
     save_shelves_file,
     shelf_pixels,
     shelf_polygon_pixels,
+    shelf_polygons_norm,
+    shelf_polygons_pixels,
 )
 from fusion_engine import FusionScorer, judge_pose_scale_invariant
 from garment_parser import (
@@ -178,6 +180,7 @@ class ShopliftingDetector:
         self._frame_lock = threading.Lock()
         self._latest_jpeg: Optional[bytes] = None
         self._camera_jpegs: Dict[str, bytes] = {}
+        self._view_jpeg_cache: Dict[int, Tuple[int, bytes]] = {}
         self._latest_raw_frame: Optional[np.ndarray] = None
         self._last_jpeg_ts: float = 0.0
         self._active_recordings = 0
@@ -565,6 +568,33 @@ class ShopliftingDetector:
         self._save_shelves()
         self.stats["shelf_ready"] = True
 
+    def set_shelf_polygons(self, camera_name: str, polygons: List[List[Tuple[float, float]]]) -> None:
+        """Several shelf runs on one camera (wall shelves, an island, a display table)."""
+        clean = [
+            [[round(max(0.0, min(1.0, float(x))), 4), round(max(0.0, min(1.0, float(y))), 4)] for x, y in pts]
+            for pts in polygons
+            if len(pts) >= 3
+        ]
+        if not clean:
+            return
+        name = (camera_name or "").strip() or "Kamera 1"
+        self.shelves[name] = clean[0] if len(clean) == 1 else clean
+        self._save_shelves()
+        self.stats["shelf_ready"] = True
+
+    def add_shelf_polygon(self, camera_name: str, points: List[Tuple[float, float]]) -> int:
+        """Append one more shelf run to the camera; an old rectangle is kept as a polygon. Returns the run count."""
+        name = (camera_name or "").strip() or "Kamera 1"
+        if len(points) < 3:
+            return len(shelf_polygons_norm(self.shelves.get(name)))
+        old = self.shelves.get(name)
+        runs = shelf_polygons_norm(old)
+        if not runs and isinstance(old, (list, tuple)) and len(old) == 4:
+            x1, y1, x2, y2 = (float(v) for v in old)
+            runs = [[[x1, y1], [x2, y1], [x2, y2], [x1, y2]]]
+        self.set_shelf_polygons(name, [*runs, points])
+        return len(runs) + 1
+
     def shelf_polygon_pixels(self, camera_name: str, fw: int, fh: int) -> Optional[np.ndarray]:
         return shelf_polygon_pixels(self.shelves, camera_name, fw, fh)
 
@@ -593,7 +623,7 @@ class ShopliftingDetector:
             chosen_path = self.config.model_path
             _, chk_bk, _ = resolve_weights(chosen_path, target_imgsz=target_sz)
             if chk_bk == "missing":
-                for fb in ("yolov8n-pose.pt", "shoplifting_model.pt"):
+                for fb in ("yolo26n-pose.pt", "yolov8n-pose.pt", "shoplifting_model.pt"):
                     _, fb_bk, _ = resolve_weights(fb, target_imgsz=target_sz)
                     if fb_bk != "missing":
                         chosen_path = fb
@@ -1046,6 +1076,29 @@ class ShopliftingDetector:
                         return jpg
             return self._latest_jpeg
 
+    def get_camera_view_jpeg(self, index: int, max_width: int = 640) -> Tuple[Optional[bytes], int]:
+        """JPEG of one camera's latest drawn live view, encoded on request (cached per drawn frame)."""
+        slots = list(self.slots)
+        if index < 0 or index >= len(slots):
+            return None, -1
+        slot = slots[index]
+        view = slot.last_view
+        seq = int(slot.drawn_seq)
+        if view is None:
+            return None, -1
+        cache = self._view_jpeg_cache.get(index)
+        if cache is not None and cache[0] == seq:
+            return cache[1], seq
+        h, w = view.shape[:2]
+        if w > max_width:
+            view = cv2.resize(view, (max_width, max(2, int(h * max_width / float(w)))), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+        if not ok:
+            return None, -1
+        jpg = buf.tobytes()
+        self._view_jpeg_cache[index] = (seq, jpg)
+        return jpg, seq
+
     def trigger_test_alert(self) -> Dict[str, Any]:
         with self._frame_lock:
             frame = None if self._latest_raw_frame is None else self._latest_raw_frame.copy()
@@ -1210,6 +1263,7 @@ class ShopliftingDetector:
                     preview = self._cap_preview(raw, 960)
                     cv2.putText(preview, "AI Modeli Hazirlaniyor...", (18, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 215, 255), 2)
                     slot.last_view = preview
+                    slot.drawn_seq += 1
                 self._submit_render(self._compose_views(), None, self.slots[0].name if self.slots else "")
                 time.sleep(0.03)
                 continue
@@ -1301,6 +1355,7 @@ class ShopliftingDetector:
                             cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                             cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
                     slot.last_view = preview
+                    slot.drawn_seq += 1
                     if not updated_cam_name:
                         updated_cam_name = slot.name
                     continue
@@ -1347,6 +1402,7 @@ class ShopliftingDetector:
                     self._draw_shelf(work_frame, self.shelf_pixels(slot.name, fw_w, fh_w))
                     self.zone_manager.draw(work_frame, slot.name)
                     slot.last_view = work_frame
+                    slot.drawn_seq += 1
                     updated_cam_name = slot.name
                     continue
                 slot.last_analyzed_ts = now_loop
@@ -1388,6 +1444,7 @@ class ShopliftingDetector:
                 self._active_camera_name = slot.name
                 self._active_propagator = slot.propagator
                 slot.last_view = self._analyze_frame(work_frame, slot.tracker, results[0] if results else None, raw_frame=raw)
+                slot.drawn_seq += 1
                 slot.person_count = int(self.stats.get("person_count") or 0)
                 raw_keep = raw
                 analyze_counter += 1
@@ -3237,11 +3294,11 @@ class ShopliftingDetector:
         return annotated
 
     def _draw_shelf(self, annotated: np.ndarray, shelf_px: Optional[Tuple[int, int, int, int]]) -> None:
-        """Draw ONLY user-drawn shelf polygon/rect as a thin line; draw NOTHING if undrawn."""
+        """Draw ONLY user-drawn shelf polygon(s)/rect as a thin line; draw NOTHING if undrawn."""
         fh, fw = annotated.shape[:2]
-        poly = self.shelf_polygon_pixels(self._active_camera_name, fw, fh)
-        if poly is not None:
-            cv2.polylines(annotated, [poly], isClosed=True, color=(255, 180, 40), thickness=1, lineType=cv2.LINE_AA)
+        polys = shelf_polygons_pixels(self.shelves, self._active_camera_name, fw, fh)
+        if polys:
+            cv2.polylines(annotated, polys, isClosed=True, color=(255, 180, 40), thickness=1, lineType=cv2.LINE_AA)
             self.stats["shelf_ready"] = True
             return
         if shelf_px is None:

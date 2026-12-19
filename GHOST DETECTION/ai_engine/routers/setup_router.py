@@ -13,11 +13,12 @@ from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app_storage import ConfigStore
+from app_storage import ConfigStore, send_test_email
 from auth_rbac import DEFAULT_ADMIN_USER, read_initial_credentials
 from camera_autoconnect import find_all_cameras, merge_into_config
-from camera_discovery import discover_local_cameras, probe_source
+from camera_discovery import discover_local_cameras, discover_onvif_cameras, probe_source
 from license_manager import evaluate_license_state
+from safety_monitor import valid_clock_time
 from server_state import state
 from system_setup import (
     SECTOR_PRESETS,
@@ -40,12 +41,15 @@ class ShelfPayload(BaseModel):
     x2: Optional[float] = None
     y2: Optional[float] = None
     points: Optional[List[List[float]]] = None
+    # True: add this polygon as one more shelf run on the camera instead of replacing what is drawn.
+    append: bool = False
 
 
 class ZonePayload(BaseModel):
     camera_name: str = "Kamera 1"
     kind: str = "exclude"
     polygons: List[List[List[float]]] = []
+    append: bool = False
 
 
 class CameraProbePayload(BaseModel):
@@ -152,6 +156,19 @@ class PartialConfigPayload(BaseModel):
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
+    notify_from: Optional[str] = None
+    notify_until: Optional[str] = None
+    email_sender: Optional[str] = None
+    email_password: Optional[str] = None
+    email_receiver: Optional[str] = None
+    smtp_server: Optional[str] = None
+    smtp_port: Optional[int] = None
+    loiter_seconds: Optional[float] = None
+    loitering_seconds: Optional[float] = None
+    fire_alert_enabled: Optional[bool] = None
+    after_hours_alert_enabled: Optional[bool] = None
+    opening_time: Optional[str] = None
+    closing_time: Optional[str] = None
     performance_profile: Optional[str] = None
     focus_zoom_enabled: Optional[bool] = None
     fall_detection_enabled: Optional[bool] = None
@@ -626,12 +643,26 @@ async def update_config(payload: PartialConfigPayload, request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
     patch = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    for tkey in ("opening_time", "closing_time"):
+        if tkey in patch and not valid_clock_time(str(patch[tkey])):
+            return JSONResponse({"ok": False, "error": f"Geçersiz saat biçimi ({tkey}): SS:DD olmalıdır."}, status_code=400)
     merged = state.config_store.merge_partial(patch)
     new_cfg = state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir)
     ok = state.detector.update_config(new_cfg)
-    safe_keys = [k for k in patch.keys() if "token" not in k and "source" not in k]
+    safe_keys = [k for k in patch.keys() if "token" not in k and "source" not in k and "password" not in k]
     state.audit(request, "config.update", target="settings.json", summary=f"Ayarlar guncellendi: {', '.join(safe_keys) or 'gizli alan'}")
     return {"ok": ok, "config": ConfigStore.public_view(merged), "stats": state.detector.stats}
+
+
+@router.post("/config/test-email")
+async def test_email(request: Request):
+    """Send one test mail with the saved settings, so that a wrong password shows at once."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cfg = state.config_store.load()
+    err = await asyncio.get_running_loop().run_in_executor(None, lambda: send_test_email(cfg))
+    state.audit(request, "config.test_email", summary="Deneme e-postasi " + ("basarisiz" if err else "gonderildi"))
+    return {"ok": not err, "error": err}
 
 
 @router.post("/shelf")
@@ -640,9 +671,13 @@ async def set_shelf(payload: ShelfPayload, request: Request):
         return {"ok": False, "error": "Detector not initialized"}
     if payload.points and len(payload.points) >= 3:
         pts = [(float(p[0]), float(p[1])) for p in payload.points if len(p) >= 2]
+        if payload.append:
+            runs = state.detector.add_shelf_polygon(payload.camera_name, pts)
+            state.audit(request, "shelf.add", target=payload.camera_name, summary=f"Raf alani eklendi ({len(pts)} nokta, toplam {runs})")
+            return {"ok": True, "kind": "polygon", "runs": runs, "shelves": state.detector.shelves}
         state.detector.set_shelf_polygon(payload.camera_name, pts)
         state.audit(request, "shelf.set", target=payload.camera_name, summary=f"Raf cokgeni kaydedildi ({len(pts)} nokta)")
-        return {"ok": True, "kind": "polygon", "shelves": state.detector.shelves}
+        return {"ok": True, "kind": "polygon", "runs": 1, "shelves": state.detector.shelves}
     if None not in (payload.x1, payload.y1, payload.x2, payload.y2):
         state.detector.set_shelf(payload.camera_name, (float(payload.x1), float(payload.y1), float(payload.x2), float(payload.y2)))
         state.audit(request, "shelf.set", target=payload.camera_name, summary="Raf dikdortgeni kaydedildi")
@@ -672,7 +707,7 @@ async def get_shelf():
 async def set_zones(payload: ZonePayload, request: Request):
     if state.detector is None:
         return {"ok": False, "error": "Detector not initialized"}
-    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons)
+    state.detector.zone_manager.set_zone(payload.camera_name, payload.kind, payload.polygons, append=payload.append)
     state.audit(request, "zones.set", target=payload.camera_name, summary=f"Bolge guncellendi ({payload.kind})")
     return {"ok": True, "zones": state.detector.zone_manager.zones}
 
@@ -690,3 +725,20 @@ async def reset_heatmap(payload: CameraRetryPayload, request: Request):
     state.detector.heatmap.reset(cam)
     state.audit(request, "heatmap.reset", target=cam or "tumu", summary="Isi haritasi sifirlandi")
     return {"ok": True}
+
+
+class OnvifDiscoverPayload(BaseModel):
+    username: str = ""
+    password: str = ""
+    timeout_sec: float = 2.5
+
+
+@router.post("/api/cameras/discover-onvif")
+async def api_discover_onvif(payload: OnvifDiscoverPayload):
+    cams = await asyncio.to_thread(
+        discover_onvif_cameras,
+        payload.username.strip(),
+        payload.password,
+        float(payload.timeout_sec or 2.5),
+    )
+    return {"ok": True, "count": len(cams), "cameras": cams}

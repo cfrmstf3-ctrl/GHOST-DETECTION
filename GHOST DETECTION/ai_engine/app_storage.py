@@ -261,7 +261,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cameras_discovered": False,
     "source": "0",
     "camera_name": "Kamera 1",
-    "model_path": "yolov8n-pose.pt",
+    "model_path": "yolo26n-pose.pt",
     "mode": "pose",
     "sensitivity": 0.65,
     "sound_enabled": True,

@@ -212,3 +212,140 @@ def _encode_probe_ok(frame: Any, source: str) -> Dict[str, Any]:
     ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
     b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
     return {"ok": True, "source": source, "width": w, "height": h, "preview_jpeg_base64": b64}
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python WS-Discovery ONVIF IP Camera Scanner (Zero extra dependencies)
+# ---------------------------------------------------------------------------
+
+_WS_DISCOVERY_MULTICAST = ("239.255.255.250", 3702)
+_ONVIF_BRAND_PATHS = {
+    "hikvision": "/Streaming/Channels/101",
+    "dahua": "/cam/realmonitor?channel=1&subtype=0",
+    "tp-link": "/stream1",
+    "tapo": "/stream1",
+    "uniview": "/unicast/c1/s0/live",
+    "reolink": "/h264Preview_01_main",
+    "axis": "/axis-media/media.amp",
+    "imou": "/cam/realmonitor?channel=1&subtype=0",
+}
+
+
+def _detect_onvif_brand(xml_text: str) -> str:
+    low = xml_text.lower()
+    for key, label in (
+        ("hikvision", "Hikvision"),
+        ("dahua", "Dahua"),
+        ("tapo", "TP-Link Tapo"),
+        ("tp-link", "TP-Link"),
+        ("uniview", "Uniview"),
+        ("reolink", "Reolink"),
+        ("axis", "Axis"),
+        ("imou", "Imou"),
+        ("bosch", "Bosch"),
+    ):
+        if key in low:
+            return label
+    return "ONVIF IP Kamera"
+
+
+def build_onvif_rtsp_urls(ip: str, brand: str = "", username: str = "", password: str = "") -> List[str]:
+    """Return ordered RTSP candidate URLs for a discovered ONVIF camera IP."""
+    from urllib.parse import quote
+
+    auth = ""
+    if username:
+        u = quote(str(username), safe="")
+        p = quote(str(password or ""), safe="")
+        auth = f"{u}:{p}@" if password else f"{u}@"
+    low = str(brand or "").lower()
+    primary = "/stream1"
+    for k, path in _ONVIF_BRAND_PATHS.items():
+        if k in low:
+            primary = path
+            break
+    candidates = [
+        f"rtsp://{auth}{ip}:554{primary}",
+        f"rtsp://{auth}{ip}:554/Streaming/Channels/101",
+        f"rtsp://{auth}{ip}:554/cam/realmonitor?channel=1&subtype=0",
+        f"rtsp://{auth}{ip}:554/stream1",
+        f"rtsp://{auth}{ip}:554/live/ch0",
+    ]
+    seen = set()
+    ordered: List[str] = []
+    for url in candidates:
+        if url not in seen:
+            seen.add(url)
+            ordered.append(url)
+    return ordered
+
+
+def discover_onvif_cameras(
+    username: str = "",
+    password: str = "",
+    timeout_sec: float = 2.5,
+) -> List[Dict[str, Any]]:
+    """Broadcast a WS-Discovery UDP Probe on the LAN and return discovered ONVIF IP cameras."""
+    import re
+    import socket
+    import uuid
+
+    msg_id = f"urn:uuid:{uuid.uuid4()}"
+    probe_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+        'xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" '
+        'xmlns:dn="http://www.onvif.org/ver10/network/wsdl">'
+        "<e:Header>"
+        f"<w:MessageID>{msg_id}</w:MessageID>"
+        '<w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>'
+        '<w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+        "http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action>"
+        "</e:Header>"
+        "<e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body>"
+        "</e:Envelope>"
+    ).encode("utf-8")
+
+    found: Dict[str, Dict[str, Any]] = {}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.35)
+        try:
+            sock.sendto(probe_xml, _WS_DISCOVERY_MULTICAST)
+        except OSError:
+            return []
+
+        deadline = time.monotonic() + max(0.5, min(float(timeout_sec), 6.0))
+        while time.monotonic() < deadline:
+            try:
+                data, addr = sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            ip = str(addr[0])
+            if ip in found:
+                continue
+            text = data.decode("utf-8", errors="ignore")
+            xaddr_m = re.search(r"<[^:>]*:?XAddrs[^>]*>([^<]+)<", text, re.IGNORECASE)
+            xaddr = xaddr_m.group(1).strip().split()[0] if xaddr_m else f"http://{ip}/onvif/device_service"
+            brand = _detect_onvif_brand(text)
+            urls = build_onvif_rtsp_urls(ip, brand=brand, username=username, password=password)
+            found[ip] = {
+                "ip": ip,
+                "brand": brand,
+                "name": f"{brand} ({ip})",
+                "xaddr": xaddr,
+                "rtsp_url": urls[0],
+                "candidate_urls": urls,
+            }
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    return list(found.values())

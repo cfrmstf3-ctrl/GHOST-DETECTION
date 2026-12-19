@@ -60,10 +60,10 @@ class DetectorConfig:
     source: str = "0"
     camera_name: str = "Kamera 1"
     max_cameras: int = 0  # license camera limit (0 = unlimited)
-    model_path: str = "yolov8n-pose.pt"
-    object_model_path: str = "yolov8n.pt"
+    model_path: str = "yolo26n-pose.pt"
+    object_model_path: str = "yolo26n.pt"
     seg_model_path: str = "yolov8n-seg.pt"
-    pose_model_path: str = "yolov8n-pose.pt"
+    pose_model_path: str = "yolo26n-pose.pt"
     mode: str = "pose"
     draw_masks: bool = False
     draw_skeleton: bool = True
@@ -421,5 +421,6 @@ class CameraSlot:
     motion_probe_ts: float = 0.0
     last_analyzed_ts: float = 0.0
     last_view: Optional[np.ndarray] = None
+    drawn_seq: int = 0
     person_count: int = 0
     safety: SafetyEventMonitor = field(default_factory=SafetyEventMonitor)

@@ -23,6 +23,7 @@ from system_setup import get_hardware_id
 import vendor_signing
 
 router = APIRouter()
+_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 
 
 class LoginPayload(BaseModel):
@@ -272,6 +273,101 @@ async def api_video_lab_jobs(request: Request):
     if err:
         return err
     return {"ok": True, "jobs": state.video_lab.list_jobs() if state.video_lab else []}
+
+
+@router.post("/api/admin/video-lab/multi/start")
+async def api_video_lab_multi_start(request: Request):
+    """Form: count (1-8), sensitivity, and per window i either file_i (upload) or sample_i (path)."""
+    sess, err = state.require_admin_session(request)
+    if err:
+        return err
+    if state.video_lab is None:
+        return JSONResponse({"ok": False, "error": "Video Test Laboratuvarı hazır değil"}, status_code=503)
+    from video_lab import MULTI_CAM_MAX
+
+    form = await request.form()
+    try:
+        count = int(form.get("count") or 0)
+        sensitivity = float(form.get("sensitivity") or 0.65)
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "Geçersiz pencere sayısı."}, status_code=400)
+    if not 1 <= count <= MULTI_CAM_MAX:
+        return JSONResponse({"ok": False, "error": f"Pencere sayısı 1-{MULTI_CAM_MAX} olmalı."}, status_code=400)
+
+    videos = []
+    for i in range(count):
+        up = form.get(f"file_{i}")
+        sp = str(form.get(f"sample_{i}") or "").strip()
+        if up is not None and getattr(up, "filename", ""):
+            raw = await up.read()
+            if not raw:
+                return JSONResponse({"ok": False, "error": f"Pencere {i + 1}: yüklenen video boş."}, status_code=400)
+            videos.append((state.video_lab.save_upload(raw, up.filename), Path(up.filename).name))
+        elif sp:
+            p = Path(sp)
+            if not p.is_file() or p.suffix.lower() not in _VIDEO_EXTS:
+                return JSONResponse({"ok": False, "error": f"Pencere {i + 1}: örnek video bulunamadı."}, status_code=404)
+            videos.append((p, p.name))
+        else:
+            return JSONResponse({"ok": False, "error": f"Pencere {i + 1} için video seçilmedi."}, status_code=400)
+
+    session = await asyncio.to_thread(state.video_lab.start_multi, videos, sensitivity)
+    state.rbac.record_audit(
+        sess["username"],
+        "admin",
+        "video_lab.multi_start",
+        target=session.session_id,
+        summary=f"Coklu kamera testi baslatildi: {count} kamera",
+    )
+    return {"ok": True, "session": session.snapshot_status()}
+
+
+@router.get("/api/admin/video-lab/multi/status")
+async def api_video_lab_multi_status(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    session = state.video_lab.get_multi() if state.video_lab else None
+    return {"ok": True, "session": session.snapshot_status() if session else None}
+
+
+@router.post("/api/admin/video-lab/multi/stop")
+async def api_video_lab_multi_stop(request: Request):
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    ok = await asyncio.to_thread(state.video_lab.stop_multi) if state.video_lab else False
+    return {"ok": ok}
+
+
+@router.get("/api/admin/video-lab/multi/cam/{index}/frame.jpg")
+async def api_video_lab_multi_frame(index: int, request: Request):
+    """Latest drawn frame of one test camera (avoids browser 6-connection MJPEG limit)."""
+    _, err = state.require_admin_session(request)
+    if err:
+        return err
+    session = state.video_lab.get_multi() if state.video_lab else None
+    if session is None:
+        return JSONResponse({"ok": False, "error": "Çoklu kamera testi yok"}, status_code=404)
+    try:
+        after = int(request.query_params.get("after", "-1"))
+    except ValueError:
+        after = -1
+    jpg, seq = None, -1
+    for _ in range(25):
+        if session.status not in ("starting", "running"):
+            break
+        jpg, seq = await asyncio.to_thread(session.get_camera_jpeg, index)
+        if jpg and seq != after:
+            break
+        await asyncio.sleep(0.04)
+    if not jpg:
+        return Response(status_code=204)
+    return Response(
+        content=jpg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq)},
+    )
 
 
 @router.get("/api/admin/video-lab/{job_id}/status")
