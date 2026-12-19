@@ -426,7 +426,7 @@ async def api_video_lab_stream(job_id: str, request: Request):
                 break
             else:
                 idle_ticks += 1
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.02)
 
     return StreamingResponse(_mjpeg(), media_type="multipart/x-mixed-replace; boundary=frame")
 

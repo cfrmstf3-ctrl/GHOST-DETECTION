@@ -528,6 +528,72 @@ def send_telegram_alert_async(
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def send_telegram_video_async(
+    bot_token: str,
+    chat_id: str,
+    event: Dict[str, Any],
+    video_path: Path,
+    logger: Optional[logging.Logger] = None,
+) -> None:
+    """Send the finished 10-second evidence MP4 clip to Telegram asynchronously."""
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or not cid or not video_path.is_file():
+        return
+
+    caption = (
+        f"Ghost Detection v{APP_VERSION} Olay Klibi\n"
+        f"Saat: {event.get('timestamp', '')} | Kamera: {event.get('camera_name', '')}\n"
+        f"Guven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
+    )
+
+    def _worker() -> None:
+        try:
+            import requests
+
+            url = f"https://api.telegram.org/bot{tok}/sendVideo"
+            with video_path.open("rb") as fh:
+                resp = requests.post(
+                    url,
+                    data={"chat_id": cid, "caption": caption, "supports_streaming": "true"},
+                    files={"video": (video_path.name, fh, "video/mp4")},
+                    timeout=20.0,
+                )
+            if resp.status_code >= 400 and logger is not None:
+                logger.warning("Telegram video klibi reddedildi (HTTP %s)", resp.status_code)
+        except (OSError, ValueError, ImportError) as exc:
+            if logger is not None:
+                logger.warning("Telegram video klibi gonderilemedi: %s", redact_secrets(str(exc)))
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def send_test_telegram(cfg: Dict[str, Any]) -> str:
+    """Send one test message with the saved Telegram settings; returns '' on success or Turkish error."""
+    tok = str(cfg.get("telegram_bot_token") or "").strip()
+    cid = str(cfg.get("telegram_chat_id") or "").strip()
+    if not tok or not cid:
+        return "Telegram Bot Token ve Chat ID alanlarını doldurun."
+    try:
+        import requests
+
+        store = str(cfg.get("store_name") or "Mağaza 1").strip()
+        url = f"https://api.telegram.org/bot{tok}/sendMessage"
+        resp = requests.post(
+            url,
+            json={
+                "chat_id": cid,
+                "text": f"Ghost Detection Pro v{APP_VERSION} ({store}) — Telegram bildirim testi başarılı!",
+            },
+            timeout=8.0,
+        )
+        if resp.status_code >= 400:
+            return f"Telegram API hatası (HTTP {resp.status_code}): Bot Token veya Chat ID hatalı olabilir."
+        return ""
+    except (OSError, ValueError, ImportError) as exc:
+        return f"Telegram bağlantı hatası: {redact_secrets(str(exc))}"
+
+
 # ---------------------------------------------------------------------------
 # Optional SMTP E-Mail Notifier (Body JPEG ONLY — NEVER Face JPEG, Non-Blocking)
 # ---------------------------------------------------------------------------

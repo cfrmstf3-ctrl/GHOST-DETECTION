@@ -328,20 +328,26 @@ async def web_asset(filename: str):
 @app.get("/video_feed")
 async def video_feed(camera: Optional[str] = Query(default=None)):
     async def frame_generator():
+        # Push every new JPEG once as soon as it exists (smooth camera FPS, up to 30 FPS).
+        # Unchanged frames are re-sent every 2 s only as keep-alive for reverse proxies.
         boundary = b"frame"
+        last = None
+        last_sent = 0.0
         while True:
-            if state.detector is not None:
-                jpg = state.detector.get_latest_jpeg(camera)
-                if jpg:
-                    yield (
-                        b"--" + boundary + b"\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        b"Cache-Control: no-cache\r\n"
-                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
-                        + jpg
-                        + b"\r\n"
-                    )
-            await asyncio.sleep(0.10)
+            jpg = state.detector.get_latest_jpeg(camera) if state.detector is not None else None
+            now = time.monotonic()
+            if jpg and (jpg is not last or (now - last_sent) >= 2.0):
+                last = jpg
+                last_sent = now
+                yield (
+                    b"--" + boundary + b"\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Cache-Control: no-cache\r\n"
+                    b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                    + jpg
+                    + b"\r\n"
+                )
+            await asyncio.sleep(0.008)
 
     headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
     return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)

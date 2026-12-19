@@ -29,6 +29,7 @@ from app_storage import (
     redact_secrets,
     send_email_alert_async,
     send_telegram_alert_async,
+    send_telegram_video_async,
 )
 from body_intake_rule import (
     ALERT_MESSAGE,
@@ -1172,15 +1173,16 @@ class ShopliftingDetector:
         return False
 
     def _render_loop(self) -> None:
-        """Consumer stage: JPEG encoding off inference thread, capped at <=10 JPEG/s, quality=60."""
+        """Consumer stage: JPEG encoding off inference thread, smooth up to 30 FPS."""
         while self.running:
             item = self._render_queue.get_latest(timeout=0.1)
             if item is None:
                 continue
             now_r = time.time()
-            wait_s = 0.10 - (now_r - self._last_jpeg_ts)
-            if wait_s > 0.005:
-                time.sleep(min(wait_s, 0.095))
+            min_gap = 0.85 / 30.0
+            wait_s = min_gap - (now_r - self._last_jpeg_ts)
+            if wait_s > 0.003:
+                time.sleep(min(wait_s, min_gap))
                 newer = self._render_queue.get_latest(timeout=0.0)
                 if newer is not None:
                     item = newer
@@ -3694,6 +3696,21 @@ class ShopliftingDetector:
                     self.on_video_ready(ev_done)
                 except Exception as exc:
                     self._logger.warning("Video hazir bildirimi gonderilemedi: %s", exc)
+            if (
+                ev_done.get("level", "alarm") == "alarm"
+                and ev_done.get("video_status") == "ready"
+                and self.config.telegram_bot_token
+                and self.config.telegram_chat_id
+            ):
+                vp = Path(str(ev_done.get("video_path", "")))
+                if vp.is_file():
+                    send_telegram_video_async(
+                        self.config.telegram_bot_token,
+                        self.config.telegram_chat_id,
+                        ev_done,
+                        vp,
+                        logger=self._logger,
+                    )
 
         focus_norm: Optional[Tuple[float, float, float]] = None
         if self.config.focus_zoom_enabled and w > 1 and h > 1:

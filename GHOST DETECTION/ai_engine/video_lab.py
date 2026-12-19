@@ -167,7 +167,7 @@ class VideoLabJob:
             alert_flash_until = -1.0
             target_dt = (1.0 / min(30.0, max(8.0, fps))) / self.playback_speed  # playback-speed paced
             analysis_stride = max(1, int(cfg.process_every_n))  # same cadence as the live camera
-            preview_stride = max(1, int(round(fps / 12.0)))
+            preview_stride = max(1, int(round(fps / 30.0)))
 
             while not self._stop.is_set():
                 t0 = time.perf_counter()

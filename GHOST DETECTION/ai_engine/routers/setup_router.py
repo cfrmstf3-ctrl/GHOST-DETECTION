@@ -13,7 +13,7 @@ from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app_storage import ConfigStore, send_test_email
+from app_storage import ConfigStore, send_test_email, send_test_telegram
 from auth_rbac import DEFAULT_ADMIN_USER, read_initial_credentials
 from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras, discover_onvif_cameras, probe_source
@@ -662,6 +662,38 @@ async def test_email(request: Request):
     cfg = state.config_store.load()
     err = await asyncio.get_running_loop().run_in_executor(None, lambda: send_test_email(cfg))
     state.audit(request, "config.test_email", summary="Deneme e-postasi " + ("basarisiz" if err else "gonderildi"))
+    return {"ok": not err, "error": err}
+
+
+class TelegramSavePayload(BaseModel):
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+
+@router.post("/api/telegram/save")
+async def api_telegram_save(payload: TelegramSavePayload, request: Request):
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    patch = {
+        "telegram_bot_token": payload.telegram_bot_token.strip(),
+        "telegram_chat_id": payload.telegram_chat_id.strip(),
+    }
+    merged = state.config_store.merge_partial(patch)
+    if state.detector is not None:
+        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+    state.audit(request, "telegram.save", summary="Telegram bildirim ayarlari kaydedildi")
+    return {"ok": True, "config": ConfigStore.public_view(merged)}
+
+
+@router.post("/config/test-telegram")
+@router.post("/api/telegram/test")
+async def test_telegram(request: Request):
+    """Send one test Telegram message with the saved bot token & chat ID."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cfg = state.config_store.load()
+    err = await asyncio.get_running_loop().run_in_executor(None, lambda: send_test_telegram(cfg))
+    state.audit(request, "config.test_telegram", summary="Deneme Telegram bildirimi " + ("basarisiz" if err else "gonderildi"))
     return {"ok": not err, "error": err}
 
 
