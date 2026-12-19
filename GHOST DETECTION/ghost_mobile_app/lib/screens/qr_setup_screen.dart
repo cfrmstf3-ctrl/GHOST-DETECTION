@@ -18,8 +18,27 @@ class _QrSetupScreenState extends State<QrSetupScreen> {
   final _linkCtrl = TextEditingController();
   bool _scanning = false;
   bool _pairing = false;
+  bool _googleBusy = false;
   bool _showManualLink = false;
   String? _error;
+
+  Future<void> _handleGoogleSignIn() async {
+    if (_googleBusy) return;
+    setState(() {
+      _googleBusy = true;
+      _error = null;
+    });
+    final err = await widget.client.signInWithGoogle();
+    if (mounted) {
+      if (err == null && _nameCtrl.text.trim().isEmpty && widget.client.googleDisplayName.isNotEmpty) {
+        _nameCtrl.text = widget.client.googleDisplayName;
+      }
+      setState(() {
+        _googleBusy = false;
+        _error = err;
+      });
+    }
+  }
 
   Future<void> _handleQr(String code) async {
     if (_pairing) return;
@@ -133,6 +152,36 @@ class _QrSetupScreenState extends State<QrSetupScreen> {
                 ),
               ),
               const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: OutlinedButton.icon(
+                  onPressed: _googleBusy
+                      ? null
+                      : (widget.client.isGoogleSignedIn ? widget.client.signOutGoogle : _handleGoogleSignIn),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: BorderSide(
+                      color: widget.client.isGoogleSignedIn ? const Color(0xFF22C55E) : const Color(0xFF334155),
+                    ),
+                    backgroundColor: const Color(0xFF101522),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  icon: _googleBusy
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(
+                          widget.client.isGoogleSignedIn ? Icons.verified_user_rounded : Icons.login_rounded,
+                          color: widget.client.isGoogleSignedIn ? const Color(0xFF22C55E) : const Color(0xFF60A5FA),
+                        ),
+                  label: Text(
+                    widget.client.isGoogleSignedIn
+                        ? '${widget.client.googleDisplayName.isNotEmpty ? widget.client.googleDisplayName : widget.client.googleEmail} (Çıkış)'
+                        : 'Google ile Giriş Yap',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 height: 60,

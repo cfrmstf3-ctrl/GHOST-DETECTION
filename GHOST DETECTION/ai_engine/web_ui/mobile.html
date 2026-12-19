@@ -38,10 +38,13 @@
     <div class="field"><label>Adınız</label><input class="input" id="devName" placeholder="Örn: Kasiyer Ahmet / Güvenlik 1"></div>
     <div class="field"><label>Eşleştirme kodu</label><input class="input" id="pairCode" placeholder="QR koddan otomatik dolar"></div>
     <button class="btn btn-primary" style="width:100%" id="btnPair">Eşleştir</button>
+    <button class="btn btn-ghost" style="width:100%;margin-top:8px" id="btnMobileGoogle" type="button">Google ile Giriş Yap</button>
     <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
   <div id="alertsFeed"></div>
+  <div id="ghostAdBanner" style="display:none;align-items:center;padding:8px 12px;margin-top:12px;background:rgba(15,23,42,.92);border:1px solid rgba(148,163,184,.2);border-radius:10px"></div>
+  <script type="module" src="/web_assets/firebase_auth_ads.js"></script>
 
 <script>
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

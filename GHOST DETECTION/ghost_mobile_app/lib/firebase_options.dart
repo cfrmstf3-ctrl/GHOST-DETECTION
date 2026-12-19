@@ -1,11 +1,14 @@
 import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 
-/// Pre-configured Firebase options for project `ghost-detection-d7425` (GHOST DETECTION).
+/// Pre-configured Firebase options for project `ghost-detection-2413b` (GHOST DETECTION).
+/// Not: Android / iOS derlemeden önce Firebase Console > Proje Ayarları > Uygulamalarınız bölümünden
+/// `com.ghostdetection.mobile` için indirilen `google-services.json` ve `GoogleService-Info.plist`
+/// dosyalarını `android/app/` ve `ios/Runner/` klasörlerine yerleştirin.
 class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform {
     if (kIsWeb) {
-      throw UnsupportedError('Web platform uses the store PC local /mobile PWA.');
+      return web;
     }
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
@@ -13,26 +16,34 @@ class DefaultFirebaseOptions {
       case TargetPlatform.iOS:
         return ios;
       default:
-        throw UnsupportedError('DefaultFirebaseOptions are configured for Android and iOS.');
+        return web;
     }
   }
 
+  static const FirebaseOptions web = FirebaseOptions(
+    apiKey: 'AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw',
+    appId: '1:163181667243:web:1748b4ef2f748dfe4328ee',
+    messagingSenderId: '163181667243',
+    projectId: 'ghost-detection-2413b',
+    authDomain: 'ghost-detection-2413b.firebaseapp.com',
+    storageBucket: 'ghost-detection-2413b.firebasestorage.app',
+    measurementId: 'G-5K0FJ4G4W1',
+  );
+
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyDbfJgbfLcW7EHnej5__qddvkbmeip8L94',
-    appId: '1:11920218017:android:d4fe2f946f1180f2ebdde0',
-    messagingSenderId: '11920218017',
-    projectId: 'ghost-detection-d7425',
-    databaseURL: 'https://ghost-detection-d7425-default-rtdb.europe-west1.firebasedatabase.app',
-    storageBucket: 'ghost-detection-d7425.firebasestorage.app',
+    apiKey: 'AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw',
+    appId: '1:163181667243:android:1748b4ef2f748dfe4328ee',
+    messagingSenderId: '163181667243',
+    projectId: 'ghost-detection-2413b',
+    storageBucket: 'ghost-detection-2413b.firebasestorage.app',
   );
 
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyACBI3gCxJ0zscTcIpHiGks9TFszOCIThw',
-    appId: '1:11920218017:ios:8ef39fad1cd4acbbebdde0',
-    messagingSenderId: '11920218017',
-    projectId: 'ghost-detection-d7425',
-    databaseURL: 'https://ghost-detection-d7425-default-rtdb.europe-west1.firebasedatabase.app',
-    storageBucket: 'ghost-detection-d7425.firebasestorage.app',
+    apiKey: 'AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw',
+    appId: '1:163181667243:ios:1748b4ef2f748dfe4328ee',
+    messagingSenderId: '163181667243',
+    projectId: 'ghost-detection-2413b',
+    storageBucket: 'ghost-detection-2413b.firebasestorage.app',
     iosBundleId: 'com.ghostdetection.mobile',
   );
 }

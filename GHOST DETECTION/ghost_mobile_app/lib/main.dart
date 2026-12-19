@@ -7,6 +7,7 @@ import 'firebase_options.dart';
 import 'screens/cases_history_screen.dart';
 import 'screens/live_feed_screen.dart';
 import 'screens/qr_setup_screen.dart';
+import 'services/ad_service.dart';
 import 'services/store_client.dart';
 
 const AndroidNotificationChannel _ghostHighChannel = AndroidNotificationChannel(
@@ -79,6 +80,7 @@ Future<void> main() async {
   }
 
   final client = StoreClient();
+  await AdService.init();
   await client.init(firebaseAvailable: firebaseOk);
   runApp(GhostMobileApp(client: client));
 }
@@ -155,7 +157,12 @@ class _HomeShellState extends State<_HomeShell> {
           ),
         ],
       ),
-      body: _tab == 0 ? LiveFeedScreen(client: c) : CasesHistoryScreen(client: c),
+      body: Column(
+        children: [
+          Expanded(child: _tab == 0 ? LiveFeedScreen(client: c) : CasesHistoryScreen(client: c)),
+          GhostAdBanner(enabled: c.adsEnabled),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFF0B0F1A),
         selectedIndex: _tab,

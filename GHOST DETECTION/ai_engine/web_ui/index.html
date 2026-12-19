@@ -48,6 +48,7 @@
         </div>
         <div class="topbar-right">
           <span class="pill" id="storeNamePill">Mağaza 1</span>
+          <button class="btn btn-ghost btn-sm" id="btnGoogleAuth" title="Firebase Google Hesabı ile Giriş Yap">Google ile Giriş</button>
           <button class="btn btn-ghost btn-sm" id="btnQuickTest">Test uyarısı gönder</button>
         </div>
       </header>
@@ -629,11 +630,13 @@
           </div>
         </section>
       </main>
+      <div id="ghostAdBanner" style="display:none;align-items:center;padding:8px 18px;background:rgba(15,23,42,.92);border-top:1px solid rgba(148,163,184,.18);min-height:48px"></div>
     </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/web_assets/qr.js"></script>
   <script src="/web_assets/app.js"></script>
+  <script type="module" src="/web_assets/firebase_auth_ads.js"></script>
 </body>
 </html>

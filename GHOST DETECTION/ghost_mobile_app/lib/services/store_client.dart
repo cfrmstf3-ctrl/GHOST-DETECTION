@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,6 +29,12 @@ class StoreClient extends ChangeNotifier {
   String deviceToken = '';
   bool connected = false;
   bool firebaseReady = false;
+  bool adsEnabled = true;
+  String googleEmail = '';
+  String googleDisplayName = '';
+  String googlePhotoUrl = '';
+
+  bool get isGoogleSignedIn => googleEmail.isNotEmpty || googleDisplayName.isNotEmpty;
 
   final List<GhostAlert> alerts = [];
   WebSocketChannel? _ws;
@@ -62,13 +69,88 @@ class StoreClient extends ChangeNotifier {
     lanUrl = sp.getString('lan_url') ?? '';
     tunnelUrl = sp.getString('tunnel_url') ?? '';
     deviceToken = sp.getString('device_token') ?? '';
+    googleEmail = sp.getString('google_email') ?? '';
+    googleDisplayName = sp.getString('google_name') ?? '';
+    googlePhotoUrl = sp.getString('google_photo') ?? '';
+    if (firebaseReady) {
+      final cur = FirebaseAuth.instance.currentUser;
+      if (cur != null && !cur.isAnonymous) {
+        googleEmail = cur.email ?? googleEmail;
+        googleDisplayName = cur.displayName ?? googleDisplayName;
+        googlePhotoUrl = cur.photoURL ?? googlePhotoUrl;
+      }
+    }
     if (isPaired) {
       await resolveBestBaseUrl();
+      await _refreshRemoteAdConfig();
       await fetchAlerts();
       connectLive();
       _syncFcmTokenSilently();
       _listenFirestoreIfReady();
     }
+    notifyListeners();
+  }
+
+  Future<void> _refreshRemoteAdConfig() async {
+    if (activeBaseUrl.isEmpty) return;
+    try {
+      final r = await http.get(Uri.parse('$activeBaseUrl/api/firebase/web-config')).timeout(const Duration(seconds: 4));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        final ads = j['ads'] as Map<String, dynamic>?;
+        if (ads != null && ads.containsKey('enabled')) {
+          adsEnabled = ads['enabled'] == true;
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Firebase Google Sign-In (`ghost-detection-2413b`): links the staff Google account cleanly.
+  Future<String?> signInWithGoogle() async {
+    if (!firebaseReady) {
+      return 'Firebase bağlantısı hazır değil.';
+    }
+    try {
+      final gUser = await GoogleSignIn(scopes: ['email', 'profile']).signIn();
+      if (gUser == null) return null; // cancelled by user
+      final gAuth = await gUser.authentication;
+      final cred = GoogleAuthProvider.credential(
+        accessToken: gAuth.accessToken,
+        idToken: gAuth.idToken,
+      );
+      final userCred = await FirebaseAuth.instance.signInWithCredential(cred);
+      final u = userCred.user;
+      googleEmail = u?.email ?? gUser.email;
+      googleDisplayName = u?.displayName ?? gUser.displayName ?? '';
+      googlePhotoUrl = u?.photoURL ?? gUser.photoUrl ?? '';
+      if (staffName.isEmpty && googleDisplayName.isNotEmpty) {
+        staffName = googleDisplayName;
+      }
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString('google_email', googleEmail);
+      await sp.setString('google_name', googleDisplayName);
+      await sp.setString('google_photo', googlePhotoUrl);
+      if (staffName.isNotEmpty) await sp.setString('staff_name', staffName);
+      notifyListeners();
+      return null;
+    } catch (e) {
+      return 'Google ile giriş başarısız: $e';
+    }
+  }
+
+  Future<void> signOutGoogle() async {
+    try {
+      await GoogleSignIn().signOut();
+      if (firebaseReady) await FirebaseAuth.instance.signOut();
+    } catch (_) {}
+    googleEmail = '';
+    googleDisplayName = '';
+    googlePhotoUrl = '';
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove('google_email');
+    await sp.remove('google_name');
+    await sp.remove('google_photo');
     notifyListeners();
   }
 

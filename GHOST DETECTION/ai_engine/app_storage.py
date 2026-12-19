@@ -326,6 +326,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "ads_enabled": True,
+    "adsense_client_id": "",
+    "adsense_slot_id": "",
+    "google_account_email": "",
+    "google_account_name": "",
+    "google_account_uid": "",
 }
 
 _SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token")

@@ -179,6 +179,9 @@ class PartialConfigPayload(BaseModel):
     update_manifest_url: Optional[str] = None
     clip_pre_seconds: Optional[int] = None
     clip_post_seconds: Optional[int] = None
+    ads_enabled: Optional[bool] = None
+    adsense_client_id: Optional[str] = None
+    adsense_slot_id: Optional[str] = None
 
 
 @router.get("/api/system/profile")
@@ -774,3 +777,83 @@ async def api_discover_onvif(payload: OnvifDiscoverPayload):
         float(payload.timeout_sec or 2.5),
     )
     return {"ok": True, "count": len(cams), "cameras": cams}
+
+
+# ---------------------------------------------------------------------------
+# Firebase Web SDK Config (`ghost-detection-2413b`), Google Sign-In & Ad Config
+# ---------------------------------------------------------------------------
+_FIREBASE_WEB_CONFIG: Dict[str, str] = {
+    "apiKey": "AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw",
+    "authDomain": "ghost-detection-2413b.firebaseapp.com",
+    "projectId": "ghost-detection-2413b",
+    "storageBucket": "ghost-detection-2413b.firebasestorage.app",
+    "messagingSenderId": "163181667243",
+    "appId": "1:163181667243:web:1748b4ef2f748dfe4328ee",
+    "measurementId": "G-5K0FJ4G4W1",
+}
+
+
+class GoogleProfilePayload(BaseModel):
+    uid: str = ""
+    email: str = ""
+    display_name: str = ""
+    photo_url: str = ""
+
+
+@router.get("/api/firebase/web-config")
+async def api_firebase_web_config():
+    """Return Firebase Web SDK config (`ghost-detection-2413b`), Google account status & ad settings."""
+    cfg = state.config_store.load() if state.config_store else {}
+    lic = evaluate_license_state(cfg) if cfg else {}
+    tier = str(lic.get("tier") or cfg.get("license_tier") or "").upper()
+    is_paid = bool(lic.get("signed")) and tier not in ("", "TRIAL", "FREE")
+    ads_allowed = bool(cfg.get("ads_enabled", True)) and not is_paid
+    return {
+        "ok": True,
+        "firebase": dict(_FIREBASE_WEB_CONFIG),
+        "google_auth_enabled": True,
+        "google_account": {
+            "uid": str(cfg.get("google_account_uid", "") or ""),
+            "email": str(cfg.get("google_account_email", "") or ""),
+            "display_name": str(cfg.get("google_account_name", "") or ""),
+        },
+        "ads": {
+            "enabled": ads_allowed,
+            "is_paid_license": is_paid,
+            "adsense_client_id": str(cfg.get("adsense_client_id", "") or ""),
+            "adsense_slot_id": str(cfg.get("adsense_slot_id", "") or ""),
+        },
+    }
+
+
+@router.post("/api/auth/google-profile")
+async def api_save_google_profile(payload: GoogleProfilePayload, request: Request):
+    """Persist linked Google Sign-In profile metadata on the local store PC."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    patch = {
+        "google_account_uid": payload.uid.strip()[:128],
+        "google_account_email": payload.email.strip()[:128],
+        "google_account_name": payload.display_name.strip()[:128],
+    }
+    state.config_store.merge_partial(patch)
+    state.audit(
+        request,
+        "auth.google_signin",
+        target=patch["google_account_email"] or patch["google_account_uid"],
+        summary=f"Google ile giris yapildi: {patch['google_account_email'] or patch['google_account_name']}",
+    )
+    return {"ok": True, "google_account": patch}
+
+
+@router.post("/api/auth/google-logout")
+async def api_clear_google_profile(request: Request):
+    if state.config_store is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    state.config_store.merge_partial({
+        "google_account_uid": "",
+        "google_account_email": "",
+        "google_account_name": "",
+    })
+    state.audit(request, "auth.google_signout", summary="Google oturumu kapatildi")
+    return {"ok": True}
