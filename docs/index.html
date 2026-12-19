@@ -84,8 +84,116 @@
     .btn-ghost:hover { border-color: rgba(148,163,184,0.35); background: rgba(148,163,184,0.14); }
     .btn-lg { padding: 14px 26px; font-size: 0.98rem; border-radius: 14px; }
 
-    /* Hero */
-    .hero { padding: 72px 0 64px; }
+    /* Hero with Full-Bleed Looping Video Background */
+    .hero {
+      position: relative;
+      padding: 84px 0 72px;
+      overflow: hidden;
+      isolation: isolate;
+    }
+    .hero-video-wrap {
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .hero-video-wrap video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.42;
+      filter: saturate(1.2) contrast(1.08);
+      transform: scale(1.02);
+    }
+    .hero-video-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background:
+        radial-gradient(900px 520px at 18% 20%, rgba(99, 102, 241, 0.24), transparent 62%),
+        radial-gradient(760px 480px at 84% 32%, rgba(16, 185, 129, 0.16), transparent 60%),
+        linear-gradient(180deg, rgba(5, 8, 17, 0.62) 0%, rgba(5, 8, 17, 0.78) 65%, var(--bg) 100%);
+      pointer-events: none;
+    }
+    .btn-google {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: 9px 15px;
+      font-size: 0.86rem;
+    }
+    .btn-google:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(129, 140, 248, 0.6);
+      transform: translateY(-1px);
+    }
+    .user-chip {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 10px 5px 6px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      font-size: 0.82rem;
+      color: #ecfdf5;
+    }
+    .user-chip img {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+    .user-chip button {
+      background: none;
+      border: 0;
+      color: #94a3b8;
+      cursor: pointer;
+      font-size: 0.78rem;
+      padding: 2px 5px;
+    }
+    .user-chip button:hover { color: #fff; }
+    .defender-showcase {
+      position: relative;
+      border-radius: 24px;
+      padding: 36px;
+      background:
+        radial-gradient(620px 340px at 90% 10%, rgba(16, 185, 129, 0.22), transparent 65%),
+        radial-gradient(520px 300px at 10% 90%, rgba(56, 189, 248, 0.16), transparent 65%),
+        rgba(10, 18, 34, 0.92);
+      border: 1px solid rgba(52, 211, 153, 0.42);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55), 0 0 40px rgba(16, 185, 129, 0.1);
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 32px;
+      align-items: center;
+    }
+    .defender-price-box {
+      background: rgba(5, 10, 22, 0.86);
+      border: 1px solid rgba(52, 211, 153, 0.38);
+      border-radius: 18px;
+      padding: 24px;
+      text-align: center;
+    }
+    .defender-pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 14px 0 18px;
+    }
+    .defender-pill {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.28);
+      color: #a7f3d0;
+    }
+    @media (max-width: 900px) {
+      .defender-showcase { grid-template-columns: 1fr; padding: 24px; }
+    }
     .hero-grid { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 44px; align-items: center; }
     .badge-live {
       display: inline-flex; align-items: center; gap: 9px;
@@ -388,13 +496,21 @@
       <nav class="nav-links">
         <a href="#demo">Gerçek Demo</a>
         <a href="#ozellikler">Özellikler</a>
-        <a href="#indir">Windows &amp; Linux İndir</a>
-        <a href="#fiyatlandirma">Fiyatlandırma</a>
-        <a href="#kvkk">KVKK &amp; Gizlilik</a>
-        <a href="#sss">SSS</a>
+        <a href="#indir">İndir</a>
+        <a href="#fiyatlandirma">Fiyatlar</a>
+        <a href="#defender-bundle" style="color:#34d399;font-weight:700;">🛡️ Ghost Defender (%50)</a>
+        <a href="#kvkk">KVKK</a>
       </nav>
       <div class="nav-actions">
-        <a href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION" target="_blank" rel="noopener" class="btn btn-ghost">GitHub</a>
+        <button type="button" id="navGoogleLoginBtn" class="btn btn-google" onclick="webGoogleSignIn()">
+          <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.6 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34 6 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34 6 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
+          <span>Google ile Giriş</span>
+        </button>
+        <div id="navUserChip" class="user-chip">
+          <img id="navUserAvatar" src="assets/logo.png" alt="" />
+          <span id="navUserName" style="font-weight:700;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          <button type="button" onclick="webGoogleSignOut()" title="Çıkış Yap">Çıkış</button>
+        </div>
         <a href="#indir" class="btn btn-primary">Ücretsiz İndir</a>
       </div>
     </div>
@@ -403,6 +519,12 @@
   <main>
     <!-- HERO -->
     <section class="hero">
+      <div class="hero-video-wrap" aria-hidden="true">
+        <video autoplay muted loop playsinline preload="auto" poster="assets/logo.png">
+          <source src="assets/hero-bg.mp4" type="video/mp4" />
+        </video>
+      </div>
+      <div class="hero-video-scrim" aria-hidden="true"></div>
       <div class="container hero-grid">
         <div>
           <div class="badge-live"><span class="pulse-dot"></span>7/24 Aktif Resmi İndirme Portalı • Windows &amp; Linux</div>
@@ -486,7 +608,7 @@
           <p class="sec-desc">Aşağıdaki kayıt doğrudan Ghost Detection Pro v2.3 OpenVINO motoru tarafından gerçek zamanlı işlenmiştir.</p>
         </div>
         <div class="demo-wrap">
-          <video class="demo-video" controls playsinline muted loop preload="metadata">
+          <video class="demo-video" autoplay controls playsinline muted loop preload="auto">
             <source src="assets/demo.mp4" type="video/mp4" />
             Tarayıcınız HTML5 video oynatmayı desteklemiyor.
           </video>
@@ -716,15 +838,55 @@
           </div>
         </div>
 
-        <!-- Ghost Defender %50 Yan Ürün İndirimi -->
-        <div style="margin-top:26px;background:linear-gradient(135deg,rgba(16,185,129,.12),rgba(99,102,241,.14));border:1px solid rgba(52,211,153,.38);border-radius:18px;padding:22px 26px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;">
-          <div style="max-width:660px;">
-            <span style="display:inline-block;font-size:0.74rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:#34d399;background:rgba(16,185,129,.16);border:1px solid rgba(52,211,153,.4);padding:3px 10px;border-radius:999px;margin-bottom:8px;">Yan Ürün Paketi • %50 İndirim</span>
-            <h3 style="margin:0 0 6px;font-size:1.22rem;">Ghost Detection Alana <span style="color:#34d399;">Ghost Defender %50 İndirimli!</span></h3>
-            <p style="margin:0;font-size:0.9rem;color:#cbd5e1;line-height:1.55;">Herhangi bir Ghost Detection planı (Standart, Pro, Kurumsal veya Ömür Boyu) satın aldığınız anda, yan ürünümüz <strong>Ghost Defender</strong> için size özel <code>GDEF50-</code> %50 indirim kuponu hem e-postanıza hem de mağaza panelinize otomatik tanımlanır.</p>
+        <!-- YAN ÜRÜN VİTRİNİ: GHOST DEFENDER %50 İNDİRİM PAKETİ -->
+        <div id="defender-bundle" class="defender-showcase" style="margin-top:34px;">
+          <div>
+            <span style="display:inline-flex;align-items:center;gap:8px;font-size:0.76rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#34d399;background:rgba(16,185,129,.16);border:1px solid rgba(52,211,153,.42);padding:5px 12px;border-radius:999px;margin-bottom:12px;">
+              🛡️ YAN ÜRÜN EKOSİSTEMİ • OTOMATİK %50 İNDİRİM
+            </span>
+            <h3 style="margin:0 0 10px;font-size:1.68rem;font-weight:900;line-height:1.18;">
+              Mağazanı Kamerayla Koru, Kasa PC’ni <span style="color:#34d399;">GHOST DEFENDER</span> ile Zırhla!
+            </h3>
+            <p style="margin:0;font-size:0.95rem;color:#cbd5e1;line-height:1.6;">
+              <strong>Ghost Detection</strong> satın aldığınız <strong>aynı Google / e-posta hesabı</strong> ile yan ürünümüz
+              <strong>GHOST DEFENDER</strong> (Rust + Ring-0 EDR &amp; Antivirüs) otomatik olarak <strong>%50 indirime</strong> düşer.
+              Kupon kopyalamaya gerek yok — Google ile giriş yaptığınızda indirim anında tanımlanır!
+            </p>
+            <div class="defender-pill-row">
+              <span class="defender-pill">⚡ Rust + Ring-0 WDK/eBPF</span>
+              <span class="defender-pill">🔒 1. Dosyada Fidye Rollback</span>
+              <span class="defender-pill">🌐 1.791+ C2 IP Engelleyici</span>
+              <span class="defender-pill">🧬 Base64/PowerShell Çözücü</span>
+              <span class="defender-pill">🧠 18 MITRE Sigma + KillChain</span>
+              <span class="defender-pill">✅ Ghost Detection %100 Uyumlu</span>
+            </div>
+            <div id="defenderEligibilityBar" style="display:none;margin-bottom:14px;padding:11px 14px;border-radius:12px;font-size:0.86rem;font-weight:600;"></div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <a id="defenderCtaLink" href="https://docs-chi-ashen-50.vercel.app/#fiyatlandirma" target="_blank" rel="noopener" class="btn btn-primary btn-lg" style="background:linear-gradient(135deg,#10b981,#059669);box-shadow:0 12px 30px rgba(16,185,129,0.35);">
+                🛡️ Ghost Defender’ı %50 İndirimle Al →
+              </a>
+              <button type="button" class="btn btn-ghost" onclick="webGoogleSignIn()">
+                Google ile Giriş Yap &amp; İndirimi Kontrol Et
+              </button>
+            </div>
           </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <a href="https://docs-chi-ashen-50.vercel.app/#fiyatlandirma" target="_blank" rel="noopener" class="btn btn-primary" style="text-decoration:none;">Ghost Defender’ı İncele (%50 İndirim)</a>
+
+          <div class="defender-price-box">
+            <div style="font-size:0.78rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:6px;">
+              GHOST DEFENDER PRO (AYLIK)
+            </div>
+            <div style="font-size:1.15rem;color:#64748b;text-decoration:line-through;font-weight:700;">₺990 / ay</div>
+            <div style="font-size:2.45rem;font-weight:900;color:#34d399;line-height:1.1;margin:4px 0 6px;">
+              ₺495 <span style="font-size:0.95rem;font-weight:600;color:#a7f3d0;">/ ay</span>
+            </div>
+            <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(16,185,129,0.18);color:#6ee7b7;font-size:0.78rem;font-weight:800;margin-bottom:14px;">
+              GHOST DETECTION MÜŞTERİLERİNE %50 İNDİRİM
+            </div>
+            <div style="font-size:0.82rem;color:#94a3b8;text-align:left;line-height:1.55;border-top:1px solid rgba(148,163,184,0.18);padding-top:12px;">
+              <div>✓ Aynı e-posta ile otomatik tanınır</div>
+              <div>✓ Ekstra <code>GDEF50-</code> kuponu da e-postana gelir</div>
+              <div>✓ 14 gün ücretsiz deneme + iyzico 3D Secure</div>
+            </div>
           </div>
         </div>
       </div>
@@ -1054,6 +1216,101 @@
         }
       })
       .catch(() => {});
+  </script>
+
+  <!-- Firebase Google Sign-In & Same-Email %50 Ghost Defender Bundle Sync (ghost-detection-2413b) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+    import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-analytics.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw",
+      authDomain: "ghost-detection-2413b.firebaseapp.com",
+      projectId: "ghost-detection-2413b",
+      storageBucket: "ghost-detection-2413b.firebasestorage.app",
+      messagingSenderId: "163181667243",
+      appId: "1:163181667243:web:1748b4ef2f748dfe4328ee",
+      measurementId: "G-5K0FJ4G4W1"
+    };
+
+    const fbApp = initializeApp(firebaseConfig);
+    try { getAnalytics(fbApp); } catch (_) {}
+    const auth = getAuth(fbApp);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
+    async function checkDefenderDiscount(email) {
+      const bar = document.getElementById("defenderEligibilityBar");
+      const cta = document.getElementById("defenderCtaLink");
+      if (!email) {
+        if (bar) bar.style.display = "none";
+        if (cta) cta.href = "https://docs-chi-ashen-50.vercel.app/#fiyatlandirma";
+        return;
+      }
+      if (cta) {
+        cta.href = `https://docs-chi-ashen-50.vercel.app/?email=${encodeURIComponent(email)}#fiyatlandirma`;
+      }
+      if (!bar) return;
+      try {
+        const res = await fetch(`/api/bundle/check-email?email=${encodeURIComponent(email)}`);
+        const d = res.ok ? await res.json() : null;
+        if (d && d.eligible) {
+          bar.style.display = "block";
+          bar.style.background = "rgba(16, 185, 129, 0.18)";
+          bar.style.border = "1px solid rgba(52, 211, 153, 0.5)";
+          bar.style.color = "#a7f3d0";
+          bar.textContent = `🎉 Harika! ${email} hesabınızda Ghost Detection lisansı doğrulandı — Ghost Defender %50 indirim hakkınız AKTİF!`;
+        } else {
+          bar.style.display = "block";
+          bar.style.background = "rgba(99, 102, 241, 0.14)";
+          bar.style.border = "1px solid rgba(129, 140, 248, 0.35)";
+          bar.style.color = "#c7d2fe";
+          bar.textContent = `✓ ${email} ile giriş yapıldı. Ghost Detection planı aldığınız anda Ghost Defender %50 indirimi bu e-postaya otomatik tanımlanır.`;
+        }
+      } catch (_) {
+        bar.style.display = "block";
+        bar.style.background = "rgba(99, 102, 241, 0.14)";
+        bar.style.border = "1px solid rgba(129, 140, 248, 0.35)";
+        bar.style.color = "#c7d2fe";
+        bar.textContent = `✓ ${email} ile giriş yapıldı. Aynı e-posta ile alışverişte Ghost Defender %50 indirimi otomatik uygulanır.`;
+      }
+    }
+
+    onAuthStateChanged(auth, (user) => {
+      const btn = document.getElementById("navGoogleLoginBtn");
+      const chip = document.getElementById("navUserChip");
+      const nameEl = document.getElementById("navUserName");
+      const avEl = document.getElementById("navUserAvatar");
+      const ckEmail = document.getElementById("ckEmail");
+      if (user) {
+        if (btn) btn.style.display = "none";
+        if (chip) chip.style.display = "inline-flex";
+        if (nameEl) nameEl.textContent = user.displayName || user.email || "Hesabım";
+        if (avEl && user.photoURL) avEl.src = user.photoURL;
+        if (ckEmail && user.email && !ckEmail.value) ckEmail.value = user.email;
+        checkDefenderDiscount(user.email || "");
+      } else {
+        if (btn) btn.style.display = "inline-flex";
+        if (chip) chip.style.display = "none";
+        checkDefenderDiscount("");
+      }
+    });
+
+    window.webGoogleSignIn = async () => {
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        const code = err?.code || "";
+        if (code !== "auth/popup-closed-by-user") {
+          alert("Google ile giriş yapılamadı (" + (code || err.message) + "). Firebase Authentication → Authorized domains listesinde bu alan adının eklendiğinden emin olun.");
+        }
+      }
+    };
+
+    window.webGoogleSignOut = async () => {
+      try { await signOut(auth); } catch (_) {}
+    };
   </script>
 </body>
 </html>
