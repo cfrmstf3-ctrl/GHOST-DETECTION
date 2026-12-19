@@ -1530,6 +1530,19 @@ class ShopliftingDetector:
 
             if (now - self._last_stage_log_ts) >= 30.0:
                 self._last_stage_log_ts = now
+                # 24/7 Memory & Temp-File Leak Guard: prune expired tracks, focus timers, and sent Telegram copies
+                self._focus_until = {k: v for k, v in self._focus_until.items() if v > now - 30.0}
+                for sl in self.slots:
+                    stale_tids = [tid for tid, st_t in sl.tracks.items() if (now - st_t.last_seen) > 45.0]
+                    for tid in stale_tids:
+                        sl.tracks.pop(tid, None)
+                try:
+                    cutoff_tg = now - 3600.0
+                    for tmp_tg in self.alerts_path.glob("tg_*"):
+                        if tmp_tg.is_file() and tmp_tg.stat().st_mtime < cutoff_tg:
+                            tmp_tg.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 st_ms = self.stats["stage_ms"]
                 self._logger.info(
                     "asama sureleri (ms): oku=%.1f tek-ag=%.1f aday-ag=%.1f jpeg=%.1f | onizleme=%.1f fps analiz=%.1f fps | kayit kuyrugu aktif=%d bekleyen=%d",
@@ -1740,7 +1753,7 @@ class ShopliftingDetector:
                 if scene is not None:
                     scene.draw(annotated)
                 return annotated
-            ids = tracker.assign(xyxy) if tracker is not None else np.arange(len(xyxy))
+            ids = tracker.assign(xyxy, frame=frame) if tracker is not None else np.arange(len(xyxy))
             annotated = self._analyze_custom_model(
                 frame,
                 annotated,
@@ -1765,7 +1778,7 @@ class ShopliftingDetector:
 
         res = result
         xyxy = res.boxes.xyxy.cpu().numpy()
-        ids = tracker.assign(xyxy) if tracker is not None else np.arange(len(xyxy))
+        ids = tracker.assign(xyxy, frame=frame) if tracker is not None else np.arange(len(xyxy))
 
         if self.config.mode == "custom":
             annotated = self._analyze_custom_model(
@@ -2704,7 +2717,32 @@ class ShopliftingDetector:
         elif self.config.sensitivity >= 0.75:
             outside_min_sec = 0.28
 
-        for i, box in enumerate(xyxy_list):
+        # Prioritize active/high-risk/near-shelf shoppers so Full-Res Distant Pose Zoom budget always goes to them first
+        def _person_priority(idx: int) -> float:
+            tid_p = int(ids[idx])
+            st_p = self.tracks.get(tid_p)
+            score = 0.0
+            if st_p is not None:
+                score += float(st_p.signals.shop_ema) * 3.0
+                score += min(1.5, float(st_p.behavior.body_speed))
+                ir = st_p.intake_rule
+                intake_active = (
+                    ir.source == "DISARDAN"
+                    or ir.left.state in ("DISARDAN", "GIZLI")
+                    or ir.right.state in ("DISARDAN", "GIZLI")
+                )
+                if st_p.item_state.has_item or intake_active:
+                    score += 4.0
+            if shelf_px is not None:
+                bx1, by1, bx2, by2 = xyxy_list[idx]
+                sx1, sy1, sx2, sy2 = shelf_px
+                if not (bx2 < sx1 - 35 or bx1 > sx2 + 35 or by2 < sy1 - 35 or by1 > sy2 + 35):
+                    score += 2.0
+            return score
+
+        person_order = sorted(range(len(xyxy_list)), key=_person_priority, reverse=True)
+        for i in person_order:
+            box = xyxy_list[i]
             tid = int(ids[i])
             x1, y1, x2, y2 = [int(v) for v in box]
             bbox = (x1, y1, x2, y2)

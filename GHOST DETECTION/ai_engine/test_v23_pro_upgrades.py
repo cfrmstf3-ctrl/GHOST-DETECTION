@@ -205,3 +205,53 @@ def test_camera_tamper_guard_and_auto_low_light():
     assert guard.check_signal_lost("Kamera 2", now=210.0) is None
     lost = guard.check_signal_lost("Kamera 2", now=225.0)
     assert lost is not None and lost["kind"] == "signal_lost"
+
+
+def test_reid_velocity_tracker_shelf_occlusion_and_crossing():
+    from detector_models import IoUTracker
+
+    tracker = IoUTracker(max_missed=35)
+    # Scene with 2 distinct shoppers: Red coat moving right, Blue coat moving left
+    def make_scene(red_x: int, blue_x: int | None):
+        frm = np.full((360, 640, 3), 210, dtype=np.uint8)
+        boxes = []
+        if red_x is not None:
+            cv2.rectangle(frm, (red_x, 80), (red_x + 70, 260), (20, 25, 220), -1)  # BGR red coat
+            boxes.append([red_x, 80, red_x + 70, 260])
+        if blue_x is not None:
+            cv2.rectangle(frm, (blue_x, 80), (blue_x + 70, 260), (220, 40, 20), -1)  # BGR blue coat
+            boxes.append([blue_x, 80, blue_x + 70, 260])
+        return frm, np.asarray(boxes, dtype=np.float32)
+
+    # 1) Establish velocity moving right (+16 px/tick) for Red and left (-16 px/tick) for Blue
+    red_id = blue_id = -1
+    for step in range(4):
+        frm, boxes = make_scene(80 + step * 16, 460 - step * 16)
+        ids = tracker.assign(boxes, frame=frm)
+        if step == 0:
+            red_id, blue_id = int(ids[0]), int(ids[1])
+        else:
+            assert int(ids[0]) == red_id and int(ids[1]) == blue_id
+
+    # 2) Red disappears behind a shelf pillar for 6 frames while Blue keeps walking
+    for step in range(4, 10):
+        frm, boxes = make_scene(None, 460 - step * 16)
+        ids = tracker.assign(boxes, frame=frm)
+        assert int(ids[0]) == blue_id
+
+    # 3) Red re-emerges further along its rightward walking trajectory -> MUST recover exact same red_id!
+    frm, boxes = make_scene(205, 300)
+    ids = tracker.assign(boxes, frame=frm)
+    assert int(ids[0]) == red_id, f"Expected shelf re-emergence ID={red_id}, got {ids[0]}"
+    assert int(ids[1]) == blue_id
+
+    # 4) Crossing anti-swap test: Red and Blue cross right through the same overlap zone
+    frm, boxes = make_scene(245, 255)
+    ids_cross1 = tracker.assign(boxes, frame=frm)
+    assert int(ids_cross1[0]) == red_id and int(ids_cross1[1]) == blue_id
+
+    # After crossing (Red now on the right, Blue on the left) -> IDs MUST NOT swap!
+    frm, boxes = make_scene(280, 220)
+    ids_cross2 = tracker.assign(boxes, frame=frm)
+    assert int(ids_cross2[0]) == red_id and int(ids_cross2[1]) == blue_id
+
