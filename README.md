@@ -112,7 +112,7 @@ flowchart LR
 - **%100 KVKK Uyumu & Otomatik Yüz Bulanıklaştırma (`kvkk_blur_faces`):**
   - Telegram'a giden foto/videolarda `YOLO26n-Pose` kafa noktalarıyla müşteri yüzleri 0 ek CPU maliyetiyle bulanıklaşır; orijinal net kanıt yalnızca yerel `%ProgramData%\Ghost Detection\` klasöründe saklanır.
 - **Güvenlik, Ödeme & Ghost Defender %50 Çapraz Paket:**
-  - Ed25519 HWID lisanslama, PBKDF2-SHA256 RBAC (`admin`/`staff`), Firebase Google giriş, iyzico (TL) / Stripe (USD) abonelik ve aynı e-posta ile **[Ghost Defender](https://github.com/gezgin1314/GHOST-DEFENDER) %50 indirim** köprüsü.
+  - Ed25519 HWID lisanslama, PBKDF2-SHA256 RBAC (`admin`/`staff`), Firebase Google giriş, iyzico (TL) / Stripe (USD) abonelik ve aynı e-posta ile **[Ghost Defender](https://github.com/cfrmstf3-ctrl/GHOST-DEFENDER) %50 indirim** köprüsü.
 
 ---
 

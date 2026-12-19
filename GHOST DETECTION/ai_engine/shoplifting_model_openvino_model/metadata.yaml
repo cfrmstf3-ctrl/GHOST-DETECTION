@@ -1,6 +1,6 @@
-description: Ultralytics shoplifting_model model trained on /home/kpojk/Masaüstü/eğitim/hazir_50/data.yaml
+description: Ultralytics YOLO26n model trained on /home/kpojk/Masaüstü/eğitim/hazir_50/data.yaml
 author: Ultralytics
-date: "2026-12-18T18:58:08.750124+03:00"
+date: "2026-12-19T13:55:30.452213+03:00"
 version: "8.4.231"
 license: AGPL-3.0 License (https://ultralytics.com/license)
 docs: https://docs.ultralytics.com
@@ -20,7 +20,7 @@ args:
   batch: 1
   fraction: 1.0
   quantize: 16
-  nms: null
-  dynamic: false
+  nms: false
+  dynamic: true
 channels: 3
-end2end: false
+end2end: true

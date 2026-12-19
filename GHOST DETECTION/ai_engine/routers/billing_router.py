@@ -33,7 +33,7 @@ router = APIRouter()
 
 BILLING_PORTAL_URL = "https://ghost-detection-pro.vercel.app"
 GHOST_DEFENDER_URL = "https://docs-chi-ashen-50.vercel.app"
-GHOST_DEFENDER_REPO_URL = "https://github.com/gezgin1314/GHOST-DEFENDER"
+GHOST_DEFENDER_REPO_URL = "https://github.com/cfrmstf3-ctrl/GHOST-DEFENDER"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest"
 _UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
