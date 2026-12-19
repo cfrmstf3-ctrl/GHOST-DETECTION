@@ -29,6 +29,7 @@ from app_storage import (
     redact_secrets,
     send_email_alert_async,
     send_telegram_alert_async,
+    send_telegram_tamper_async,
     send_telegram_video_async,
 )
 from body_intake_rule import (
@@ -72,9 +73,12 @@ from detector_models import (
     StoreScene,
 )
 from evidence_pipeline import (
+    blur_faces_for_kvkk,
     build_signal_timeline,
     cap_preview,
     compose_slot_views,
+    create_kvkk_blurred_video,
+    estimate_head_box_pixels,
     extract_face_crop_safe,
     load_shelves_file,
     load_yunet_detector,
@@ -105,10 +109,12 @@ from pipeline_utils import (
 from skeleton_stgcn import SkeletonActionClassifier
 from skeleton_temporal import SkeletonGraphTemporalScorer
 from smart_analytics import (
+    CameraHealthGuard,
     FALL_ALERT_MESSAGE,
     FallDetector,
     StoreHeatmap,
     compute_focus_point,
+    enhance_low_light_if_needed,
     highlight_body_evidence,
     render_best_dual_hand_zooms,
     render_dual_hand_zooms,
@@ -116,6 +122,7 @@ from smart_analytics import (
     resolve_performance_profile,
 )
 from store_calibrator import StoreAutoCalibrator
+from telegram_bot import build_alert_inline_keyboard
 from vlm_verifier import LocalVLMVerifier
 from zone_rules import ZoneRuleTracker, apply_privacy_masks
 
@@ -259,6 +266,8 @@ class ShopliftingDetector:
         self._heatmap_tick = 0
         self.fall_detector = FallDetector(still_confirm_sec=2.4, cooldown_sec=30.0)
         self.heatmap = StoreHeatmap(grid_w=64, grid_h=36, decay=0.996)
+        self.camera_guard = CameraHealthGuard(sustain_sec=4.0, signal_loss_sec=20.0, cooldown_sec=300.0)
+        self._telegram_muted_until: float = 0.0
         self._focus_until: Dict[int, float] = {}
         self.on_video_ready: Optional[Callable[[Dict[str, Any]], None]] = None
         self.incidents = IncidentCaseManager(self._data_dirs["config"], self.alerts_path)
@@ -300,9 +309,14 @@ class ShopliftingDetector:
         self.stats["camera_fps"] = 0.0
         self.stats["blur_score"] = 100.0
         self.stats["blur_warning"] = False
+        self.stats["low_light_active"] = False
+        self.stats["tamper_warning"] = ""
         self.stats["active_learning_saved"] = 0
         self._last_frame_signals: List[Dict[str, Any]] = []
         self._encode_and_store(self._make_placeholder_frame("Kamera aciliyor..."), None, "")
+
+    def set_telegram_muted_until(self, until_ts: float) -> None:
+        self._telegram_muted_until = max(0.0, float(until_ts))
 
     def _load_aux_brains(self) -> None:
         """Load candidate-triggered 2nd-stage AI models (R(2+1)D-18 INT8 + Multimodal Ensemble + optional ST-GCN).
@@ -1303,6 +1317,19 @@ class ShopliftingDetector:
                     if self.watchdog.check_needs_reconnect(slot.name, now_loop):
                         self._logger.warning("Kamera koptu / yeniden baglaniyor: %s", slot.name)
                         self.event_bus.publish("watchdog", {"camera": slot.name, "status": "reconnecting"})
+                    if self.config.tamper_alert_enabled:
+                        lost_ev = self.camera_guard.check_signal_lost(slot.name, now_loop)
+                        if lost_ev is not None:
+                            self.stats["tamper_warning"] = f"{slot.name}: {lost_ev['reason']}"
+                            self._logger.warning("KAMERA SABOTAJ / KOPMA: %s — %s", slot.name, lost_ev["reason"])
+                            if self.config.telegram_bot_token and self.config.telegram_chat_id:
+                                send_telegram_tamper_async(
+                                    self.config.telegram_bot_token,
+                                    self.config.telegram_chat_id,
+                                    slot.name,
+                                    str(lost_ev["reason"]),
+                                    logger=self._logger,
+                                )
                     continue
 
                 frame = slot.camera.read_latest(timeout=0.012 if len(self.slots) == 1 else 0.003)
@@ -1366,10 +1393,38 @@ class ShopliftingDetector:
                         updated_cam_name = slot.name
                     continue
 
-                # Preview-sized frame (<=960px) used for motion gate + safety monitor + single-net analysis
+                # Preview-sized frame (<=960px) used for motion gate + tamper guard + safety monitor + single-net analysis
                 work_frame = self._cap_preview(frame, 960)
                 if priv_polys:
                     apply_privacy_masks(work_frame, priv_polys)
+                if self.config.tamper_alert_enabled:
+                    tamper_ev = self.camera_guard.update(slot.name, work_frame, now_loop)
+                    if tamper_ev is not None:
+                        self._active_camera_name = slot.name
+                        self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
+                        fh_t, fw_t = work_frame.shape[:2]
+                        self._emit_alert(
+                            frame=work_frame,
+                            bbox=(0, 0, fw_t, fh_t),
+                            confidence=0.95,
+                            reason=f"KAMERA SABOTAJI: {tamper_ev['reason']}",
+                            track_id=0,
+                            calib_features={"trigger": f"tamper_{tamper_ev['kind']}"},
+                            level="alarm",
+                            event_type="camera_tamper",
+                        )
+                        if self.config.telegram_bot_token and self.config.telegram_chat_id:
+                            send_telegram_tamper_async(
+                                self.config.telegram_bot_token,
+                                self.config.telegram_chat_id,
+                                slot.name,
+                                str(tamper_ev["reason"]),
+                                logger=self._logger,
+                            )
+                work_frame, low_light_on, _ = enhance_low_light_if_needed(
+                    work_frame, enabled=bool(self.config.auto_low_light)
+                )
+                self.stats["low_light_active"] = bool(low_light_on)
                 if self.config.fire_alert_enabled or self.config.after_hours_alert_enabled:
                     excl_p = (self.zone_manager.zones.get(slot.name) or {}).get("exclude") or ()
                     safety_evs = slot.safety.update(
@@ -3594,6 +3649,19 @@ class ShopliftingDetector:
             body_copy = highlight_body_evidence(body_crop, bbox, (cx1, cy1), kps=kps, confs=confs, bag_box=bag_box)
         else:
             body_copy = body_crop.copy()
+        kvkk_blur = bool(getattr(self.config, "kvkk_blur_faces", True)) and event_type != "camera_tamper"
+        tg_body_file = (self.alerts_path / f"tg_body_{ts_str}_{alert_id}.jpg") if kvkk_blur else body_file
+        tg_body_copy = (
+            blur_faces_for_kvkk(body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs)
+            if kvkk_blur
+            else body_copy
+        )
+        head_px = estimate_head_box_pixels(bbox, (h, w), crop_origin=(0, 0), kps=kps, confs=confs) if kvkk_blur else None
+        head_norm: Optional[Tuple[float, float, float, float]] = (
+            (head_px[0] / float(w), head_px[1] / float(h), head_px[2] / float(w), head_px[3] / float(h))
+            if (head_px is not None and w > 1 and h > 1)
+            else None
+        )
         face_copy = face_crop.copy() if face_crop is not None else None
         frame_copy = frame.copy()
 
@@ -3632,9 +3700,13 @@ class ShopliftingDetector:
             self.calibrator.remember_alert_features(alert_id, event["camera_name"], calib_features)
 
         # Offload all disk JPEG writes + SQLite persistence + optional Telegram body-only alert
+        tg_markup = build_alert_inline_keyboard(alert_id)
+
         def _persist_evidence() -> None:
             try:
                 cv2.imwrite(str(body_file), body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                if kvkk_blur and tg_body_file != body_file:
+                    cv2.imwrite(str(tg_body_file), tg_body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
                 if face_file is not None and face_copy is not None:
                     cv2.imwrite(str(face_file), face_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
                 cv2.imwrite(str(full_file), frame_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
@@ -3647,17 +3719,19 @@ class ShopliftingDetector:
                         self.alert_store.cleanup()
                 except Exception as exc:
                     self._logger.warning("Alarm DB kaydi basarisiz: %s", exc)
-            # Optional Telegram notification: body JPEG ONLY (never face JPEG!)
-            if level == "alarm" and self.config.telegram_bot_token and self.config.telegram_chat_id:
+            # Optional Telegram notification: KVKK face-blurred when enabled + interactive inline buttons
+            tg_not_muted = time.time() >= self._telegram_muted_until
+            if level == "alarm" and tg_not_muted and self.config.telegram_bot_token and self.config.telegram_chat_id:
                 send_telegram_alert_async(
                     self.config.telegram_bot_token,
                     self.config.telegram_chat_id,
                     event,
-                    body_image_path=body_file,
+                    body_image_path=tg_body_file if tg_body_file.is_file() else body_file,
                     logger=self._logger,
                     ad_footer=self.config.ad_telegram_footer,
+                    reply_markup=tg_markup,
                 )
-            # Optional SMTP E-Mail notification: body JPEG ONLY (never face JPEG!)
+            # Optional SMTP E-Mail notification: body JPEG ONLY (KVKK face-blurred when enabled!)
             if level == "alarm" and self.config.email_sender and self.config.email_password and self.config.email_receiver:
                 send_email_alert_async(
                     self.config.email_sender,
@@ -3666,7 +3740,7 @@ class ShopliftingDetector:
                     self.config.smtp_server,
                     int(self.config.smtp_port or 587),
                     event,
-                    body_image_path=body_file,
+                    body_image_path=tg_body_file if tg_body_file.is_file() else body_file,
                     logger=self._logger,
                 )
 
@@ -3702,17 +3776,24 @@ class ShopliftingDetector:
             if (
                 ev_done.get("level", "alarm") == "alarm"
                 and ev_done.get("video_status") == "ready"
+                and time.time() >= self._telegram_muted_until
                 and self.config.telegram_bot_token
                 and self.config.telegram_chat_id
             ):
                 vp = Path(str(ev_done.get("video_path", "")))
                 if vp.is_file():
+                    send_vp = vp
+                    if kvkk_blur and head_norm is not None:
+                        tg_clip = vp.with_name(f"tg_{vp.name}")
+                        if create_kvkk_blurred_video(vp, tg_clip, head_norm):
+                            send_vp = tg_clip
                     send_telegram_video_async(
                         self.config.telegram_bot_token,
                         self.config.telegram_chat_id,
                         ev_done,
-                        vp,
+                        send_vp,
                         logger=self._logger,
+                        reply_markup=tg_markup,
                     )
 
         focus_norm: Optional[Tuple[float, float, float]] = None

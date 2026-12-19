@@ -17,6 +17,7 @@ param(
     [switch]$SkipFfmpeg,
     [string]$PythonVersion = "3.12.10",
     [string]$SignThumbprint = $env:GHOST_SIGN_THUMBPRINT,
+    [string]$SignSubject = $env:GHOST_SIGN_SUBJECT,
     [string]$SignPfxPath = $env:GHOST_SIGN_PFX_PATH,
     [string]$SignPfxPassword = $env:GHOST_SIGN_PFX_PASSWORD
 )
@@ -138,8 +139,25 @@ if (-not $SkipCloudflared -and -not (Test-Path $CfDst)) {
 }
 
 # ---------------------------------------------------------------------------
-# 5. Compile Inno Setup Installer -> dist\GhostDetection_Setup.exe
+# 5. Pre-sign Inner Binaries & Compile Inno Setup Installer -> dist\GhostDetection_Setup.exe
 # ---------------------------------------------------------------------------
+$hasSigningCert = [bool]($SignThumbprint -or $SignSubject -or $SignPfxPath)
+$signReleaseScript = Join-Path $PSScriptRoot "sign_release.ps1"
+
+if ($hasSigningCert -and (Test-Path $signReleaseScript)) {
+    Write-Host "`n[5a/5] Signing inner Windows binaries (core_engine, updater_service, GhostDetection, DLL)..." -ForegroundColor Yellow
+    $innerArgs = @{ InnerOnly = $true }
+    if ($SignPfxPath) {
+        $innerArgs["PfxPath"] = $SignPfxPath
+        if ($SignPfxPassword) { $innerArgs["PfxPassword"] = $SignPfxPassword }
+    } elseif ($SignThumbprint) {
+        $innerArgs["Thumbprint"] = $SignThumbprint
+    } elseif ($SignSubject) {
+        $innerArgs["SubjectName"] = $SignSubject
+    }
+    & $signReleaseScript @innerArgs
+}
+
 Write-Host "`n[5/5] Compiling Inno Setup installer..." -ForegroundColor Yellow
 $IsccCandidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
@@ -155,21 +173,28 @@ if (-not $Iscc) {
     throw "Inno Setup 6 (ISCC.exe) bulunamadi. https://jrsoftware.org/isdl.php adresinden kurun."
 }
 
-& $Iscc $IssPath
+$isccArgs = @()
+if ($hasSigningCert) {
+    # Pass certificate env vars so Inno Setup can sign both uninstaller and setup EXE
+    if ($SignThumbprint) { $env:GHOST_SIGN_THUMBPRINT = $SignThumbprint }
+    if ($SignSubject) { $env:GHOST_SIGN_SUBJECT = $SignSubject }
+    if ($SignPfxPath) { $env:GHOST_SIGN_PFX = $SignPfxPath }
+    if ($SignPfxPassword) { $env:GHOST_SIGN_PASSWORD = $SignPfxPassword }
+    $signCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$signReleaseScript`" -SingleTarget `$f"
+    $isccArgs += "/DEnableSignTool"
+    $isccArgs += "/Sghostsign=$signCmd"
+}
+$isccArgs += $IssPath
+
+& $Iscc @isccArgs
 if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
 
 $SetupExe = Join-Path $DistDir "GhostDetection_Setup.exe"
 if (-not (Test-Path $SetupExe)) { throw "Expected installer not produced: $SetupExe" }
 
-# Optional Authenticode signing when certificate is provided
-if ($SignThumbprint -or $SignPfxPath) {
-    Write-Host "Signing installer via scripts\sign.ps1..." -ForegroundColor Yellow
-    $signScript = Join-Path $PSScriptRoot "sign.ps1"
-    if ($SignPfxPath) {
-        & $signScript -Target $SetupExe -PfxPath $SignPfxPath -PfxPassword $SignPfxPassword
-    } else {
-        & $signScript -Target $SetupExe -Thumbprint $SignThumbprint
-    }
+if ($hasSigningCert -and (Test-Path $signReleaseScript)) {
+    Write-Host "Verifying Authenticode signatures on all binaries & setup..." -ForegroundColor Cyan
+    & $signReleaseScript -VerifyOnly
 }
 
 $sizeMb = [Math]::Round((Get-Item $SetupExe).Length / 1MB, 1)

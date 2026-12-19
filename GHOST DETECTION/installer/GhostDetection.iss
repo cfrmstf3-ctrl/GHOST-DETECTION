@@ -8,6 +8,14 @@ AppId={{8D4F6C21-9A2B-4E11-8B5E-77C0A12E9F01}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
+AppSupportURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
+AppUpdatesURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
+VersionInfoVersion=2.3.0.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Kurulum Paketi
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -24,6 +32,10 @@ CloseApplications=force
 RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef EnableSignTool
+SignTool=ghostsign
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
@@ -94,6 +106,7 @@ Source: "..\ai_engine\skeleton_stgcn.py"; DestDir: "{app}\ai_engine"; Flags: ign
 Source: "..\ai_engine\skeleton_temporal.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\store_calibrator.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\system_setup.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\telegram_bot.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\incident_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\mobile_bridge.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\ops_scheduler.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion

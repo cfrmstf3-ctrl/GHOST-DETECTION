@@ -8,6 +8,9 @@ clothing HSV color histograms + short session time window (<= 25 min).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import base64
+import hashlib
+import html as _html
 import io
 import json
 from pathlib import Path
@@ -273,8 +276,178 @@ class IncidentCaseManager:
             )
         return out
 
+    @staticmethod
+    def _sha256_bytes(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    @classmethod
+    def _build_printable_tutanak_html(
+        cls,
+        title_id: str,
+        store_name: str,
+        created_str: str,
+        last_str: str,
+        cameras: List[str],
+        claimed_by: str,
+        status_str: str,
+        events: List[Dict[str, Any]],
+        sha_rows: List[Tuple[str, str, int]],
+    ) -> str:
+        esc = _html.escape
+        generated_utc = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M:%S UTC")
+        ev_rows_html = []
+        thumbs_html = []
+        for idx, al in enumerate(events, start=1):
+            aid = str(al.get("id", ""))
+            ev_rows_html.append(
+                f"<tr><td>{idx}</td><td><code>{esc(aid)}</code></td><td>{esc(str(al.get('timestamp', '')))}</td>"
+                f"<td>{esc(str(al.get('camera_name', '')))}</td><td>%{esc(str(al.get('confidence', 0)))}</td>"
+                f"<td>{esc(str(al.get('status', 'pending')))}</td><td>{esc(str(al.get('reason', '')))}</td></tr>"
+            )
+            p_img = Path(str(al.get("suspect_image_path", "") or ""))
+            if p_img.is_file():
+                try:
+                    b64 = base64.b64encode(p_img.read_bytes()).decode("ascii")
+                    thumbs_html.append(
+                        f"<figure style='display:inline-block;margin:6px;border:1px solid #cbd5e1;padding:6px;border-radius:6px;max-width:260px'>"
+                        f"<img src='data:image/jpeg;base64,{b64}' style='max-width:240px;max-height:220px;display:block;border-radius:4px'>"
+                        f"<figcaption style='font-size:11px;color:#334155;margin-top:4px'>#{idx} · {esc(str(al.get('camera_name', '')))} · {esc(str(al.get('timestamp', '')))}</figcaption></figure>"
+                    )
+                except OSError:
+                    pass
+
+        sha_html = "".join(
+            f"<tr><td><code>{esc(fname)}</code></td><td>{fsize:,} bayt</td><td style='font-family:monospace;font-size:11px;word-break:break-all'>{esc(fhash)}</td></tr>"
+            for fname, fhash, fsize in sha_rows
+        )
+        return f"""<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>Ghost Detection Pro — Resmi Vaka Tutanağı ({esc(title_id)})</title>
+  <style>
+    body {{ font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 960px; margin: 24px auto; padding: 0 18px; line-height: 1.45; }}
+    .hdr {{ display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:12px; margin-bottom:16px; }}
+    h1 {{ font-size: 20px; margin: 0 0 4px; }}
+    h2 {{ font-size: 15px; margin: 18px 0 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }}
+    .meta {{ display:grid; grid-template-columns: repeat(2, 1fr); gap: 8px 18px; background:#f8fafc; border:1px solid #e2e8f0; padding:12px; border-radius:6px; font-size:13px; }}
+    table {{ width:100%; border-collapse:collapse; font-size:12.5px; margin-top:6px; }}
+    th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; vertical-align:top; }}
+    th {{ background:#f1f5f9; }}
+    .note {{ background:#fefce8; border:1px solid #fde047; padding:10px 12px; border-radius:6px; font-size:12px; margin:14px 0; }}
+    .sigs {{ display:grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 32px; font-size: 12.5px; }}
+    .sig-box {{ border-top: 1px solid #334155; padding-top: 6px; text-align: center; min-height: 54px; }}
+    @media print {{ .no-print {{ display:none; }} body {{ margin:0; }} }}
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>GHOST DETECTION PRO — RESMİ VAKA KANIT TUTANAĞI</h1>
+      <div style="font-size:12.5px;color:#475569">Vaka / Olay No: <b>{esc(title_id)}</b> &nbsp;|&nbsp; Oluşturma: {esc(generated_utc)}</div>
+    </div>
+    <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:#0f172a;color:#fff;border:0;border-radius:6px;cursor:pointer;font-weight:bold">Yazdır / PDF Kaydet</button>
+  </div>
+
+  <div class="meta">
+    <div><b>Mağaza Adı:</b> {esc(store_name)}</div>
+    <div><b>Vaka Durumu:</b> {esc(status_str)}</div>
+    <div><b>İlk Hareket:</b> {esc(created_str)}</div>
+    <div><b>Son Hareket:</b> {esc(last_str)}</div>
+    <div><b>İlgili Kameralar:</b> {esc(', '.join(cameras) or '—')}</div>
+    <div><b>İlgilenen Personel:</b> {esc(claimed_by or 'Belirtilmedi')}</div>
+  </div>
+
+  <h2>1. Olay Kronolojisi</h2>
+  <table>
+    <thead><tr><th>#</th><th>Olay ID</th><th>Tarih / Saat</th><th>Kamera</th><th>AI Güven</th><th>Durum</th><th>Tespit Açıklaması</th></tr></thead>
+    <tbody>{''.join(ev_rows_html)}</tbody>
+  </table>
+
+  <h2>2. Olay Anı Kanıt Görüntüleri</h2>
+  <div>{''.join(thumbs_html) or '<p style="font-size:12.5px;color:#64748b">Görüntü dosyası ZIP içerisinde yer almaktadır.</p>'}</div>
+
+  <h2>3. Kriptografik Kanıt Bütünlüğü (SHA-256)</h2>
+  <table>
+    <thead><tr><th>ZIP İçi Dosya Adı</th><th>Boyut</th><th>SHA-256 Özet (Değiştirilmezlik İmzası)</th></tr></thead>
+    <tbody>{sha_html or '<tr><td colspan="3">Medya dosyası bulunamadı.</td></tr>'}</tbody>
+  </table>
+
+  <div class="note">
+    <b>Yasal Bilgilendirme (KVKK &amp; Delil Bütünlüğü):</b> Ghost Detection Pro yarı otomatik bir perakende kayıp önleme uyarı aracıdır.
+    Bu tutanakla birlikte teslim edilen MP4 ve JPEG kayıtları mağaza bilgisayarında yerel olarak üretilmiştir; dosyaların orijinalliği yukarıdaki
+    SHA-256 özet değerleriyle doğrulanabilir. Hukuki değerlendirme yetkili kolluk ve adli mercilere aittir.
+  </div>
+
+  <div class="sigs">
+    <div class="sig-box"><b>Mağaza Yetkilisi</b><br>Ad Soyad / İmza / Kaşe</div>
+    <div class="sig-box"><b>Güvenlik / İlgilenen Personel</b><br>Ad Soyad / İmza</div>
+    <div class="sig-box"><b>Teslim Alan Yetkili / Kolluk</b><br>Ad Soyad / Sicil / İmza</div>
+  </div>
+</body>
+</html>"""
+
+    def _package_events_zip(
+        self,
+        title_id: str,
+        store_name: str,
+        created_str: str,
+        last_str: str,
+        cameras: List[str],
+        claimed_by: str,
+        status_str: str,
+        events: List[Dict[str, Any]],
+    ) -> bytes:
+        buf = io.BytesIO()
+        lines = [
+            f"GHOST DETECTION PRO — VAKA KANIT DOSYASI ({title_id})",
+            f"Magaza: {store_name}",
+            f"Olusturma: {created_str}  |  Son Hareket: {last_str}",
+            f"Kameralar: {', '.join(cameras)}",
+            f"Ilgilenen Personel: {claimed_by or 'Belirtilmedi'}",
+            f"Vaka Durumu: {status_str}",
+            f"Toplam Olay Sayisi: {len(events)}",
+            "-" * 64,
+            "NOT: Ghost Detection Pro yari otomatik bir uyari aracidir; hukuki degerlendirme yetkili mercilere aittir.",
+            "-" * 64,
+        ]
+        sha_rows: List[Tuple[str, str, int]] = []
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, al in enumerate(events, start=1):
+                aid = str(al.get("id", ""))
+                lines.append(
+                    f"[{idx}] ID={aid} | {al.get('timestamp', '')} | {al.get('camera_name', '')} | "
+                    f"Guven=%{al.get('confidence', 0)} | Durum={al.get('status', '')} | {al.get('reason', '')}"
+                )
+                for key, arcname in (
+                    ("suspect_image_path", f"{idx:02d}_odak_foto_{aid}.jpg"),
+                    ("full_frame_path", f"{idx:02d}_tam_kare_{aid}.jpg"),
+                    ("video_path", f"{idx:02d}_kanit_video_{aid}.mp4"),
+                ):
+                    p = Path(str(al.get(key, "") or ""))
+                    if p.is_file():
+                        raw_bytes = p.read_bytes()
+                        zf.writestr(arcname, raw_bytes)
+                        sha_rows.append((arcname, self._sha256_bytes(raw_bytes), len(raw_bytes)))
+            sha_txt = "\n".join(f"{h}  {fn} ({sz} bytes)" for fn, h, sz in sha_rows) or "# Medya bulunamadi"
+            zf.writestr("SHA256_BUTUNLUK_IMZALARI.txt", (sha_txt + "\n").encode("utf-8"))
+            zf.writestr("vaka_tutanagi.txt", "\n".join(lines).encode("utf-8"))
+            html_doc = self._build_printable_tutanak_html(
+                title_id=title_id,
+                store_name=store_name,
+                created_str=created_str,
+                last_str=last_str,
+                cameras=cameras,
+                claimed_by=claimed_by,
+                status_str=status_str,
+                events=events,
+                sha_rows=sha_rows,
+            )
+            zf.writestr("RESMI_VAKA_TUTANAGI.html", html_doc.encode("utf-8"))
+        return buf.getvalue()
+
     def build_case_zip(self, case_id: str, alerts_history: List[Dict[str, Any]], store_name: str = "Mağaza") -> Optional[bytes]:
-        """Bundle all grouped clips, Oxania focus snapshots, and Turkish incident log into 1 ZIP."""
+        """Bundle all grouped clips, snapshots, SHA-256 hashes, and printable Turkish Tutanak HTML into 1 ZIP."""
         with self._lock:
             c = self._state["cases"].get(case_id)
             if c is None:
@@ -283,31 +456,35 @@ class IncidentCaseManager:
             alert_ids = list(c.get("alert_ids", []))
 
         by_id = {str(a.get("id", "")): a for a in alerts_history}
-        buf = io.BytesIO()
-        lines = [
-            f"GHOST DETECTION PRO — VAKA KANIT DOSYASI ({case_id})",
-            f"Magaza: {store_name}",
-            f"Olusturma: {c_copy.get('created_str', '')}  |  Son Hareket: {c_copy.get('last_str', '')}",
-            f"Kameralar: {', '.join(c_copy.get('cameras', []))}",
-            f"Ilgilenen Personel: {c_copy.get('claimed_by') or 'Belirtilmedi'}",
-            f"Vaka Durumu: {c_copy.get('status', 'open')}",
-            f"Toplam Olay Sayisi: {len(alert_ids)}",
-            "-" * 64,
-            "NOT: Ghost Detection Pro yari otomatik bir uyari aracidir; hukuki degerlendirme yetkili mercilere aittir.",
-            "-" * 64,
-        ]
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for idx, aid in enumerate(alert_ids, start=1):
-                al = by_id.get(aid)
-                if not al:
-                    continue
-                lines.append(
-                    f"[{idx}] ID={aid} | {al.get('timestamp', '')} | {al.get('camera_name', '')} | "
-                    f"Guven=%{al.get('confidence', 0)} | Durum={al.get('status', '')} | {al.get('reason', '')}"
-                )
-                for key, prefix in (("suspect_image_path", f"{idx:02d}_odak_foto_{aid}.jpg"), ("video_path", f"{idx:02d}_kanit_video_{aid}.mp4")):
-                    p = Path(str(al.get(key, "") or ""))
-                    if p.is_file():
-                        zf.write(str(p), arcname=prefix)
-            zf.writestr("vaka_tutanagi.txt", "\n".join(lines).encode("utf-8"))
-        return buf.getvalue()
+        events = [by_id[aid] for aid in alert_ids if aid in by_id]
+        return self._package_events_zip(
+            title_id=case_id,
+            store_name=store_name,
+            created_str=str(c_copy.get("created_str", "")),
+            last_str=str(c_copy.get("last_str", "")),
+            cameras=list(c_copy.get("cameras", [])),
+            claimed_by=str(c_copy.get("claimed_by", "")),
+            status_str=str(c_copy.get("status", "open")),
+            events=events,
+        )
+
+    def build_alert_zip(self, alert_id: str, alerts_history: List[Dict[str, Any]], store_name: str = "Mağaza") -> Optional[bytes]:
+        """Build a 1-click official evidence ZIP for a single alert (or its parent case if grouped)."""
+        al = next((a for a in alerts_history if str(a.get("id", "")) == str(alert_id)), None)
+        if al is None:
+            return None
+        cid = str(al.get("case_id") or "")
+        if cid:
+            z = self.build_case_zip(cid, alerts_history, store_name=store_name)
+            if z:
+                return z
+        return self._package_events_zip(
+            title_id=f"OLAY-{alert_id}",
+            store_name=store_name,
+            created_str=str(al.get("timestamp", "")),
+            last_str=str(al.get("timestamp", "")),
+            cameras=[str(al.get("camera_name", "Kamera 1"))],
+            claimed_by=str(al.get("claimed_by", "")),
+            status_str=str(al.get("status", "pending")),
+            events=[al],
+        )

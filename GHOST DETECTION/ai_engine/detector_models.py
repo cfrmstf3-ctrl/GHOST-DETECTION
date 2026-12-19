@@ -95,6 +95,9 @@ class DetectorConfig:
     clip_fps: int = 8
     alerts_dir: str = ""
     save_face_crops: bool = False
+    kvkk_blur_faces: bool = True
+    tamper_alert_enabled: bool = True
+    auto_low_light: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     ad_telegram_footer: str = ""

@@ -67,6 +67,23 @@ async def get_alert_detail(alert_id: str):
     return {"ok": True, "alert": al}
 
 
+@router.get("/alerts/{alert_id}/export.zip")
+async def api_export_alert_zip(alert_id: str, request: Request):
+    """1-click official Turkish Police/Legal evidence bundle (.zip) for any alert."""
+    if state.detector is None:
+        return JSONResponse({"ok": False}, status_code=503)
+    store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
+    zbytes = state.detector.incidents.build_alert_zip(alert_id, state.detector.alerts_history, store_name=store_name)
+    if not zbytes:
+        return JSONResponse({"ok": False, "error": "Olay bulunamadi"}, status_code=404)
+    state.audit(request, "alert.export_zip", target=alert_id, summary="Resmi kanit ve tutanak ZIP indirildi")
+    return Response(
+        content=zbytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="olay_{alert_id}_tutanak_kanit.zip"'},
+    )
+
+
 @router.post("/alerts/{alert_id}/claim")
 async def alert_claim(alert_id: str, payload: ClaimPayload, request: Request):
     if state.detector is None:

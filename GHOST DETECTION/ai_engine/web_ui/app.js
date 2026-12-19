@@ -296,7 +296,7 @@ function renderInspector(alertId) {
         <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
         <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
       </div>
-      ${a.case_id ? `<div style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn btn-primary btn-sm" href="/api/cases/${encodeURIComponent(a.case_id)}/export.zip">Kanıt ZIP İndir</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Polis Tutanağı (PDF)</a></div>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn btn-primary btn-sm" href="${a.case_id ? `/api/cases/${encodeURIComponent(a.case_id)}/export.zip` : `/alerts/${encodeURIComponent(a.id)}/export.zip`}">Resmi Kanıt &amp; Tutanak ZIP</a>${a.case_id ? `<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Polis Tutanağı (PDF)</a>` : ''}</div>
     </div>
 
     <div class="grid-2" style="margin-bottom:14px">

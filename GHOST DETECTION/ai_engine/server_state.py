@@ -42,6 +42,7 @@ class ServerRuntimeState:
         self.ops_scheduler: Optional[EdgeOpsScheduler] = None
         self.tunnel_mgr: Optional[CloudflareTunnelManager] = None
         self.firebase_bridge: Optional[FirebasePushBridge] = None
+        self.telegram_bot: Any = None
         self.rbac: Optional[RBACAuditManager] = None
         self.license_ledger: Optional[LicenseLedger] = None
         self.backup_mgr: Optional[BackupRestoreManager] = None
@@ -157,6 +158,9 @@ class ServerRuntimeState:
             clip_fps=int(saved.get("clip_fps", 8)),
             jpeg_quality=60,
             save_face_crops=bool(saved.get("save_face_crops", False)),
+            kvkk_blur_faces=bool(saved.get("kvkk_blur_faces", True)),
+            tamper_alert_enabled=bool(saved.get("tamper_alert_enabled", True)),
+            auto_low_light=bool(saved.get("auto_low_light", True)),
             telegram_bot_token=str(saved.get("telegram_bot_token", "")),
             telegram_chat_id=str(saved.get("telegram_chat_id", "")),
             ad_telegram_footer=(

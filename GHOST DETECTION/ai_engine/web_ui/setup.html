@@ -137,12 +137,13 @@
       </div>
     </section>
 
-    <!-- 4. Mağaza bölgeleri -->
+    <!-- 4. Mağaza bölgeleri (İsteğe Bağlı) -->
     <section class="card" id="step4" style="display:none">
-      <h2 class="card-title">Mağaza bölgeleri</h2>
-      <div class="card-sub" style="margin-bottom:14px">Her kamerada ürünlerin bulunduğu <b>rafı</b> işaretleyin (zorunlu): uyarılar yalnızca raf önündeki hareketler için verilir ve sistem bu bölgeyi yüksek çözünürlükte ayrıca tarar. Kamera kasayı veya mağaza çıkışını görüyorsa <b>kasa</b> ve <b>çıkış</b> bölgelerini de çizin: raftan ürün alıp kasaya uğramadan çıkışa giden kişi için ayrıca uyarı verilir. Görüntü üzerinde bölgenin köşelerine sırayla tıklayın (en az 3 nokta).</div>
+      <h2 class="card-title">Mağaza bölgeleri <span class="pill" style="font-size:0.75rem;vertical-align:middle">İsteğe bağlı</span></h2>
+      <div class="card-sub" style="margin-bottom:14px">Raf çizmek <b>zorunlu değildir</b> — doğrudan devam ederseniz kameranın gördüğü tüm alan otomatik izlenir. Yalnızca isterseniz kasiyer/personel alanını <b>Dışla</b> olarak veya belirli bir rafı ekstra yüksek çözünürlüklü izlemek için işaretleyebilirsiniz (en az 3 nokta).</div>
       <div class="choice-row" role="radiogroup" aria-label="Bölge türü" style="margin-bottom:12px">
-        <button type="button" class="choice selected" data-zone-kind="shelf" role="radio" aria-checked="true">Raf<small>Zorunlu</small></button>
+        <button type="button" class="choice selected" data-zone-kind="exclude" role="radio" aria-checked="true">Kasiyer / Yasak<small>İsteğe bağlı</small></button>
+        <button type="button" class="choice" data-zone-kind="shelf" role="radio" aria-checked="false">Raf (Özel Odak)<small>İsteğe bağlı</small></button>
         <button type="button" class="choice" data-zone-kind="cashier" role="radio" aria-checked="false">Kasa<small>Görüyorsa</small></button>
         <button type="button" class="choice" data-zone-kind="exit" role="radio" aria-checked="false">Çıkış<small>Görüyorsa</small></button>
       </div>
@@ -169,35 +170,52 @@
       </div>
     </section>
 
-    <!-- 5. Personel telefonları -->
+    <!-- 5. Telegram Bildirim ve Komuta Merkezi -->
     <section class="card" id="step5" style="display:none">
       <div class="card-head">
         <div>
-          <h2 class="card-title">Personel telefonları</h2>
-          <div class="card-sub">Uyarıları telefonda almak için Ghost Detection uygulamasında bu kodu okutun. Kod tek kullanımlıktır; her telefon için yeni kod otomatik üretilir.</div>
+          <h2 class="card-title">Telegram Bildirim &amp; Komuta Merkezi</h2>
+          <div class="card-sub">Anlık fotoğraf, 10 sn MP4 klip ve etkileşimli butonlar (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) tamamen ücretsiz Telegram üzerinden çalışır. Port açmanız gerekmez.</div>
         </div>
-        <span class="pill" id="wTunnelBadge">Uzaktan erişim kontrol ediliyor</span>
+        <span class="pill" id="wTgBadge">Bağlantı bekleniyor</span>
       </div>
-      <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
-        <div class="qr-box"><canvas id="wQrCanvas" width="220" height="220"></canvas></div>
-        <div style="flex:1;min-width:260px">
+
+      <div style="display:grid;grid-template-columns:1fr;gap:14px;margin-top:8px">
+        <div class="banner banner-info" style="font-size:0.88rem">
+          <span><b>20 Saniyede Bağla:</b> 1) Telegram'da <b>@BotFather</b>'dan bot token alın ve aşağıya yapıştırın. 2) Botunuza <b>/start</b> yazın (veya mağaza grubunuza ekleyin). 3) <b>Chat ID'yi Otomatik Bul</b> butonuna basın!</span>
+        </div>
+
+        <div class="grid-2" style="gap:12px;align-items:end">
           <div class="field">
-            <label>Eşleştirme bağlantısı</label>
-            <div class="code-box" id="wMobUrl" style="font-size:0.8rem">—</div>
+            <label for="wTgToken">Telegram Bot Token</label>
+            <input class="input" id="wTgToken" type="password" placeholder="123456789:AAH..." autocomplete="off" style="font-family:var(--mono);font-size:0.85rem">
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-sm" id="btnCopyRemoteLink">Bağlantıyı kopyala</button>
-            <button class="btn btn-ghost btn-sm" id="btnStartTunnel" style="display:none">Uzaktan erişimi aç</button>
-          </div>
-          <div class="kpi" style="margin-top:14px">
-            <div class="kpi-label">Eşleşen telefon</div>
-            <div class="kpi-val" id="wDevCount">0</div>
+          <div class="field">
+            <label for="wTgChatId">Telegram Chat ID (Kişi veya Mağaza Grubu)</label>
+            <div style="display:flex;gap:8px">
+              <input class="input" id="wTgChatId" placeholder="-1001234567890" autocomplete="off" style="font-family:var(--mono);font-size:0.85rem;flex:1">
+              <button type="button" class="btn btn-sm" id="btnDiscoverChatId">Chat ID'yi Otomatik Bul</button>
+            </div>
           </div>
         </div>
+
+        <div id="wTgChatList" style="display:none;gap:8px;flex-wrap:wrap"></div>
+
+        <label style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);cursor:pointer">
+          <input type="checkbox" id="wKvkkBlur" checked style="width:18px;height:18px">
+          <span style="font-size:0.9rem"><b>KVKK Yüz Bulanıklaştırma (Önerilen):</b> Telegram'a gönderilen fotoğraf ve 10 sn kliplerde müşteri yüzlerini otomatik bulanıklaştır. Orijinal net kanıt yalnızca bu mağaza bilgisayarında saklanır.</span>
+        </label>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn btn-primary" id="btnSaveTestTg">Kaydet ve Test Bildirimi Gönder</button>
+          <span class="card-sub" id="wTgCmdHint">Grup komutları: <code>/durum</code> · <code>/ozet</code> · <code>/sustur 30</code> · <code>/ac</code></span>
+        </div>
+        <div id="step5Msg"></div>
       </div>
+
       <div class="wiz-actions">
         <button class="btn btn-ghost" data-go="4">Geri</button>
-        <button class="btn btn-primary btn-lg" id="btnFinishSetup">Kurulumu tamamla</button>
+        <button class="btn btn-primary btn-lg" id="btnFinishSetup">Kurulumu tamamla ve izlemeye başla</button>
       </div>
     </section>
   </div>
@@ -465,8 +483,8 @@
     };
 
     /* ---------- Step 4: shelf zones ---------- */
-    let shelfCams = [], shelfSaved = {}, zonesSaved = {}, shelfCur = '', shelfPts = [], zoneKind = 'shelf';
-    const ZONE_LABEL = { shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış' };
+    let shelfCams = [], shelfSaved = {}, zonesSaved = {}, shelfCur = '', shelfPts = [], zoneKind = 'exclude';
+    const ZONE_LABEL = { exclude: 'Yasak/Personel', shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış' };
     function savedPoly(cam, kind) {
       if (kind === 'shelf') {
         const v = shelfSaved[cam];
@@ -500,7 +518,7 @@
       $('shelfCamList').innerHTML = shelfCams.length ? shelfCams.map(n => `
         <button type="button" class="sector-card ${n === shelfCur ? 'selected' : ''}" data-cam="${esc(n)}" style="width:100%;margin-bottom:6px">
           <div style="font-weight:600">${esc(n)}</div>
-          <div class="card-sub">${['shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPoly(n, k).length ? 'var' : 'yok'}`).join(', ')}</div>
+          <div class="card-sub">${['exclude', 'shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPoly(n, k).length ? 'var' : 'yok'}`).join(' · ')}</div>
         </button>`).join('') : '<div class="card-sub">Bağlı kamera yok.</div>';
       $('shelfCamList').querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => selectShelfCam(b.dataset.cam); });
     }
@@ -523,7 +541,7 @@
       const ctx = cv.getContext('2d');
       ctx.clearRect(0, 0, cv.width, cv.height);
       if (!shelfPts.length) { $('shelfPtsInfo').textContent = '0 nokta'; return; }
-      const col = { shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] }[zoneKind];
+      const col = { exclude: [168, 85, 247], shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] }[zoneKind] || [217, 162, 27];
       ctx.strokeStyle = `rgb(${col})`; ctx.fillStyle = `rgba(${col},0.18)`; ctx.lineWidth = 2;
       ctx.beginPath();
       shelfPts.forEach(([x, y], i) => { const px = x * cv.width, py = y * cv.height; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
@@ -557,45 +575,80 @@
     };
     $('btnStep4Next').onclick = () => {
       const missing = shelfCams.filter(n => !savedPoly(n, 'shelf').length);
-      if (missing.length) {
-        // Without a shelf zone every passer-by is analysed, which is the main source of false alarms.
-        banner('step4Msg', 'error', `Raf bölgesi çizilmeyen kameralar: ${missing.join(', ')}. Her kamerada rafı işaretleyin; rafı görmeyen bir kamerayı önceki adımdan kaldırabilirsiniz.`);
-        selectShelfCam(missing[0]);
-        return;
-      }
+      // Raf çizimi isteğe bağlıdır; çizmeden devam edilirse tüm kamera görüntüsü otomatik izlenir.
+      banner('step4Msg', '', '');
       goStep(5);
     };
 
-    /* ---------- Step 5 ---------- */
+    /* ---------- Step 5: Telegram 20-Saniye Kurulum ---------- */
     async function refreshMobileStep() {
-      const r = await api('/api/devices');
-      const d = r.data;
-      const tun = d.tunnel || {};
-      const badge = $('wTunnelBadge');
-      $('btnStartTunnel').style.display = tun.running ? 'none' : 'inline-flex';
-      if (tun.running && tun.public_url) {
-        badge.className = 'pill pill-green'; badge.textContent = 'Uzaktan erişim açık';
-      } else if (tun.running) {
-        badge.className = 'pill pill-cyan'; badge.textContent = 'Uzaktan erişim adresi alınıyor';
-        setTimeout(refreshMobileStep, 2000);
+      const [cfgRes, stRes] = await Promise.all([api('/config'), api('/api/telegram/status')]);
+      const cfg = cfgRes.data || {};
+      const st = stRes.data || {};
+      if (cfg.telegram_chat_id && !$('wTgChatId').value) $('wTgChatId').value = cfg.telegram_chat_id;
+      if ($('wKvkkBlur')) $('wKvkkBlur').checked = cfg.kvkk_blur_faces !== false;
+      const badge = $('wTgBadge');
+      if (st.configured) {
+        badge.className = 'pill pill-green';
+        badge.textContent = 'Telegram bağlı ve hazır';
       } else {
-        badge.className = 'pill pill-amber'; badge.textContent = 'Yalnızca mağaza Wi-Fi\'ı';
+        badge.className = 'pill pill-amber';
+        badge.textContent = 'İsteğe bağlı — henüz bağlanmadı';
       }
-      currentMobileUrl = d.mobile_url || '';
-      $('wMobUrl').textContent = currentMobileUrl || '—';
-      $('wDevCount').textContent = d.device_count || 0;
-      if (currentMobileUrl && window.drawQrCode) window.drawQrCode($('wQrCanvas'), currentMobileUrl);
     }
-    $('btnStartTunnel').onclick = async () => {
-      const r = await postJson('/api/tunnel/start', {});
-      toast(r.data.ok ? 'Uzaktan erişim açılıyor.' : (r.data.tunnel?.error || 'Uzaktan erişim açılamadı.'));
-      setTimeout(refreshMobileStep, 2200);
+
+    $('btnDiscoverChatId').onclick = async () => {
+      const tok = ($('wTgToken').value || '').trim();
+      banner('step5Msg', 'info', 'Telegram sohbetleri aranıyor...');
+      const r = await postJson('/api/telegram/discover-chat', { telegram_bot_token: tok });
+      const d = r.data || {};
+      if (!d.ok) {
+        banner('step5Msg', 'error', d.error || 'Sohbet bulunamadı.');
+        return;
+      }
+      if (d.chat_id) $('wTgChatId').value = d.chat_id;
+      const box = $('wTgChatList');
+      if ((d.chats || []).length > 1) {
+        box.style.display = 'flex';
+        box.innerHTML = d.chats.map(c =>
+          `<button type="button" class="btn btn-sm btn-ghost" data-pick-cid="${esc(c.chat_id)}">${esc(c.title)} (${esc(c.chat_id)})</button>`
+        ).join('');
+        box.querySelectorAll('[data-pick-cid]').forEach(btn => {
+          btn.onclick = () => { $('wTgChatId').value = btn.dataset.pickCid; toast('Chat ID seçildi.'); };
+        });
+      } else {
+        box.style.display = 'none';
+      }
+      banner('step5Msg', 'ok', `Bulundu! Bot: @${d.bot_username || 'bot'} • Chat ID: ${d.chat_id}. Şimdi "Kaydet ve Test Bildirimi Gönder" butonuna basın.`);
     };
-    $('btnCopyRemoteLink').onclick = async () => {
-      if (!currentMobileUrl) return;
-      try { await navigator.clipboard.writeText(currentMobileUrl); toast('Bağlantı kopyalandı. Tek kullanımlıktır ve 24 saat geçerlidir.'); } catch { toast('Kopyalanamadı.'); }
+
+    $('btnSaveTestTg').onclick = async () => {
+      const tok = ($('wTgToken').value || '').trim();
+      const cid = ($('wTgChatId').value || '').trim();
+      const blur = $('wKvkkBlur') ? $('wKvkkBlur').checked : true;
+      if (!cid) {
+        banner('step5Msg', 'error', 'Önce Chat ID girin veya "Chat ID\'yi Otomatik Bul" butonuna basın.');
+        return;
+      }
+      banner('step5Msg', 'info', 'Kaydediliyor ve test mesajı gönderiliyor...');
+      const sv = await postJson('/api/telegram/save', {
+        telegram_bot_token: tok,
+        telegram_chat_id: cid,
+        kvkk_blur_faces: blur,
+      });
+      if (!sv.ok || !sv.data.ok) {
+        banner('step5Msg', 'error', sv.data?.error || 'Ayarlar kaydedilemedi.');
+        return;
+      }
+      const ts = await postJson('/api/telegram/test', {});
+      if (ts.ok && ts.data.ok) {
+        banner('step5Msg', 'ok', 'Telegram bağlandı! Telefonunuza test bildirimi gönderildi.');
+        toast('Telegram testi başarılı!');
+        refreshMobileStep();
+      } else {
+        banner('step5Msg', 'error', ts.data?.error || 'Test mesajı gönderilemedi.');
+      }
     };
-    setInterval(() => { if ($('step5').style.display !== 'none') refreshMobileStep(); }, 5000);
 
     $('btnFinishSetup').onclick = async () => {
       await api('/api/setup/complete', { method: 'POST' });

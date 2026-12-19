@@ -282,3 +282,145 @@ def build_signal_timeline(
         "timestamp": ts_str,
     })
     return events
+
+
+# ---------------------------------------------------------------------------
+# Zero-Cost Pose-Based KVKK Face Blur (Telegram / External Share Privacy)
+# ---------------------------------------------------------------------------
+def estimate_head_box_pixels(
+    bbox: Tuple[int, int, int, int],
+    img_shape: Tuple[int, int],
+    crop_origin: Tuple[int, int] = (0, 0),
+    kps: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+) -> Optional[Tuple[int, int, int, int]]:
+    """Compute pixel head/face box using YOLO26n-Pose head keypoints (0..4) with bbox fallback.
+
+    Zero extra model inference cost (< 0.05 ms). Coordinates are returned in `img_shape` space.
+    """
+    ih, iw = img_shape[:2]
+    if ih <= 2 or iw <= 2:
+        return None
+    ox, oy = int(crop_origin[0]), int(crop_origin[1])
+    x1, y1, x2, y2 = int(bbox[0]) - ox, int(bbox[1]) - oy, int(bbox[2]) - ox, int(bbox[3]) - oy
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+
+    pts_x: List[float] = []
+    pts_y: List[float] = []
+    if kps is not None and len(kps) >= 5:
+        for idx in range(5):  # Nose, L-Eye, R-Eye, L-Ear, R-Ear
+            c = float(confs[idx]) if (confs is not None and idx < len(confs)) else 1.0
+            px, py = float(kps[idx][0]) - ox, float(kps[idx][1]) - oy
+            if c >= 0.12 and (px > 0.5 or py > 0.5):
+                pts_x.append(px)
+                pts_y.append(py)
+
+    if pts_x and pts_y:
+        cx = sum(pts_x) / len(pts_x)
+        cy = sum(pts_y) / len(pts_y)
+        span_x = max(pts_x) - min(pts_x)
+        span_y = max(pts_y) - min(pts_y)
+        rad = max(span_x * 0.95, span_y * 1.15, bw * 0.20, bh * 0.095, 16.0)
+        hx1 = int(max(0, round(cx - rad)))
+        hy1 = int(max(0, round(cy - rad * 1.15)))
+        hx2 = int(min(iw, round(cx + rad)))
+        hy2 = int(min(ih, round(cy + rad * 1.05)))
+    else:
+        # Fallback: upper-center 24% of the person bounding box
+        pad_side = int(bw * 0.16)
+        hx1 = int(max(0, x1 + pad_side))
+        hx2 = int(min(iw, x2 - pad_side))
+        hy1 = int(max(0, y1))
+        hy2 = int(min(ih, y1 + max(18, int(bh * 0.24))))
+
+    if hx2 - hx1 < 6 or hy2 - hy1 < 6:
+        return None
+    return (hx1, hy1, hx2, hy2)
+
+
+def blur_faces_for_kvkk(
+    img: np.ndarray,
+    bbox: Optional[Tuple[int, int, int, int]] = None,
+    crop_origin: Tuple[int, int] = (0, 0),
+    kps: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+    head_boxes: Optional[List[Tuple[int, int, int, int]]] = None,
+) -> np.ndarray:
+    """Return a KVKK-safe copy of `img` with customer face/head regions strongly blurred."""
+    out = img.copy()
+    ih, iw = out.shape[:2]
+    boxes: List[Tuple[int, int, int, int]] = []
+    if head_boxes:
+        boxes.extend(head_boxes)
+    if bbox is not None:
+        hb = estimate_head_box_pixels(bbox, (ih, iw), crop_origin=crop_origin, kps=kps, confs=confs)
+        if hb is not None:
+            boxes.append(hb)
+
+    for hx1, hy1, hx2, hy2 in boxes:
+        x1 = max(0, min(iw - 1, int(hx1)))
+        y1 = max(0, min(ih - 1, int(hy1)))
+        x2 = max(x1 + 1, min(iw, int(hx2)))
+        y2 = max(y1 + 1, min(ih, int(hy2)))
+        roi = out[y1:y2, x1:x2]
+        rh, rw = roi.shape[:2]
+        if rh < 4 or rw < 4:
+            continue
+        # Pixelate + strong Gaussian blur so facial identity is irreversibly anonymized
+        small = cv2.resize(roi, (max(4, rw // 9), max(4, rh // 9)), interpolation=cv2.INTER_LINEAR)
+        mosaic = cv2.resize(small, (rw, rh), interpolation=cv2.INTER_NEAREST)
+        k = max(15, (min(rw, rh) // 2) | 1)
+        blurred = cv2.GaussianBlur(mosaic, (k, k), 0)
+        # Soft oval mask for clean commercial aesthetics
+        mask = np.zeros((rh, rw), dtype=np.uint8)
+        cv2.ellipse(mask, (rw // 2, rh // 2), (max(2, rw // 2), max(2, rh // 2)), 0, 0, 360, 255, -1)
+        out[y1:y2, x1:x2] = np.where(mask[:, :, None] > 0, blurred, roi)
+    return out
+
+
+def create_kvkk_blurred_video(
+    src_mp4: Path,
+    dst_mp4: Path,
+    head_norm: Optional[Tuple[float, float, float, float]],
+) -> bool:
+    """Write a fast KVKK face-masked MP4 copy for Telegram sharing while keeping original local MP4 intact."""
+    if not src_mp4.is_file() or head_norm is None:
+        return False
+    cap = cv2.VideoCapture(str(src_mp4))
+    if not cap.isOpened():
+        return False
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 8.0)
+        if fps <= 1.0 or fps > 60.0:
+            fps = 8.0
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        if w < 16 or h < 16:
+            return False
+        hx1 = int(max(0, min(w - 2, round(head_norm[0] * w))))
+        hy1 = int(max(0, min(h - 2, round(head_norm[1] * h))))
+        hx2 = int(max(hx1 + 2, min(w, round(head_norm[2] * w))))
+        hy2 = int(max(hy1 + 2, min(h, round(head_norm[3] * h))))
+        # Expand slightly to cover natural head sway across the 10-second clip
+        pad_x = max(12, int((hx2 - hx1) * 0.35))
+        pad_y = max(10, int((hy2 - hy1) * 0.25))
+        hbox = (max(0, hx1 - pad_x), max(0, hy1 - pad_y), min(w, hx2 + pad_x), min(h, hy2 + pad_y))
+
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(dst_mp4), fourcc, fps, (w, h))
+        if not writer.isOpened():
+            return False
+        wrote = 0
+        try:
+            while True:
+                ok, frm = cap.read()
+                if not ok or frm is None:
+                    break
+                writer.write(blur_faces_for_kvkk(frm, head_boxes=[hbox]))
+                wrote += 1
+        finally:
+            writer.release()
+        return wrote > 0 and dst_mp4.is_file() and dst_mp4.stat().st_size > 1024
+    finally:
+        cap.release()

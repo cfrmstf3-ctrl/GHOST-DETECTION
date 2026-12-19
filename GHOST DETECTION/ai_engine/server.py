@@ -46,6 +46,7 @@ from ops_scheduler import EdgeOpsScheduler
 from routers import admin_router, billing_router, health_router, incidents_router, setup_router
 from server_state import state
 from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware
+from telegram_bot import TelegramCommandBot
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
 from video_lab import VideoLabManager
@@ -199,8 +200,46 @@ async def lifespan(app: FastAPI):
         logger=state.logger,
     )
     state.ops_scheduler.start()
+
+    def _tg_claim(alert_id: str, actor: str) -> dict:
+        if state.detector is None:
+            return {}
+        claim = state.detector.incidents.claim_alert(alert_id, actor)
+        for item in state.detector.alerts_history:
+            if str(item.get("id", "")) == str(alert_id) or (claim.get("case_id") and item.get("case_id") == claim["case_id"]):
+                item["claimed_by"] = claim["claimed_by"]
+                item["claimed_at"] = claim["claimed_at"]
+        if state.loop_ref is not None:
+            asyncio.run_coroutine_threadsafe(state.broadcast_all({"type": "claim", "data": claim}), state.loop_ref)
+        return claim
+
+    def _tg_feedback(alert_id: str, verdict: str, reason: str = "") -> Optional[dict]:
+        if state.detector is None:
+            return None
+        res = state.detector.record_alert_feedback(alert_id, verdict, false_alarm_reason=reason)
+        if res is not None:
+            if state.loop_ref is not None:
+                asyncio.run_coroutine_threadsafe(
+                    state.broadcast_all({"type": "feedback", "id": alert_id, "status": res.get("status", ""), "false_alarm_reason": reason}),
+                    state.loop_ref,
+                )
+            state.auto_calibrate()
+        return res
+
+    state.telegram_bot = TelegramCommandBot(
+        get_config=lambda: state.config_store.load() if state.config_store else {},
+        get_detector=lambda: state.detector,
+        on_claim=_tg_claim,
+        on_feedback=_tg_feedback,
+        logger=state.logger,
+    )
+    if not no_auto:
+        state.telegram_bot.start()
+
     yield
     license_task.cancel()
+    if state.telegram_bot is not None:
+        state.telegram_bot.stop()
     if state.ops_scheduler is not None:
         state.ops_scheduler.stop()
     if state.tunnel_mgr is not None:

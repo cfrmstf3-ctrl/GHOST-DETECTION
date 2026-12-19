@@ -266,6 +266,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "sensitivity": 0.65,
     "sound_enabled": True,
     "save_face_crops": False,  # KVKK default: OFF
+    "kvkk_blur_faces": True,   # KVKK default: ON — blur customer faces in Telegram/external alerts; keep original on local PC
+    "tamper_alert_enabled": True,  # Alert when camera is covered, blacked out, or signal drops
+    "auto_low_light": True,        # Adaptive gamma+CLAHE lift only when scene luminance is genuinely dark
     "conf_threshold": 0.30,
     "nms_iou": 0.50,
     "agnostic_nms": True,
@@ -498,6 +501,7 @@ def send_telegram_alert_async(
     body_image_path: Optional[Path] = None,
     logger: Optional[logging.Logger] = None,
     ad_footer: str = "",
+    reply_markup: str = "",
 ) -> None:
     tok = str(bot_token or "").strip()
     cid = str(chat_id or "").strip()
@@ -505,10 +509,10 @@ def send_telegram_alert_async(
         return
 
     caption = (
-        f"Ghost Detection v{APP_VERSION} Alarm\n"
+        f"🚨 Ghost Detection v{APP_VERSION} Alarm\n"
         f"Saat: {event.get('timestamp', '')}\n"
         f"Kamera: {event.get('camera_name', '')}\n"
-        f"Guven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
+        f"Güven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
     )
     if str(ad_footer or "").strip():
         caption += f"\n\n{str(ad_footer).strip()[:160]}"
@@ -519,16 +523,22 @@ def send_telegram_alert_async(
 
             if body_image_path is not None and body_image_path.is_file():
                 url = f"https://api.telegram.org/bot{tok}/sendPhoto"
+                form_data: Dict[str, Any] = {"chat_id": cid, "caption": caption}
+                if reply_markup:
+                    form_data["reply_markup"] = reply_markup
                 with body_image_path.open("rb") as fh:
                     resp = requests.post(
                         url,
-                        data={"chat_id": cid, "caption": caption},
+                        data=form_data,
                         files={"photo": (body_image_path.name, fh, "image/jpeg")},
                         timeout=6.0,
                     )
             else:
                 url = f"https://api.telegram.org/bot{tok}/sendMessage"
-                resp = requests.post(url, json={"chat_id": cid, "text": caption}, timeout=6.0)
+                payload: Dict[str, Any] = {"chat_id": cid, "text": caption}
+                if reply_markup:
+                    payload["reply_markup"] = reply_markup
+                resp = requests.post(url, json=payload, timeout=6.0)
             if resp.status_code >= 400 and logger is not None:
                 logger.warning("Telegram bildirimi reddedildi (HTTP %s)", resp.status_code)
         except (OSError, ValueError, ImportError) as exc:
@@ -544,6 +554,7 @@ def send_telegram_video_async(
     event: Dict[str, Any],
     video_path: Path,
     logger: Optional[logging.Logger] = None,
+    reply_markup: str = "",
 ) -> None:
     """Send the finished 10-second evidence MP4 clip to Telegram asynchronously."""
     tok = str(bot_token or "").strip()
@@ -552,9 +563,9 @@ def send_telegram_video_async(
         return
 
     caption = (
-        f"Ghost Detection v{APP_VERSION} Olay Klibi\n"
+        f"🎬 Ghost Detection v{APP_VERSION} Olay Klibi\n"
         f"Saat: {event.get('timestamp', '')} | Kamera: {event.get('camera_name', '')}\n"
-        f"Guven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
+        f"Güven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
     )
 
     def _worker() -> None:
@@ -562,10 +573,13 @@ def send_telegram_video_async(
             import requests
 
             url = f"https://api.telegram.org/bot{tok}/sendVideo"
+            form_data: Dict[str, Any] = {"chat_id": cid, "caption": caption, "supports_streaming": "true"}
+            if reply_markup:
+                form_data["reply_markup"] = reply_markup
             with video_path.open("rb") as fh:
                 resp = requests.post(
                     url,
-                    data={"chat_id": cid, "caption": caption, "supports_streaming": "true"},
+                    data=form_data,
                     files={"video": (video_path.name, fh, "video/mp4")},
                     timeout=20.0,
                 )
@@ -574,6 +588,50 @@ def send_telegram_video_async(
         except (OSError, ValueError, ImportError) as exc:
             if logger is not None:
                 logger.warning("Telegram video klibi gonderilemedi: %s", redact_secrets(str(exc)))
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def send_telegram_tamper_async(
+    bot_token: str,
+    chat_id: str,
+    camera_name: str,
+    reason: str,
+    image_path: Optional[Path] = None,
+    logger: Optional[logging.Logger] = None,
+) -> None:
+    """Send urgent camera sabotage / blackout / signal-loss alert to Telegram."""
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or not cid:
+        return
+    ts_str = time.strftime("%d.%m.%Y %H:%M:%S")
+    text = (
+        f"🚨 KAMERA SABOTAJI / GÖRÜNTÜ KESİLDİ\n"
+        f"Kamera: {camera_name}\n"
+        f"Saat: {ts_str}\n"
+        f"Sebep: {reason}"
+    )
+
+    def _worker() -> None:
+        try:
+            import requests
+
+            if image_path is not None and image_path.is_file():
+                url = f"https://api.telegram.org/bot{tok}/sendPhoto"
+                with image_path.open("rb") as fh:
+                    requests.post(
+                        url,
+                        data={"chat_id": cid, "caption": text},
+                        files={"photo": (image_path.name, fh, "image/jpeg")},
+                        timeout=6.0,
+                    )
+            else:
+                url = f"https://api.telegram.org/bot{tok}/sendMessage"
+                requests.post(url, json={"chat_id": cid, "text": text}, timeout=6.0)
+        except (OSError, ValueError, ImportError) as exc:
+            if logger is not None:
+                logger.warning("Telegram sabotaj bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
 
     threading.Thread(target=_worker, daemon=True).start()
 

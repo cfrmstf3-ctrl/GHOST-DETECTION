@@ -20,6 +20,7 @@ from camera_discovery import discover_local_cameras, discover_onvif_cameras, pro
 from license_manager import evaluate_license_state
 from safety_monitor import valid_clock_time
 from server_state import state
+from telegram_bot import discover_telegram_chat_id
 from system_setup import (
     SECTOR_PRESETS,
     discover_network_cameras,
@@ -134,6 +135,9 @@ class PartialConfigPayload(BaseModel):
     sensitivity_tier: Optional[str] = None
     sound_enabled: Optional[bool] = None
     save_face_crops: Optional[bool] = None
+    kvkk_blur_faces: Optional[bool] = None
+    tamper_alert_enabled: Optional[bool] = None
+    auto_low_light: Optional[bool] = None
     conf_threshold: Optional[float] = None
     nms_iou: Optional[float] = None
     agnostic_nms: Optional[bool] = None
@@ -672,19 +676,74 @@ async def test_email(request: Request):
 class TelegramSavePayload(BaseModel):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    kvkk_blur_faces: Optional[bool] = None
+
+
+class TelegramDiscoverPayload(BaseModel):
+    telegram_bot_token: str = ""
+
+
+class TelegramMutePayload(BaseModel):
+    minutes: int = 30
+
+
+@router.post("/api/telegram/discover-chat")
+async def api_telegram_discover_chat(payload: TelegramDiscoverPayload):
+    """Auto-discover Telegram Chat ID from recent /start or group messages."""
+    tok = payload.telegram_bot_token.strip()
+    if not tok and state.config_store is not None:
+        tok = str(state.config_store.load().get("telegram_bot_token") or "").strip()
+    res = await asyncio.get_running_loop().run_in_executor(None, lambda: discover_telegram_chat_id(tok))
+    return res
+
+
+@router.get("/api/telegram/status")
+async def api_telegram_status():
+    if state.telegram_bot is not None:
+        return {"ok": True, **state.telegram_bot.status()}
+    cfg = state.config_store.load() if state.config_store else {}
+    tok = str(cfg.get("telegram_bot_token") or "").strip()
+    cid = str(cfg.get("telegram_chat_id") or "").strip()
+    return {
+        "ok": True,
+        "configured": bool(tok and cid),
+        "running": False,
+        "muted": False,
+        "mute_remaining_sec": 0,
+        "kvkk_blur_faces": bool(cfg.get("kvkk_blur_faces", True)),
+    }
+
+
+@router.post("/api/telegram/mute")
+async def api_telegram_mute(payload: TelegramMutePayload, request: Request):
+    mins = max(0, min(480, int(payload.minutes)))
+    until = 0.0
+    if state.telegram_bot is not None:
+        until = state.telegram_bot.set_mute_minutes(mins)
+    elif state.detector is not None and hasattr(state.detector, "set_telegram_muted_until"):
+        until = (time.time() + mins * 60.0) if mins > 0 else 0.0
+        state.detector.set_telegram_muted_until(until)
+    state.audit(request, "telegram.mute", summary=f"Telegram bildirim susturma: {mins} dk")
+    return {"ok": True, "muted": mins > 0, "minutes": mins, "muted_until": until}
 
 
 @router.post("/api/telegram/save")
 async def api_telegram_save(payload: TelegramSavePayload, request: Request):
     if state.config_store is None:
         return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
-    patch = {
-        "telegram_bot_token": payload.telegram_bot_token.strip(),
+    cur = state.config_store.load()
+    tok = payload.telegram_bot_token.strip() or str(cur.get("telegram_bot_token") or "").strip()
+    patch: Dict[str, Any] = {
+        "telegram_bot_token": tok,
         "telegram_chat_id": payload.telegram_chat_id.strip(),
     }
+    if payload.kvkk_blur_faces is not None:
+        patch["kvkk_blur_faces"] = bool(payload.kvkk_blur_faces)
     merged = state.config_store.merge_partial(patch)
     if state.detector is not None:
         state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+    if state.telegram_bot is not None and tok and patch["telegram_chat_id"] and not os.environ.get("GHOST_NO_AUTOSTART") == "1":
+        state.telegram_bot.start()
     state.audit(request, "telegram.save", summary="Telegram bildirim ayarlari kaydedildi")
     return {"ok": True, "config": ConfigStore.public_view(merged)}
 
