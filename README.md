@@ -51,13 +51,17 @@ Tüm rakamlar **gerçek CCTV videolarında canlı `ShopliftingDetector` boru hat
 
 ### 3. 50 Epoch Perakende Model Eğitimi ve Görülmemiş A/B Karşılaştırması
 
-68.657 etiketli perakende/CCTV görüntüsü üzerinde **50 epoch** eğitilen görsel tespit modeli (`mAP50 = %82,40`, `Precision = %83,26`, `Recall = %77,95`), eğitimde hiç kullanılmamış **127 görülmemiş video klibi** (`test_gorulmemis`, bkz. [night_trainer/integration_50epoch_report.json](night_trainer/integration_50epoch_report.json)) üzerinde ölçülmüştür:
+Sevk edilen model: 68.657 etiketli perakende/CCTV görüntüsü üzerinde **50 epoch** eğitilen **YOLO26n** (`5,3 MB`, doğrulama kümesinde `mAP50 = %81,58`, `Precision = %82,42`, `Recall = %76,76`; CPU `320px` ≈ `3,4 ms`, `480px` ≈ `6,0 ms`). Eğitimde hiç kullanılmamış **127 görülmemiş video klibi** (`test_gorulmemis`) üzerindeki A/B sonuçları ([night_trainer/ab_yolo26n_holdout_report.json](night_trainer/ab_yolo26n_holdout_report.json), 2026-12-19):
 
 | Model / Aşama | Görülmemiş Klip | F1 Skoru | Yakalama (Recall) | Kesinlik (Precision) | Yanlış Alarm (FPR) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Eski YOLO (`shoplifting_model`, 43 MB FP32) | 127 | `0.3913` | `%42,9` | `%36,0` | `%15,1` |
-| **Yeni 50 Epoch YOLO (`21,5 MB` FP16 OpenVINO)** | 127 | **`0.4348`** | **`%47,6`** | **`%40,0`** | **`%14,1`** |
-| **4 Katmanlı Birleşik Beyin (`YOLO + R(2+1)D + ST-GCN + Ensemble`)** | 127 | **`0.5455`** | **`%71,4`** | **`%44,1`** | `%17,9` |
+| 50 Epoch 22 MB ara aday (önceki modelden ince ayar, sevk edilmedi) | 127 | `0.4348` | `%47,6` | `%40,0` | `%14,1` |
+| **Sevk edilen 50 Epoch YOLO26n (`5,3 MB`)** | 127 | **`0.3429`** | **`%28,6`** | **`%42,9`** | **`%7,5`** |
+| **4 Katmanlı Birleşik Beyin — sevk edilen YOLO26n ile** | 127 | **`0.5185`** | **`%66,7`** | **`%42,4`** | `%17,9` |
+| 4 Katmanlı Birleşik Beyin — 22 MB aday ile (karşılaştırma) | 127 | `0.5455` | `%71,4` | `%44,1` | `%17,9` |
+
+> **Takas notu:** YOLO26n, 22 MB adaya göre CPU'da yaklaşık 4 kat hızlıdır; buna karşılık birleşik sistemde görülmemiş kliplerde yakalama `%71,4 → %66,7` düşer (yanlış alarm aynı). Multimodal ensemble 22 MB modelin özellikleriyle eğitildiği için YOLO26n özellikleriyle yeniden eğitilmesi farkı kapatabilir. Eşikler holdout üzerinde seçildiğinden bu değerler iyimser üst sınırdır.
 
 ### 4. Önceki Standart Veri Kümesi Ölçümleri ve Şeffaflık Notu
 
@@ -78,7 +82,7 @@ flowchart LR
     GUARD --> GATE["ROI Uyku/Uyanma Hareket Kapısı"]
     GATE --> POSE["1. YOLO26n-Pose OpenVINO (320px • 13.6 ms)\n17 Eklem + 60 FPS Çift El Gimbal Zoom + Zone-Zoom"]
     POSE --> RULE["Beden / Çanta / Raf Yörünge Kuralı\n+ Kasa/Çıkış Kuralı"]
-    POSE --> SHOP["2. 50-Epoch YOLO26n Shoplifting FP16 OpenVINO\n(68.657 Perakende Görüntüsü • %80.4+ mAP50)"]
+    POSE --> SHOP["2. 50-Epoch YOLO26n Shoplifting FP16 OpenVINO\n(68.657 Perakende Görüntüsü • %81,6 mAP50 • 5,3 MB)"]
     POSE --> STGCN["3a. ST-GCN İskelet Grafiği\n(298 KB ONNX • 24 kare • <0.8 ms)"]
     POSE --> R21D["3b. R(2+1)D-18 INT8 3D-CNN\n(30 MB ONNX • 16 kare video tüpü)"]
     RULE --> FUSE["4. Multimodal Ensemble (9.1 MB)\n+ Mağaza İçi Kalibrasyon + Hız Sınırı"]

@@ -20,7 +20,7 @@ logs/
 test_videolar/*
 !test_videolar/rapor*.json
 
-# Large model weights & exports (keep main 22MB shoplifting_model.pt + YuNet ONNX)
+# Large model weights & exports (keep main 5MB YOLO26n shoplifting_model.pt + YuNet ONNX)
 *.pt
 *.pth
 *.onnx

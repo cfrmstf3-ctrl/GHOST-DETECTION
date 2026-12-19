@@ -77,7 +77,7 @@ Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam
 | **Held-Out Toplam Negatif (Telefon Yanlış Alarmı)** | **60** | `%6,7` (4/60) | **`%3,3` (2/60)** | 60 görülmemiş negatif klipte yalnızca 2 telefon alarmı |
 | **Held-Out Gerçek Market Hırsızlığı** (`SD2/shoplifting`, `--offset 25`) | 20 | **`%60,0` (12/20)** | **`%60,0` (12/20)** | Tuning (`%64`) ile tutarlı — overfit yok |
 | **ÖNCE → SONRA Görülmemiş Hırsızlık** (`test_gorulmemis/shoplifting`) | 25 | `%12,0` → **`%60,0`** | `%12,0` → **`%56,0`** | 50-ep + 4-beyin füzyonu ile 5× sıçrama |
-| **50 Epoch A/B Holdout (4-Beyin Birleşik)** (`test_gorulmemis`) | 127 | — | — | Eski YOLO `F1=0.3913` → 50-ep YOLO `0.4348` → 4-Beyin **`F1=0.5455` (Recall `%71,4`)** |
+| **50 Epoch A/B Holdout (4-Beyin Birleşik)** (`test_gorulmemis`) | 127 | — | — | Eski YOLO `F1=0.3913` → sevk edilen YOLO26n `0.3429` → 4-Beyin **`F1=0.5185` (Recall `%66,7`)** (22 MB adayla `0.5455`) |
 
 ### 2. Önceki Standart Ölçümler ve Şeffaflık Kaydı
 
@@ -91,7 +91,7 @@ Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam
 
 > **Geçersiz ölçüm uyarısı (2026-12-12):** `kisa_klipler` klasöründeki 92 hırsızlık videosu, gece eğitiminde kullanılan `Shoplifting - MNNIT` setindeki videolarla birebir aynıdır (dosya özetleriyle doğrulandı). Bu nedenle %92 değeri mevcut modellerin görmediği videolarda elde edilmiş bir sonuç değildir ve müşteri sunumlarında kullanılmamalıdır. Bağımsız ölçüm için yalnızca eğitimde hiç kullanılmamış kamera görüntüleri kullanılmalıdır.
 
-- **Ölçülen CPU Hızı (`OpenVINO FP16`):** Tek ağ `320px` **15,9–18,9 ms** (Önizleme **41,3 FPS**, Analiz **20,7 FPS**); 50 epoch `shoplifting_model` FP16 IR boyutu **`21,5 MB`**, `480px` kırpıntı gecikmesi **`29,7 ms`**.
+- **Ölçülen CPU Hızı (`OpenVINO FP16`):** Tek ağ `320px` **15,9–18,9 ms** (Önizleme **41,3 FPS**, Analiz **20,7 FPS**); sevk edilen 50 epoch YOLO26n `shoplifting_model` FP16 IR boyutu **`5,1 MB`**, `320px` **`3,4 ms`**, `480px` kırpıntı gecikmesi **`6,0 ms`**.
 - **Hukuki Kanıt & PDF Raporlar:** Olaylar ekranından tek tıkla **SHA-256 dijital delil özetli Polis Tutanağı (PDF)** (`GET /api/cases/{case_id}/report`) ve Raporlar ekranından **Günlük Yönetici Raporu (PDF)** (`GET /api/reports/daily/print`) alınabilir.
 - **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.
 - **KVKK ve Veri Yolu:** Tüm ayarlar, veritabanları, günlükler ve kanıtlar kurulum klasörü dışında `%ProgramData%\Ghost Detection\` altında tutulur. Yüz kırpması varsayılan **KAPALI**dır.

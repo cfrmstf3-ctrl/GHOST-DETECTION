@@ -23,12 +23,14 @@ Test koşulu: Yalnızca CPU (OpenVINO FP16/INT8 + ONNX Runtime), tek canlı ağ 
 
 ### 50 Epoch Perakende Model + 4-Beyin Canlı Füzyon Doğrulaması (2026-12-18)
 
-68.657 etiketli perakende görüntüsüyle 50 epoch eğitilen `shoplifting_model` (`mAP50 = %82,40`, `Precision = %83,26`, `Recall = %77,95`) FP16 OpenVINO IR (`21,5 MB`, `320px` CPU `15,9 ms`, `480px` CPU `29,7 ms`) ve dinamik ONNX (`42,5 MB`) olarak dışa aktarıldı.
+Sevk edilen model (2026-12-19): 68.657 etiketli perakende görüntüsüyle 50 epoch eğitilen **YOLO26n** `shoplifting_model` (`5,3 MB` `.pt`; doğrulama `mAP50 = %81,58`, `Precision = %82,42`, `Recall = %76,76`), FP16 OpenVINO IR (`5,1 MB`; `320px` CPU medyan `3,4 ms`, `480px` `6,0 ms`) ve dinamik ONNX (`10 MB`). Aşağıdaki 18 Aralık değerleri sevk edilmeyen 22 MB ara adaya (önceki modelden ince ayar) aittir (`mAP50 = %82,40`); YOLO26n ile aynı holdout yeniden ölçüldü.
 
 - **Görülmemiş A/B Holdout (`test_gorulmemis`, 127 klip, `night_trainer/integration_50epoch_report.json`):**
   - Eski YOLO: `F1 = 0.3913` (`Recall %42,9`, `Precision %36,0`, `FPR %15,1`)
-  - Yeni 50 Epoch YOLO: `F1 = 0.4348` (`Recall %47,6`, `Precision %40,0`, `FPR %14,1`)
-  - 4 Katmanlı Birleşik Beyin (`50-ep YOLO + R(2+1)D INT8 + ST-GCN + Multimodal`): **`F1 = 0.5455`** (`Recall %71,4`, `Precision %44,1`, `FPR %17,9`)
+  - 22 MB ara aday: `F1 = 0.4348` (`Recall %47,6`, `Precision %40,0`, `FPR %14,1`) — birleşik `F1 = 0.5455` (`Recall %71,4`, `FPR %17,9`)
+  - **Sevk edilen 5,3 MB YOLO26n** (`night_trainer/ab_yolo26n_holdout_report.json`): tek başına `F1 = 0.3429` (`Recall %28,6`, `Precision %42,9`, `FPR %7,5`)
+  - **4 Katmanlı Birleşik Beyin, sevk edilen YOLO26n ile:** **`F1 = 0.5185`** (`Recall %66,7`, `Precision %42,4`, `FPR %17,9`) — mevcut ensemble 22 MB modelin özellikleriyle eğitildi; YOLO26n ile yeniden eğitim yapılmadı.
+  - Aşağıdaki canlı `ShopliftingDetector` ölçümleri 22 MB adayla yapılmıştır; YOLO26n ile tekrarlanmadı.
 
 - **Canlı `ShopliftingDetector` ÖNCE → SONRA (100 klip, `eval_false_alarms.py --profile balanced --sensitivity 0.65`, raf çizmeden):**
   - `normal` (25 klip): Panel `%12,0 → %16,0` | **Telefon Alarmı `%12,0 → %8,0`**
