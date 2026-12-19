@@ -22,7 +22,7 @@ import os
 import shutil
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Sequence
 
@@ -154,7 +154,7 @@ class ActiveLearningRecorder:
                 "camera_name": alert_record.get("camera_name", ""),
                 "confidence": alert_record.get("confidence", 0.0),
                 "timestamp": alert_record.get("timestamp", ""),
-                "recorded_utc": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "recorded_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "media": copied_media,
             }
             dst_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -26,7 +26,7 @@
         <button class="nav-btn" data-sec="incidents" accesskey="2"><span>Olaylar</span></button>
         <button class="nav-btn" data-sec="health" accesskey="3"><span>Sistem durumu</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
         <button class="nav-btn" data-sec="reports" accesskey="4"><span>Raporlar</span></button>
-        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>Mobil erişim ve ayarlar</span></button>
+        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>Telegram &amp; Ayarlar</span></button>
         <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>Yönetim</span></button>
       </nav>
 
@@ -44,7 +44,9 @@
           <h1 class="page-title" id="pageTitle">Canlı izleme</h1>
           <span class="pill pill-green" id="enginePill"><span class="dot"></span>Motor hazır</span>
           <span class="pill pill-cyan" id="fpsPill">Önizleme: — FPS • Analiz: — FPS</span>
-          <span class="pill pill-amber" id="remotePill">Uzaktan erişim: kontrol ediliyor</span>
+          <span class="pill pill-amber" id="tgStatusPill">Telegram: kontrol ediliyor</span>
+          <span class="pill pill-cyan" id="lowLightPill" style="display:none">Gece Görüşü Aktif</span>
+          <span class="pill pill-red" id="tamperPill" style="display:none">Kamera Sabotajı</span>
         </div>
         <div class="topbar-right">
           <span class="pill" id="storeNamePill">Mağaza 1</span>
@@ -230,37 +232,40 @@
           </div>
         </section>
 
-        <!-- ==================== 5. MOBİL & KURULUM ==================== -->
+        <!-- ==================== 5. TELEGRAM & AYARLAR ==================== -->
         <section class="section" id="sec-mobile">
           <div class="grid-2">
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Personel telefonları</h2>
-                  <div class="card-sub">Uzaktan erişim açıkken telefonlar mağaza Wi-Fi'ı dışında, mobil veri üzerinden de bağlanır.</div>
+                  <h2 class="card-title">Telegram Bildirim &amp; Komuta Merkezi</h2>
+                  <div class="card-sub">Anlık fotoğraf, 10 sn MP4 klip ve canlı ekip butonları (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) — 0 TL, port açmadan.</div>
                 </div>
-                <span class="pill pill-amber" id="mobTunnelPill">Kontrol ediliyor…</span>
+                <span class="pill pill-amber" id="tgPanelPill">Kontrol ediliyor…</span>
               </div>
 
-              <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
-                <div class="qr-box"><canvas id="mobQrCanvas" width="200" height="200"></canvas></div>
-                <div style="flex:1;min-width:220px">
-                  <div class="field">
-                    <label>Eşleştirme bağlantısı</label>
-                    <div class="code-box" id="mobLinkBox" style="font-size:0.8rem">—</div>
-                  </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap">
-                    <button class="btn btn-primary btn-sm" id="btnMobCopyLink">Bağlantıyı kopyala</button>
-                    <button class="btn btn-success btn-sm" id="btnMobStartTunnel">Uzaktan erişimi aç</button>
-                    <button class="btn btn-ghost btn-sm" id="btnMobStopTunnel">Uzaktan erişimi kapat</button>
-                    <button class="btn btn-ghost btn-sm" id="btnMobRotate">Yeni kod üret</button>
-                  </div>
+              <div class="field">
+                <label for="tgPanelToken">Telegram Bot Token (@BotFather)</label>
+                <input class="input" id="tgPanelToken" type="password" placeholder="Kayıtlı tokenı değiştirmek için girin (123456:AAH...)" autocomplete="off" style="font-family:var(--mono);font-size:0.84rem">
+              </div>
+              <div class="field">
+                <label for="tgPanelChatId">Telegram Chat ID (Kişi veya Mağaza Grubu)</label>
+                <div style="display:flex;gap:8px">
+                  <input class="input" id="tgPanelChatId" placeholder="-1001234567890" autocomplete="off" style="font-family:var(--mono);font-size:0.84rem;flex:1">
+                  <button class="btn btn-sm" id="btnPanelDiscoverChat">Chat ID Otomatik Bul</button>
                 </div>
               </div>
+              <div id="tgPanelChatChoices" style="display:none;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
 
-              <div style="margin-top:16px">
-                <div style="font-weight:700;margin-bottom:8px">Eşleşmiş telefonlar</div>
-                <div id="pairedDevicesList"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+                <button class="btn btn-primary btn-sm" id="btnPanelSaveTestTg">Kaydet ve Test Gönder</button>
+                <button class="btn btn-warn btn-sm" id="btnTgMute30">30 Dk Sustur</button>
+                <button class="btn btn-success btn-sm" id="btnTgUnmute" style="display:none">Bildirimi Aç</button>
+              </div>
+              <div id="tgPanelMsg" style="font-size:0.84rem;margin-bottom:10px"></div>
+
+              <div style="padding:10px 12px;background:#0c1428;border:1px solid var(--border);border-radius:10px;font-size:0.82rem;color:var(--text-soft)">
+                <b>Telegram Grup Komutları:</b> <code>/durum</code> (canlı kamera &amp; FPS) · <code>/ozet</code> (günlük vaka raporu) · <code>/sustur 30</code> (mal diziminde sessiz) · <code>/ac</code>
               </div>
             </div>
 
@@ -268,7 +273,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Kamera ve sistem ayarları</h2>
-                  <div class="card-sub">Kamera ekleyin, performans ve KVKK saklama ayarlarını düzenleyin.</div>
+                  <div class="card-sub">Kamera ekleyin, KVKK maskeleme, sabotaj koruması ve gece görüşü ayarlarını yönetin.</div>
                 </div>
               </div>
               <div class="field"><label>Kamera adresi (USB numarası, rtsp://... veya dosya yolu)</label><input class="input" id="cfgNewCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/stream1"></div>
@@ -289,8 +294,17 @@
                   <input class="input" type="number" id="cfgRetention" min="24" max="168" value="48">
                 </div>
               </div>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+                <input type="checkbox" id="cfgKvkkBlur" checked> <b>KVKK Yüz Bulanıklaştırma</b> (Telegram foto/klibinde yüzleri maskele, orijinali yerel PC'de tut)
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+                <input type="checkbox" id="cfgTamperAlert" checked> <b>Kamera Sabotaj / Körleme Alarmı</b> (Lens kapatma, sprey, karartma ve kopmada acil uyarı)
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+                <input type="checkbox" id="cfgAutoLowLight" checked> <b>Otomatik Gece / Düşük Işık İyileştirme</b> (Karanlık reyonda otomatik parlaklık ve netlik)
+              </label>
               <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
-                <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini kaydet (KVKK varsayılan: KAPALI)
+                <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini yerel diskte kaydet (KVKK varsayılan: KAPALI)
               </label>
               <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:12px;cursor:pointer">
                 <input type="checkbox" id="cfgVlmCheck" style="margin-top:3px">

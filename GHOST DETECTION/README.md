@@ -1,6 +1,6 @@
 # Ghost Detection Pro v2.3.0
 
-Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 çalışan, **%100 yerel video işlemeli (KVKK uyumlu)** yarı otomatik mağaza güvenlik uyarısı, olay inceleme, uzaktan mobil bildirim (4G/5G destekli) ve çoklu mağaza yönetim sistemi.
+Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 çalışan, **%100 yerel video işlemeli (KVKK uyumlu)** yarı otomatik mağaza güvenlik uyarısı, olay inceleme, interaktif **Telegram Komuta Merkezi** ve çoklu mağaza yönetim sistemi.
 
 > **Yarı otomatik güvenlik ilkesi:** Ghost Detection Pro yüz tanıma yapmaz ve kimseyi suçlu ilan etmez. Şüpheli gizleme hareketi algılandığında mağaza ekibine kanıt klibiyle *"Ürün bedene alındı. Çıkışta kontrol edin."* uyarısı iletir; durdurma, ödeme kontrolü ve hukuki kararlar yalnızca mağaza işletmecisine ve görevli personeline aittir.
 
@@ -8,9 +8,12 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 
 ## Neler Yeni? (v2.3.0)
 
-1. **Aynı Wi-Fi Şartı Olmadan Uzaktan Mobil Erişim (4G/5G):**
-   - Kurulum paketi resmi `cloudflared.exe` ile birlikte gelir. Sistem açılışta otomatik ücretsiz **Cloudflare HTTPS Tüneli** oluşturur ve QR koda hem yerel ağ hem de uzaktan HTTPS bağlantısını gömer.
-   - Flutter Android uygulaması (`GhostDetection_Mobile.apk`) hem QR kod tarama hem de WhatsApp'tan paylaşılan **"Uzaktan Bağlantı Linki Yapıştır"** ile farklı ağdan / 4G-5G'den anında bağlanır; PC yeniden başlarsa Firestore üzerinden yeni tünel adresini otomatik keşfeder.
+1. **İnteraktif Telegram Komuta Merkezi & KVKK Yüz Maskeleme (0 TL, Port Açmadan):**
+   - Mağaza ekibi ek APK kurmadan doğrudan **Telegram** üzerinden fotoğraf + 10 sn yeşil odaklı MP4 klip alır.
+   - Her uyarının altında 3 canlı buton bulunur: **👁️ Ben İlgileniyorum**, **🚨 Hırsızlık Doğrulandı** (kanıtı kilitler) ve **❌ Yanlış Alarm** (yerel AI kalibrasyonunu günceller).
+   - Grup komutları: `/durum`, `/ozet`, `/sustur 30`, `/ac`.
+   - **KVKK Yüz Bulanıklaştırma (`kvkk_blur_faces`):** YOLO26n-Pose kafa noktalarıyla Telegram'a giden foto/videoda yüzler otomatik bulanıklaşır; orijinal net kayıt yalnızca yerel mağaza bilgisayarında saklanır.
+   - **60 FPS Motor + Milimetrik Çift El Zoom + Kamera Sabotaj & Gece Görüşü Koruması** + tek tıkla SHA-256 doğrulamalı **Resmi Polis/Tutanak ZIP Paketi** (`RESMI_VAKA_TUTANAGI.html`).
 2. **Yönetici Paneli, Canlı Video Hırsızlık Test Laboratuvarı ve Müşteri Lisans Üretici:**
    - **Rol Tabanlı Yetkilendirme (RBAC) & İşlem Kaydı (Audit Log):** `admin` (Yönetici) ve `staff` (Mağaza Personeli) rolleri; PBKDF2-HMAC-SHA256 parola koruması ve SQLite işlem günlüğü (`rbac_audit.db`).
    - **Canlı Video Hırsızlık Test Laboratuvarı:** Yönetici panelinden herhangi bir `.mp4/.avi/.mov` hırsızlık videosu yükleyip yapay zekânın kare kare tespitini MJPEG canlı yayın + sinyal zaman çizelgesiyle gözünüzün önünde izleyebilirsiniz.
@@ -37,7 +40,7 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 - **Filo heartbeat'i** mağaza başına `X-Fleet-Token` ister (mağaza filoya eklenirken bir kez gösterilir; uzak mağazada `heartbeat_token` ayarına girilir).
 - **Mobil eşleştirme kodu tek kullanımlık** ve 24 saat geçerlidir. Cihaz/oturum anahtarları URL'de taşınmaz; video/görsel bağlantıları 10 dakikalık cihaz bilet (`ticket`) kullanır.
 - **Firestore:** Telefonlar anonim Firebase Auth ile oturum açar; mağaza PC eşleştirmede `stores/{id}/members/{uid}` kaydı oluşturur ve yalnızca üyeler okuyabilir. Firebase Console → Authentication → **Anonymous** sağlayıcısı açık olmalı ve `firebase deploy --only firestore:rules` ile kurallar yayınlanmalıdır.
-- **Android release** imzası `android/key.properties` ister (repoya eklenmez); yerel test için `flutter build apk --release -PallowDebugSigning=true`.
+- **Kod İmzalama:** Windows SmartScreen ve ticari kurulum imzalaması için [CODE_SIGNING_REHBERI.md](CODE_SIGNING_REHBERI.md) ve `scripts/sign_release.ps1` kullanılır.
 
 ## Müşteriye Lisans Anahtarı Nasıl Verilir?
 
@@ -55,8 +58,8 @@ Lisans müşteri bilgisayarında saatlik denetlenir: süre dolunca analiz durur 
 1. **Mağaza ve lisans** — mağaza adı, mağaza türü, lisans anahtarı veya 14 günlük deneme.
 2. **Yönetici şifresi** — yönetici (ve isteğe bağlı personel) şifresi burada belirlenir.
 3. **Kameralar** — USB, IP kamera ve NVR/DVR kanalları otomatik taranır; kamera kullanıcı adı/şifresi bir kez girilince tüm kayıt cihazı kanalları (Hikvision, Dahua, Uniview, XMeye ve genel RTSP) bulunur. Analiz için düşük çözünürlüklü alt akış tercih edilir. Şifre tahmini yapılmaz; yalnızca girilen bilgiler denenir.
-4. **Bölgeler** — her kamerada raf bölgesi (zorunlu; yüksek çözünürlüklü yakınlaştırma burada çalışır) ve kamera görüyorsa kasa ile çıkış bölgeleri.
-5. **Personel telefonları** — tek kullanımlık eşleştirme kodu.
+4. **Bölgeler (İsteğe Bağlı)** — raf çizmek zorunlu değildir; çizmeden devam edilirse tüm kamera otomatik izlenir. İsteğe bağlı olarak kasiyer/yasak alan, özel odak rafı, kasa ve çıkış bölgeleri çizilebilir.
+5. **Telegram Bildirim & Komuta Merkezi** — Bot Token girilir, **"Chat ID'yi Otomatik Bul"** ile 20 saniyede bağlanır ve KVKK yüz bulanıklaştırma açılır.
 
 **"Raftan aldı, kasaya uğramadan çıktı" kuralı:** Raf bölgesinde 1 saniyeden uzun kalan kişi için zamansal video modeli ilk aşamayı beklemeden kişi başına 3 saniyede bir çalışır. Kişi rafta şüpheli skor aldıktan sonra kasaya uğramadan çıkış bölgesine girerse uyarı verilir. Şüpheli skor yoksa (alışveriş yapmadan çıkan müşteri) uyarı verilmez. Şimdilik tek kamera içinde çalışır: raf, kasa ve çıkış aynı kamerada görünmelidir.
 
@@ -112,10 +115,10 @@ cd "GHOST DETECTION"
 .\scripts\build_release.ps1 -RebuildCpp -SignThumbprint "<SERTIFIKA_THUMBPRINT>"
 ```
 
-### 3. Android Personel Uygulaması (`GhostDetection_Mobile.apk`)
+### 3. Windows Kod İmzalama (Certum SimplySign / EV-OV / Pilot)
 ```powershell
-cd "GHOST DETECTION\ghost_mobile_app"
-flutter pub get
-flutter build apk --release
-# Çıktı: build\app\outputs\flutter-apk\app-release.apk
+cd "GHOST DETECTION"
+.\scripts\sign_release.ps1 -Thumbprint "<SERTIFIKA_THUMBPRINT>"
+.\scripts\sign_release.ps1 -VerifyOnly
 ```
+Ayrıntılı adımlar için: [CODE_SIGNING_REHBERI.md](CODE_SIGNING_REHBERI.md).

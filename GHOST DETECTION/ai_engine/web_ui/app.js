@@ -66,7 +66,7 @@ const TITLES = {
   incidents: 'Olaylar',
   health: 'Sistem durumu',
   reports: 'Raporlar',
-  mobile: 'Mobil erişim ve ayarlar',
+  mobile: 'Telegram & Ayarlar',
   admin: 'Yönetim',
 };
 
@@ -490,61 +490,106 @@ async function rollbackCalib(revId) {
 }
 $('btnRollbackCalib').onclick = () => rollbackCalib(null);
 
-/* ==================== MOBILE & REMOTE 4G/5G PANEL ==================== */
+/* ==================== TELEGRAM COMMAND CENTER & SETTINGS ==================== */
 async function loadMobilePanel() {
-  const r = await api('/api/devices');
-  if (!r.ok) return;
-  const d = r.data;
-  const t = d.tunnel || {};
-  S.mobileUrl = d.mobile_url || '';
-  $('mobLinkBox').textContent = S.mobileUrl || '—';
-  if (S.mobileUrl && window.drawQrCode) window.drawQrCode($('mobQrCanvas'), S.mobileUrl);
+  const [stRes, cfgRes] = await Promise.all([api('/api/telegram/status'), api('/config')]);
+  const st = stRes.ok ? (stRes.data || {}) : {};
+  const cfg = cfgRes.ok ? (cfgRes.data || {}) : {};
 
-  const pill = $('mobTunnelPill');
-  const topPill = $('remotePill');
-  if (t.running && t.public_url) {
-    pill.className = 'pill pill-green'; pill.textContent = 'Uzaktan erişim açık';
-    topPill.className = 'pill pill-green'; topPill.textContent = 'Uzaktan erişim açık';
-  } else if (t.running) {
-    pill.className = 'pill pill-cyan'; pill.textContent = 'Uzaktan erişim açılıyor';
-    topPill.className = 'pill pill-cyan'; topPill.textContent = 'Uzaktan erişim açılıyor';
-  } else {
-    pill.className = 'pill pill-amber'; pill.textContent = 'Yalnızca mağaza Wi-Fi\'ı';
-    topPill.className = 'pill pill-amber'; topPill.textContent = 'Uzaktan erişim kapalı';
+  if ($('tgPanelChatId') && cfg.telegram_chat_id && !$('tgPanelChatId').value) {
+    $('tgPanelChatId').value = cfg.telegram_chat_id;
   }
+  const pill = $('tgPanelPill');
+  const topPill = $('tgStatusPill');
+  const remMin = Math.max(1, Math.ceil((st.mute_remaining_sec || 0) / 60));
 
-  $('pairedDevicesList').innerHTML = (d.devices || []).map(dev => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#0c1428;border:1px solid var(--border);border-radius:10px;margin-bottom:6px">
-      <div><b>${esc(dev.name)}</b> <span class="pill ${dev.online ? 'pill-green' : ''}">${dev.online ? 'Çevrimiçi' : 'Kayıtlı'}</span></div>
-      <button class="btn btn-ghost btn-sm" onclick="removeDevice('${esc(dev.id)}')">Kaldır</button>
-    </div>
-  `).join('') || '<div style="color:var(--muted);font-size:0.86rem">Henüz eşleşmiş telefon yok.</div>';
+  if (st.configured && st.muted) {
+    if (pill) { pill.className = 'pill pill-amber'; pill.textContent = `Sessizde (${remMin} dk kaldı)`; }
+    if (topPill) { topPill.className = 'pill pill-amber'; topPill.textContent = `Telegram: sessizde (${remMin} dk)`; }
+    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'inline-flex';
+  } else if (st.configured) {
+    if (pill) { pill.className = 'pill pill-green'; pill.textContent = 'Telegram bağlı ve aktif'; }
+    if (topPill) { topPill.className = 'pill pill-green'; topPill.textContent = 'Telegram bağlı'; }
+    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'none';
+  } else {
+    if (pill) { pill.className = 'pill pill-amber'; pill.textContent = 'Henüz bağlanmadı'; }
+    if (topPill) { topPill.className = 'pill pill-amber'; topPill.textContent = 'Telegram: bağlı değil'; }
+    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'none';
+  }
 }
 
-async function removeDevice(id) {
-  await api(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  loadMobilePanel();
+if ($('btnPanelDiscoverChat')) {
+  $('btnPanelDiscoverChat').onclick = async () => {
+    const tok = ($('tgPanelToken')?.value || '').trim();
+    const msgEl = $('tgPanelMsg');
+    if (msgEl) msgEl.innerHTML = '<span style="color:var(--cyan)">Telegram sohbetleri taranıyor…</span>';
+    const r = await api('/api/telegram/discover-chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ telegram_bot_token: tok }),
+    });
+    const d = r.data || {};
+    if (!d.ok) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(d.error || 'Sohbet bulunamadı.')}</span>`;
+      return;
+    }
+    if (d.chat_id && $('tgPanelChatId')) $('tgPanelChatId').value = d.chat_id;
+    const box = $('tgPanelChatChoices');
+    if (box && (d.chats || []).length > 1) {
+      box.style.display = 'flex';
+      box.innerHTML = d.chats.map(c =>
+        `<button type="button" class="btn btn-sm btn-ghost" data-pick-cid="${esc(c.chat_id)}">${esc(c.title)} (${esc(c.chat_id)})</button>`
+      ).join('');
+      box.querySelectorAll('[data-pick-cid]').forEach(btn => {
+        btn.onclick = () => { $('tgPanelChatId').value = btn.dataset.pickCid; toast('Chat ID seçildi.'); };
+      });
+    } else if (box) {
+      box.style.display = 'none';
+    }
+    if (msgEl) msgEl.innerHTML = `<span style="color:var(--green)">Bulundu: @${esc(d.bot_username || 'bot')} • Chat ID: ${esc(d.chat_id)}</span>`;
+  };
 }
-$('btnMobCopyLink').onclick = async () => {
-  if (!S.mobileUrl) return;
-  await navigator.clipboard.writeText(S.mobileUrl);
-  toast('Eşleştirme bağlantısı kopyalandı. Bağlantı tek kullanımlıktır ve 24 saat geçerlidir.');
-};
-$('btnMobStartTunnel').onclick = async () => {
-  const r = await api('/api/tunnel/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  toast(r.ok ? 'Uzaktan erişim açılıyor.' : (r.data?.tunnel?.error || 'Tünel başlatılamadı'));
-  setTimeout(loadMobilePanel, 2500);
-};
-$('btnMobStopTunnel').onclick = async () => {
-  await api('/api/tunnel/stop', { method: 'POST' });
-  toast('Uzaktan tünel durduruldu.');
-  loadMobilePanel();
-};
-$('btnMobRotate').onclick = async () => {
-  await api('/api/devices/rotate', { method: 'POST' });
-  toast('QR eşleştirme kodu yenilendi.');
-  loadMobilePanel();
-};
+
+if ($('btnPanelSaveTestTg')) {
+  $('btnPanelSaveTestTg').onclick = async () => {
+    const tok = ($('tgPanelToken')?.value || '').trim();
+    const cid = ($('tgPanelChatId')?.value || '').trim();
+    const msgEl = $('tgPanelMsg');
+    if (!cid) { toast('Önce Chat ID girin veya Otomatik Bul butonuna basın.'); return; }
+    const sv = await api('/api/telegram/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        telegram_bot_token: tok,
+        telegram_chat_id: cid,
+        kvkk_blur_faces: $('cfgKvkkBlur') ? $('cfgKvkkBlur').checked : true,
+      }),
+    });
+    if (!sv.ok || !sv.data?.ok) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(sv.data?.error || 'Kaydedilemedi.')}</span>`;
+      return;
+    }
+    const ts = await api('/api/telegram/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (ts.ok && ts.data?.ok) {
+      if (msgEl) msgEl.innerHTML = '<span style="color:var(--green)">Telegram kaydedildi ve test bildirimi gönderildi!</span>';
+      toast('Telegram testi başarılı!');
+      loadMobilePanel();
+    } else {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(ts.data?.error || 'Test bildirimi gönderilemedi.')}</span>`;
+    }
+  };
+}
+
+if ($('btnTgMute30')) {
+  $('btnTgMute30').onclick = async () => {
+    const r = await api('/api/telegram/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes: 30 }) });
+    if (r.ok) { toast('Telegram bildirimleri 30 dakika susturuldu.'); loadMobilePanel(); }
+  };
+}
+if ($('btnTgUnmute')) {
+  $('btnTgUnmute').onclick = async () => {
+    const r = await api('/api/telegram/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes: 0 }) });
+    if (r.ok) { toast('Telegram bildirimleri yeniden açıldı.'); loadMobilePanel(); }
+  };
+}
 
 async function loadBasicConfig() {
   const r = await api('/config');
@@ -552,6 +597,9 @@ async function loadBasicConfig() {
   const c = r.data;
   $('cfgProfile').value = c.performance_profile || 'balanced';
   $('cfgRetention').value = c.retention_hours || 48;
+  if ($('cfgKvkkBlur')) $('cfgKvkkBlur').checked = c.kvkk_blur_faces !== false;
+  if ($('cfgTamperAlert')) $('cfgTamperAlert').checked = c.tamper_alert_enabled !== false;
+  if ($('cfgAutoLowLight')) $('cfgAutoLowLight').checked = c.auto_low_light !== false;
   $('cfgFaceCrops').checked = !!c.save_face_crops;
   $('cfgVlmCheck').checked = !!c.vlm_check_enabled;
   $('liveSensitivity').value = c.sensitivity_tier || 'medium';
@@ -574,6 +622,9 @@ $('btnSaveBasicCfg').onclick = async () => {
     body: JSON.stringify({
       performance_profile: $('cfgProfile').value,
       retention_hours: Number($('cfgRetention').value) || 48,
+      kvkk_blur_faces: $('cfgKvkkBlur') ? $('cfgKvkkBlur').checked : true,
+      tamper_alert_enabled: $('cfgTamperAlert') ? $('cfgTamperAlert').checked : true,
+      auto_low_light: $('cfgAutoLowLight') ? $('cfgAutoLowLight').checked : true,
       save_face_crops: $('cfgFaceCrops').checked,
       vlm_check_enabled: $('cfgVlmCheck').checked,
     }),
@@ -1076,6 +1127,14 @@ function connectWS() {
 function updateStats(st) {
   if (st.version) $('sbVersion').textContent = `Sürüm ${st.version}`;
   $('fpsPill').textContent = `Önizleme ${st.fps ?? 0} fps, analiz ${st.analyze_fps ?? 0} fps`;
+  if ($('lowLightPill')) {
+    $('lowLightPill').style.display = st.low_light_active ? 'inline-flex' : 'none';
+  }
+  if ($('tamperPill')) {
+    const hasTamper = Boolean(st.tamper_warning);
+    $('tamperPill').style.display = hasTamper ? 'inline-flex' : 'none';
+    if (hasTamper) $('tamperPill').title = String(st.tamper_warning);
+  }
   if (Array.isArray(st.camera_statuses)) {
     const prevKey = S.cameras.map(c => c.name + c.connected).join('|');
     const nextKey = st.camera_statuses.map(c => c.name + c.connected).join('|');
