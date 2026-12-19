@@ -36,10 +36,20 @@ LICENSE_TIERS: Dict[str, Dict[str, Any]] = {
 _SIGNED_KEY_RE = re.compile(
     r"^GP-(TRL|STD|PRO|ENT|LFT)-(\d{8})-(\d{2})C-([A-Z0-9]{6})-([A-Z2-7]{100,110})$"
 )
+# GP2 Ed25519 keys issued by the Vercel iyzico/Stripe checkout webhook (docs/api/_lib/license.js)
+_GP2_KEY_RE = re.compile(
+    r"^GP2-(TRL|STD|PRO|ENT|LFT)-(\d{8})-(\d{2})C-([A-F0-9]{6})-([A-Z2-7]{100,110})$"
+)
+GP2_BILLING_PUBLIC_KEY_HEX = "4844d71485782ee3c0eb02edfb9ae5301ec8c624894dd185481d079c167f40b9"
 
 
 def _license_payload(tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bytes:
     return f"GPLIC1|{tier}|{expiry_ymd}|{max_cams:02d}|{lic_id}|{(hwid_bind or '*').upper()}".encode("utf-8")
+
+
+def _gp2_payload(tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bytes:
+    bind = re.sub(r"\s+", "", str(hwid_bind or "")).upper() or "*"
+    return f"GP2|{tier}|{expiry_ymd}|{int(max_cams):02d}|{lic_id}|{bind}".encode("utf-8")
 
 
 def _verify_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bool:
@@ -48,6 +58,25 @@ def _verify_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id:
     except ValueError:
         return False
     return vendor_signing.verify_bytes(_license_payload(tier, expiry_ymd, max_cams, lic_id, hwid_bind), sig)
+
+
+def _verify_gp2_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bool:
+    try:
+        sig = vendor_signing.b32decode(sig_b32)
+    except ValueError:
+        return False
+    payload = _gp2_payload(tier, expiry_ymd, max_cams, lic_id, hwid_bind)
+    if vendor_signing.verify_bytes(payload, sig):
+        return True
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(GP2_BILLING_PUBLIC_KEY_HEX))
+        pub.verify(sig, payload)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
 
 
 def generate_signed_license_key(
@@ -105,12 +134,14 @@ def verify_signed_license_key(key: str, hwid: str = "") -> Dict[str, Any]:
         }
 
     m = _SIGNED_KEY_RE.match(cleaned)
-    if m:
-        tier, expiry_ymd, cams_s, lic_id, got_sig = m.groups()
+    m2 = None if m else _GP2_KEY_RE.match(cleaned)
+    if m or m2:
+        tier, expiry_ymd, cams_s, lic_id, got_sig = (m or m2).groups()
         cams = int(cams_s)
+        verifier = _verify_sig if m else _verify_gp2_sig
         # Check unbound signature first, then HWID-bound signature
-        unbound_ok = _verify_sig(got_sig, tier, expiry_ymd, cams, lic_id, "")
-        bound_ok = bool(hwid) and not unbound_ok and _verify_sig(got_sig, tier, expiry_ymd, cams, lic_id, hwid)
+        unbound_ok = verifier(got_sig, tier, expiry_ymd, cams, lic_id, "")
+        bound_ok = bool(hwid) and not unbound_ok and verifier(got_sig, tier, expiry_ymd, cams, lic_id, hwid)
         if not (unbound_ok or bound_ok):
             return {
                 "ok": False,

@@ -316,6 +316,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "license_edition": "",
     "license_key_masked": "",
     "license_tier": "",
+    "license_id": "",
+    "license_revoked": False,
+    "license_last_sync_utc": "",
     "license_max_cameras": 0,           # enforced camera limit from the activated license (0 = unlimited/legacy)
     "license_expires_ymd": "",          # re-checked at start-up and hourly; analysis stops when expired
     "trial_started_ymd": "",            # first trial activation date (re-entering TRIAL never resets it)

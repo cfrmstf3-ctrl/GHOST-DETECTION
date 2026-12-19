@@ -43,7 +43,7 @@ from health_monitor import MissedEventStore
 from license_manager import LicenseLedger
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
-from routers import admin_router, health_router, incidents_router, setup_router
+from routers import admin_router, billing_router, health_router, incidents_router, setup_router
 from server_state import state
 from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware
 from update_manager import UpdateRollbackManager
@@ -270,6 +270,7 @@ app.include_router(health_router.router)
 app.include_router(setup_router.router)
 app.include_router(incidents_router.router)
 app.include_router(admin_router.router)
+app.include_router(billing_router.router)
 
 
 @app.get("/")

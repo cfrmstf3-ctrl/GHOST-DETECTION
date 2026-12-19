@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ghost Detection Pro — Personel Müdahale Rehberi (A4)</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; justify-content: space-between; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 40px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 700; }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+    .ok-box { background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 10px; padding: 14px; }
+    .no-box { background: #fff1f2; border: 1px solid #fda4af; border-radius: 10px; padding: 14px; }
+    h2 { font-size: 14.5px; margin: 0 0 8px; }
+    ul, ol { margin: 0 0 0 18px; padding: 0; font-size: 13.3px; }
+    li { margin-bottom: 6px; }
+    .script { background: #eff6ff; border-left: 4px solid #3b82f6; padding: 12px 14px; border-radius: 6px; font-size: 13.5px; margin: 14px 0; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    @media print { body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span style="font-size:13px;color:#334155;">Kasa ve güvenlik odası için tek sayfalık A4 personel müdahale protokolü.</span>
+    <button class="btn" onclick="window.print()">🖨️ A4 Yazdır / PDF Kaydet</button>
+  </div>
+  <article class="sheet">
+    <span class="badge">MAĞAZA PERSONELİ PROTOKOLÜ • YARI OTOMATİK UYARI</span>
+    <h1>Ghost Detection Pro — Uyarı Geldiğinde Ne Yapılır?</h1>
+    <p style="font-size:13.5px;">Ghost Detection Pro bir <strong>erken uyarı destek aracıdır</strong>. Hırsızlık hükmü vermez; yalnızca <em>"Ürün bedene alındı"</em> veya <em>"Mağazada ürün tüketildi"</em> şüphesini kısa video klibiyle bildirir. Nihai değerlendirme her zaman personele aittir.</p>
+
+    <div class="grid">
+      <div class="ok-box">
+        <h2 style="color:#065f46;">✓ YAPILMASI GEREKENLER</h2>
+        <ol>
+          <li><strong>Önce 30 sn klibi izleyin:</strong> Müşteri ürünü gerçekten cebine/çantasına mı koydu, yoksa rafa geri mi bıraktı kontrol edin.</li>
+          <li><strong>Kasada nazikçe gözlemleyin:</strong> Müşteri kasada ürünü çıkarıp öderse hiçbir müdahale yapmayın.</li>
+          <li><strong>Ödenmeden çıkışta nazik iletişim kurun:</strong> Sakin, saygılı bir dille unutulmuş olabilecek ürünü hatırlatın.</li>
+          <li><strong>Geri bildirim işaretleyin:</strong> Panelden <em>"Onayla"</em> veya <em>"Yanlış Alarm"</em> tuşuna basın — sistem mağazanıza uyum sağlar.</li>
+        </ol>
+      </div>
+      <div class="no-box">
+        <h2 style="color:#9f1239;">✕ ASLA YAPILMAMASI GEREKENLER</h2>
+        <ul>
+          <li>Klibi izlemeden kimseyi hırsızlıkla <strong>suçlamayın</strong>.</li>
+          <li>Müşteriye fiziksel temas, zorla alıkoyma veya rızasız üst/çanta araması <strong>yapmayın</strong>.</li>
+          <li>Diğer müşterilerin önünde yüksek sesle rencide edici ifadeler <strong>kullanmayın</strong>.</li>
+          <li>Sadece "uygulama öttü" diyerek hukuki işlem başlatmayın; gerekli durumlarda yetkili kolluk kuvvetlerini (112) arayın.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="script">
+      <strong>Önerilen Nazik Kasa İletişimi:</strong><br/>
+      <em>"Merhaba, hoş geldiniz. Çantanızda / elinizde kasadan geçmeyi unuttuğumuz bir ürün kalmış olabilir mi? Yardımcı olayım."</em>
+    </div>
+
+    <div class="foot">
+      Hukuki Hatırlatma: Müdahale, ödeme kontrolü ve resmi başvuru kararları tamamen mağaza işletmecisi ve görevli personelin sorumluluğundadır. Yazılım geliştiricisi hiçbir hukuki/cezai süreci üstlenmez.
+    </div>
+  </article>
+</body>
+</html>
