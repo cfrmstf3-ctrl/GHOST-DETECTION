@@ -22,6 +22,7 @@ import numpy as np
 
 from detector import DetectorConfig, ShopliftingDetector
 from detector_models import PersonTracker
+from overlay_renderer import draw_crowd_person, draw_person_overlay
 from pipeline_utils import LightweightBoxPropagator
 
 
@@ -190,11 +191,30 @@ class VideoLabJob:
                 else:
                     annotated = work_frame.copy()
                     fh_p, fw_p = annotated.shape[:2]
+                    draw_kps = bool(det.config.draw_skeleton)
                     for item in propagator.propagate(cur_sec, fw_p, fh_p):
                         bx1, by1, bx2, by2 = item["bbox"]
-                        col = item["color"]
-                        cv2.rectangle(annotated, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
-                        cv2.putText(annotated, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+                        if item.get("group") == "crowd":
+                            draw_crowd_person(annotated, (bx1, by1, bx2, by2), str(item.get("label", "")))
+                            continue
+                        ov = item.get("overlay")
+                        if ov is not None:
+                            draw_person_overlay(
+                                annotated,
+                                bbox=(bx1, by1, bx2, by2),
+                                track_id=int(item["track_id"]),
+                                activity_label=str(ov.get("activity") or ""),
+                                status_label=str(ov.get("status") or ""),
+                                alert_state=str(ov.get("state") or "normal"),
+                                mask=None,
+                                kps=ov.get("kps") if draw_kps else None,
+                                confs=ov.get("kcf") if draw_kps else None,
+                                pocket_box=ov.get("pocket"),
+                            )
+                        else:
+                            col = item["color"]
+                            cv2.rectangle(annotated, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
+                            cv2.putText(annotated, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
 
                 new_alert = len(self.alerts) > prev_alert_cnt
                 if new_alert:

@@ -10,11 +10,23 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+import sys
 import threading
 import time
 from typing import Any, Dict, List
 
 import cv2
+
+
+def local_camera_backends() -> List[int]:
+    """Return platform-appropriate OpenCV VideoCapture backends for local USB cameras."""
+    any_api = int(getattr(cv2, "CAP_ANY", 0))
+    if os.name == "nt":
+        return [int(getattr(cv2, "CAP_DSHOW", 700)), int(getattr(cv2, "CAP_MSMF", 1400)), any_api]
+    if sys.platform == "darwin":
+        return [int(getattr(cv2, "CAP_AVFOUNDATION", 1200)), any_api]
+    return [int(getattr(cv2, "CAP_V4L2", 200)), any_api]
 
 
 def _open_ffmpeg_with_timeout(src: str, timeout_sec: float) -> Any:

@@ -1,6 +1,6 @@
 # Ghost Detection Pro v2.3.0
 
-![Testler](https://img.shields.io/badge/testler-35%2F35%20ge%C3%A7ti-22c55e)
+![Testler](https://img.shields.io/badge/testler-46%2F46%20ge%C3%A7ti-22c55e)
 ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.3.0-0ea5e9)
 ![Yapay Zeka](https://img.shields.io/badge/AI-OpenVINO%20FP16%20%7C%20ONNX%20INT8-22c55e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20Service%20%2B%20Flutter%20Android%2FiOS-6366f1)

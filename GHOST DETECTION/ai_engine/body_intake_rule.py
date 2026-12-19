@@ -18,7 +18,8 @@ Per-wrist 4-state machine:
                Carrying openly in hand -> silent ("Elinde").
   - GIZLI:     From DISARDAN, wrist enters bag box OR concealed body (pocket band at hips/waist
                out to +25% torso_w, or inside coat below chest to hip with elbow angle < 110 deg)
-               in >= 4 of the last 6 frames -> advisory alert + 20s track cooldown + back to BOS.
+               in >= 4 of the last 6 frames -> advisory alert. A direct, detected-bag insertion
+               can also alert when the wrist enters the bag in >= 2 of 3 frames after approach.
                Straight arm brushing thigh or open chest-level wrist with far elbow is NOT GIZLI.
 """
 
@@ -269,6 +270,12 @@ class _WristTrack:
     touched_cashier: bool = False
     disardan_start_ts: float = -1.0
 
+    # Direct hand-to-bag insertion, independent of shelf/grasp classification.
+    bag_approach_ts: float = -1.0
+    bag_entry_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=3))
+    bag_prev_distance: Optional[float] = None
+    was_in_body_zone: bool = False
+
     def reset_to_bos(self, just_returned_own: bool = False) -> None:
         self.state = "BOS"
         self.in_own_ready = False
@@ -285,6 +292,10 @@ class _WristTrack:
         self.bag_checked = False
         self.touched_cashier = False
         self.disardan_start_ts = -1.0
+        self.bag_approach_ts = -1.0
+        self.bag_entry_window.clear()
+        self.bag_prev_distance = None
+        self.was_in_body_zone = False
 
 
 @dataclass
@@ -294,8 +305,9 @@ class BodyIntakeState:
     left: _WristTrack = field(default_factory=lambda: _WristTrack(side="L"))
     right: _WristTrack = field(default_factory=lambda: _WristTrack(side="R"))
 
-    # Episode-scoped bag box, searched at grasp and retried during a later hand-to-bag reach.
+    # Bag box, searched on body-zone entry or grasp and retained during direct insertion.
     candidate_bag_box: Optional[Tuple[int, int, int, int]] = None
+    candidate_bag_hold_frames: int = 0
     _bag_anchor_mode: str = "body"  # "body" | "L" | "R"
     _bag_anchor_ref: Optional[Tuple[float, float]] = None
     candidate_checked: bool = False
@@ -316,6 +328,7 @@ class BodyIntakeState:
         self.left.reset_to_bos(just_returned_own=False)
         self.right.reset_to_bos(just_returned_own=False)
         self.candidate_bag_box = None
+        self.candidate_bag_hold_frames = 0
         self._bag_anchor_ref = None
         self.candidate_checked = False
         self.candidate_check_attempts = 0
@@ -341,6 +354,7 @@ class BodyIntakeState:
     ) -> None:
         """Anchor detected bag box to either the bag-holding other wrist or torso center for shifting."""
         self.candidate_bag_box = tuple(int(v) for v in bag_box)
+        self.candidate_bag_hold_frames = 24
         geom = compute_body_geometry(kps, confs, bbox)
         bx = 0.5 * (bag_box[0] + bag_box[2])
         by = 0.5 * (bag_box[1] + bag_box[3])
@@ -422,6 +436,8 @@ class BodyIntakeState:
         d_bag = _dist_to_rect(wx, wy, bag_r) if bag_r is not None else 1e9
         d_min = min(d_torso, d_bag)
         outside_far = (not in_own) and (not in_bag) and (d_min >= 0.35 * geom.torso_w)
+        entered_body = in_own and not wt.was_in_body_zone
+        wt.was_in_body_zone = in_own
 
         # ---- STATE 1: KENDINDEN ("senden cikti" -> silent return or drop -> BOS) ----
         if wt.state == "KENDINDEN":
@@ -474,15 +490,58 @@ class BodyIntakeState:
 
         # ---- STATE 2: BOS (empty hand) ----
         if wt.state == "BOS":
+            # A direct insertion can happen too quickly to satisfy the slow-grasp rule.
+            # Start a short approach window from either a visible bag approach or a
+            # hand entering the body zone; the detector may discover the bag on that frame.
+            if bag_r is not None and not in_bag and not wt.in_own_ready:
+                prev_distance = wt.bag_prev_distance
+                approaching = (
+                    d_bag <= max(32.0, 0.85 * geom.torso_w)
+                    and (
+                        (prev_distance is None and d_bag <= 0.50 * geom.torso_w)
+                        or (prev_distance is not None and d_bag < prev_distance - 0.04 * geom.torso_w)
+                    )
+                )
+                if approaching and wt.bag_approach_ts < 0.0:
+                    wt.bag_approach_ts = now
+            wt.bag_prev_distance = d_bag if bag_r is not None else None
+
+            if wt.bag_approach_ts >= 0.0:
+                if now - wt.bag_approach_ts > 1.5:
+                    wt.bag_approach_ts = -1.0
+                    wt.bag_entry_window.clear()
+                elif bag_r is not None:
+                    wt.bag_entry_window.append(1 if in_bag else 0)
+                    if sum(wt.bag_entry_window) >= 2:
+                        cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
+                        phone_ok = now >= self.phone_suppress_until
+                        if cooldown_ok and phone_ok:
+                            self.last_alert_ts = now
+                            wt.reset_to_bos(just_returned_own=False)
+                            self.candidate_bag_box = None
+                            self.candidate_bag_hold_frames = 0
+                            self._bag_anchor_ref = None
+                            self.candidate_checked = False
+                            return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "cashier_reset": False}
+                        wt.reset_to_bos(just_returned_own=False)
+                        return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+
+            needs_bag_probe = entered_body and not in_bag and not wt.in_own_ready and not wt.just_returned_own
             if in_own:
                 wt.grasp_start_ts = -1.0
                 wt.grasp_dwell = 0.0
-                if not wt.just_returned_own:
+                if not wt.just_returned_own and wt.bag_approach_ts < 0.0:
                     wt.in_own_frames += 1
                     # Require >= 2 consecutive own-zone frames (or inside bag) so brief arm grazing before reaching a fridge never blocks detection
                     if in_bag or wt.in_own_frames >= 2:
                         wt.in_own_ready = True
-                return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+                return {
+                    "state": "BOS",
+                    "needs_bag_check": False,
+                    "needs_bag_probe": needs_bag_probe,
+                    "alert": False,
+                    "cashier_reset": False,
+                }
             wt.in_own_frames = 0
 
             # Hand is NOT inside own zone now:
@@ -550,6 +609,7 @@ class BodyIntakeState:
                     wt.reset_to_bos(just_returned_own=False)
                     # Clear episode bag box once alert fires so next episode re-checks cleanly
                     self.candidate_bag_box = None
+                    self.candidate_bag_hold_frames = 0
                     self._bag_anchor_ref = None
                     self.candidate_checked = False
                     return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "cashier_reset": False}
@@ -631,6 +691,9 @@ class BodyIntakeState:
                 "display_label": self._label_for_state(self.last_zone_label),
                 "needs_bag_check": False,
                 "needs_candidate_check": False,
+                "needs_bag_probe": False,
+                "bag_probe_side": "",
+                "bag_probe_wrist_xy": None,
                 "needs_item_check": False,
                 "bag_crop_center": crop_center,
                 "candidate_wrist_xy": crop_center,
@@ -645,6 +708,7 @@ class BodyIntakeState:
         any_cashier = any(o["cashier_reset"] for _, o in outputs)
         any_own_returned = any(o.get("own_returned", False) for _, o in outputs)
         bag_req = next(((s, o) for s, o in outputs if o["needs_bag_check"]), None)
+        probe_req = next(((s, o) for s, o in outputs if o.get("needs_bag_probe", False)), None)
         item_req = next(((s, o) for s, o in outputs if o.get("needs_item_check", False)), None)
 
         # Priority summary state for screen label: GIZLI > DISARDAN ("Elinde") > KENDINDEN ("Kendi esyasi") > BOS
@@ -662,12 +726,22 @@ class BodyIntakeState:
         self.outside_duration = max(self.left.grasp_dwell, self.right.grasp_dwell)
 
         # Release episode bag box once neither wrist is in DISARDAN
-        if self.left.state != "DISARDAN" and self.right.state != "DISARDAN" and not any_alert:
-            self.candidate_bag_box = None
-            self._bag_anchor_ref = None
-            self.candidate_checked = False
-            self.candidate_check_attempts = 0
-            self.last_candidate_check_ts = -1e9
+        direct_bag_pending = any(w.bag_approach_ts >= 0.0 for w in (self.left, self.right))
+        if (
+            self.left.state != "DISARDAN"
+            and self.right.state != "DISARDAN"
+            and not any_alert
+            and not direct_bag_pending
+        ):
+            if self.candidate_bag_box is not None and self.candidate_bag_hold_frames > 0:
+                self.candidate_bag_hold_frames -= 1
+            else:
+                self.candidate_bag_box = None
+                self.candidate_bag_hold_frames = 0
+                self._bag_anchor_ref = None
+                self.candidate_checked = False
+                self.candidate_check_attempts = 0
+                self.last_candidate_check_ts = -1e9
 
         active_bag_side = bag_req[0] if bag_req is not None else ""
         retry_due = False
@@ -687,6 +761,7 @@ class BodyIntakeState:
         needs_bag = ((bag_req is not None) and (not self.candidate_checked)) or retry_due
         active_wrist = self.left if active_bag_side == "L" else self.right
         candidate_wrist = active_wrist.prev_xy if active_bag_side else None
+        probe_wrist = (self.left if probe_req[0] == "L" else self.right).prev_xy if probe_req else None
         item_side = item_req[0] if item_req is not None else ""
         item_wrist = self.left if item_side == "L" else self.right
 
@@ -697,6 +772,9 @@ class BodyIntakeState:
             "display_label": self._label_for_state(dom_state),
             "needs_bag_check": needs_bag,
             "needs_candidate_check": needs_bag,
+            "needs_bag_probe": probe_req is not None,
+            "bag_probe_side": probe_req[0] if probe_req is not None else "",
+            "bag_probe_wrist_xy": probe_wrist,
             "needs_item_check": item_req is not None,
             "bag_crop_center": candidate_wrist or crop_center,
             "candidate_wrist_xy": candidate_wrist or crop_center,
@@ -708,6 +786,15 @@ class BodyIntakeState:
             "own_returned": any_own_returned,
             "reason": ALERT_MESSAGE if any_alert else "",
         }
+
+    def mark_direct_bag_probe(self, side: str) -> None:
+        """Remember that a just-entered body zone was confirmed to contain a bag."""
+        track = self.left if side == "L" else self.right
+        if track.state == "BOS":
+            track.bag_approach_ts = track.prev_ts
+            track.bag_entry_window.clear()
+            track.in_own_ready = False
+            track.in_own_frames = 0
 
     @staticmethod
     def _label_for_state(st: str) -> str:

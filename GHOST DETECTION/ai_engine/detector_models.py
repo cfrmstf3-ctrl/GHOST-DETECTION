@@ -25,6 +25,7 @@ from fusion_engine import TrackSignalState
 from garment_parser import Stage2ItemState
 from native_accel import OneEuroPoseFilter, greedy_track_assign
 from pipeline_utils import FramePreprocessor, LightweightBoxPropagator
+from safety_monitor import SafetyEventMonitor
 
 KP_NOSE = 0
 KP_L_EYE = 1
@@ -101,6 +102,17 @@ class DetectorConfig:
     focus_zoom_enabled: bool = True
     fall_detection_enabled: bool = True
     heatmap_enabled: bool = False
+    fire_alert_enabled: bool = False
+    after_hours_alert_enabled: bool = False
+    opening_time: str = "08:00"
+    closing_time: str = "22:00"
+    loitering_seconds: float = 45.0
+    loiter_seconds: float = 60.0
+    email_sender: str = ""
+    email_password: str = ""
+    email_receiver: str = ""
+    smtp_server: str = ""
+    smtp_port: int = 587
 
     @staticmethod
     def _is_live_camera_source(source: str, name: str = "") -> bool:
@@ -406,5 +418,8 @@ class CameraSlot:
     frame_idx: int = 0
     prev_motion_gray: Optional[np.ndarray] = None
     motion_until: float = 0.0
+    motion_probe_ts: float = 0.0
+    last_analyzed_ts: float = 0.0
     last_view: Optional[np.ndarray] = None
     person_count: int = 0
+    safety: SafetyEventMonitor = field(default_factory=SafetyEventMonitor)

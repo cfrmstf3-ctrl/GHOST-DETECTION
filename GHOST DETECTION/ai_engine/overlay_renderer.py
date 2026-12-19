@@ -12,6 +12,8 @@ Draws the exact retail behavioral AI visual language on live CCTV frames:
 
 from __future__ import annotations
 
+import os
+import threading
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import cv2
@@ -91,8 +93,9 @@ def draw_skeleton(
         return
     cf = confs if confs is not None else np.ones(len(kps), dtype=np.float32)
 
-    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (210, 245, 220))
-    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (120, 255, 180))
+    # Orange skeleton while watching, red while the hands are concealing, matching a store alert clip.
+    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (20, 140, 255))
+    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (40, 170, 255))
 
     # Optional subtle pocket interaction band when hand is near/in pocket
     if pocket_box is not None and alert_state in ("alert", "suspicious"):
@@ -160,6 +163,143 @@ def _draw_pill(
     return y1
 
 
+# ---------------------------------------------------------------------------
+# Roboflow Supervision renderer (MIT). Imported in the background on first use (~4 s); until it is ready, or
+# if it is missing, the OpenCV renderer below is used. Labels are drawn with a TrueType font, so Turkish
+# characters render correctly (OpenCV's Hershey fonts cannot draw them).
+# ---------------------------------------------------------------------------
+# Internal ASCII labels -> what the operator sees.
+DISPLAY_TEXT: Dict[str, str] = {
+    "Urun bedene alindi. Cikista kontrol edin.": "Ürün bedene alındı. Çıkışta kontrol edin.",
+    "Dusme / Bayilma tespit edildi! Acil kontrol edin.": "Düşme / bayılma tespit edildi! Acil kontrol edin.",
+    "Yasak bolgeye giris. Kontrol edin.": "Yasak bölgeye giriş. Kontrol edin.",
+    "Bolgede uzun sure bekleme. Kontrol edin.": "Bölgede uzun süre bekleme. Kontrol edin.",
+    "DUSME / BAYILMA!": "DÜŞME / BAYILMA!",
+    "Kendi esyasi": "Kendi eşyası",
+    "Elinde": "Elinde",
+    "Staff / Excluded": "Personel / hariç",
+    "Masked Zone": "Maskeli bölge",
+    "Normal": "Normal",
+}
+_SV_LOCK = threading.Lock()
+_SV_STATE = {"status": "idle", "mod": None, "cache": {}}
+_FONT_CANDIDATES = (
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "segoeuib.ttf"),
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arialbd.ttf"),
+)
+
+
+def display_text(text: str) -> str:
+    if text in DISPLAY_TEXT:
+        return DISPLAY_TEXT[text]
+    if text.startswith("Checking "):
+        return "Kontrol " + text[len("Checking "):]
+    return text
+
+
+def _sv_import() -> None:
+    try:
+        import supervision as sv  # noqa: WPS433
+
+        _SV_STATE["mod"] = sv
+        _SV_STATE["status"] = "ready"
+    except Exception:
+        _SV_STATE["status"] = "missing"
+
+
+def supervision_module() -> Any:
+    """Supervision when it is loaded; starts the background import on first call; None meanwhile."""
+    st = _SV_STATE["status"]
+    if st == "ready":
+        return _SV_STATE["mod"]
+    if st == "idle" and os.environ.get("GHOST_SUPERVISION", "1").strip() != "0":
+        with _SV_LOCK:
+            if _SV_STATE["status"] == "idle":
+                _SV_STATE["status"] = "loading"
+                threading.Thread(target=_sv_import, name="sv-import", daemon=True).start()
+    return None
+
+
+_LABEL_CACHE_MAX = 256
+
+
+def _sv_font() -> Optional[str]:
+    for p in _FONT_CANDIDATES:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _sv_label(sv: Any, text: str, bg: Tuple[int, int, int], fsize: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Render one rounded label pill with Supervision's RichLabelAnnotator (TrueType) and cache it.
+
+    Returns (premultiplied BGR float32, alpha float32 HxWx1). The pill is drawn once on black and once on
+    white; the difference gives exact per-pixel alpha, so anti-aliased rounded corners blend into any frame.
+    """
+    cache: Dict[Any, Any] = _SV_STATE["cache"]
+    key = (text, bg, fsize)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    ann_key = ("rich", bg, fsize)
+    rich = cache.get(ann_key)
+    if rich is None:
+        rich = sv.RichLabelAnnotator(
+            color=sv.Color(r=int(bg[2]), g=int(bg[1]), b=int(bg[0])),
+            text_color=sv.Color(r=COLOR_WHITE[2], g=COLOR_WHITE[1], b=COLOR_WHITE[0]),
+            font_path=_sv_font(), font_size=int(fsize), text_padding=6, border_radius=6,
+        )
+        cache[ann_key] = rich
+    pw = int(len(text) * fsize * 0.72) + 40
+    ph = int(fsize * 2.2) + 20
+    anchor = sv.Detections(xyxy=np.array([[1.0, ph - 2.0, 2.0, ph - 1.0]], dtype=np.float32), class_id=np.array([0]))
+    on_black = np.asarray(rich.annotate(np.zeros((ph, pw, 3), np.uint8), anchor, labels=[text])).astype(np.float32)
+    on_white = np.asarray(rich.annotate(np.full((ph, pw, 3), 255, np.uint8), anchor, labels=[text])).astype(np.float32)
+    alpha = np.clip(1.0 - (on_white - on_black).mean(axis=2, keepdims=True) / 255.0, 0.0, 1.0)
+    ys, xs = np.where(alpha[:, :, 0] > 0.02)
+    if len(ys) == 0:
+        raise ValueError("empty label")
+    y0, y1_, x0, x1_ = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    out = (np.ascontiguousarray(on_black[y0:y1_, x0:x1_]), np.ascontiguousarray(alpha[y0:y1_, x0:x1_]))
+    if sum(1 for k in cache if isinstance(k, tuple) and len(k) == 3 and isinstance(k[0], str)) >= _LABEL_CACHE_MAX:
+        for k in [k for k in cache if isinstance(k, tuple) and len(k) == 3 and isinstance(k[0], str)][: _LABEL_CACHE_MAX // 2]:
+            cache.pop(k, None)
+    cache[key] = out
+    return out
+
+
+def draw_crowd_person(canvas: np.ndarray, bbox: Tuple[int, int, int, int], label: str) -> None:
+    """Light marker for a tracked-only person from the crowd scan: thin box + small tag.
+
+    Plain OpenCV (no anti-aliasing, no TrueType pill): about 20 us each, so 50+ people per frame
+    cost nothing next to the 40 ms frame budget, and new IDs never fill the label cache.
+    """
+    x1, y1, x2, y2 = bbox
+    cv2.rectangle(canvas, (x1, y1), (x2, y2), COLOR_GREEN, 1)
+    if not label:
+        return
+    (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
+    ty2 = max(th + base + 2, y1)
+    cv2.rectangle(canvas, (x1, ty2 - th - base - 2), (x1 + tw + 4, ty2), (40, 155, 65), -1)
+    cv2.putText(canvas, label, (x1 + 2, ty2 - base - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.36, COLOR_WHITE, 1)
+
+
+def _paste_label(canvas: np.ndarray, label: Tuple[np.ndarray, np.ndarray], x: int, y_bottom: int) -> int:
+    """Alpha-composite a cached label so that it ends at `y_bottom`; returns its top y (like _draw_pill)."""
+    pm, a = label
+    h, w = canvas.shape[:2]
+    lh, lw = pm.shape[:2]
+    x1 = max(2, min(w - lw - 2, int(x)))
+    y2 = max(lh + 2, min(h - 2, int(y_bottom)))
+    y1 = y2 - lh
+    cw, ch = min(lw, w - x1), min(lh, h - y1)
+    if cw <= 0 or ch <= 0 or y1 < 0:
+        return y1
+    roi = canvas[y1:y1 + ch, x1:x1 + cw]
+    roi[:] = np.clip(pm[:ch, :cw] + roi.astype(np.float32) * (1.0 - a[:ch, :cw]), 0, 255).astype(np.uint8)
+    return y1
+
+
 def draw_person_overlay(
     canvas: np.ndarray,
     bbox: Tuple[int, int, int, int],
@@ -214,7 +354,18 @@ def draw_person_overlay(
         cv2.line(canvas, (cx, cy), (cx + dx * clen, cy), COLOR_WHITE, ct, cv2.LINE_AA)
         cv2.line(canvas, (cx, cy), (cx, cy + dy * clen), COLOR_WHITE, ct, cv2.LINE_AA)
 
-    # 4) Stacked top badges: status pill directly above bbox, activity pill above that
+    # 4) Stacked top badges: status pill directly above bbox, activity pill above that.
+    # Supervision (TrueType, Turkish characters) when loaded; OpenCV Hershey (ASCII) otherwise.
+    sv = supervision_module()
+    if sv is not None:
+        try:
+            fsize = 15 if alert_state == "alert" else 13
+            top_y = _paste_label(canvas, _sv_label(sv, display_text(status_label), pill_bg, fsize), x1, y1 - 3)
+            if activity_label:
+                _paste_label(canvas, _sv_label(sv, f"#{track_id} · {display_text(activity_label)}", COLOR_DARK, 12), x1, top_y - 3)
+            return
+        except Exception:
+            pass
     top_y = _draw_pill(canvas, status_label, x1, y1 - 3, pill_bg, COLOR_WHITE, font_scale=0.50, thickness=2 if alert_state == "alert" else 1)
     if activity_label:
         act_text = f"ID:{track_id} | {activity_label}"

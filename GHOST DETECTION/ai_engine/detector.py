@@ -27,6 +27,7 @@ from app_storage import (
     ensure_data_dirs,
     get_engine_logger,
     redact_secrets,
+    send_email_alert_async,
     send_telegram_alert_async,
 )
 from body_intake_rule import (
@@ -92,7 +93,7 @@ from incident_manager import IncidentCaseManager, compute_torso_signature
 from multimodal_head import MultimodalActionHead
 from native_accel import native_backend_info
 from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
-from overlay_renderer import draw_person_overlay
+from overlay_renderer import draw_crowd_person, draw_person_overlay
 from pipeline_utils import (
     AsyncTaskWorker,
     FramePreprocessor,
@@ -111,6 +112,7 @@ from smart_analytics import (
 )
 from store_calibrator import StoreAutoCalibrator
 from vlm_verifier import LocalVLMVerifier
+from zone_rules import ZoneRuleTracker, apply_privacy_masks
 
 # Prevent 30-second FFmpeg RTSP hangs on old CCTV DVRs
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;4000000|max_delay;500000")
@@ -266,7 +268,9 @@ class ShopliftingDetector:
         self._aux_loaded_once = False
         self._aux_lock = threading.Lock()
         self.zone_manager = ZoneMaskManager(path=self._data_dirs["config"] / "zones.json")
+        self.zone_rules = ZoneRuleTracker()
         self.exit_rule = ExitWithoutCheckoutRule()
+        self._frame_people: Optional[Tuple[Any, Any, Any, Any]] = None
         self._signal_trace: Optional[List[Dict[str, Any]]] = None  # set to [] by eval tooling only
         self.active_learner = ActiveLearningRecorder(self.alerts_path)
         self.adaptive_thr = AdaptiveThresholdController()
@@ -958,6 +962,7 @@ class ShopliftingDetector:
 
         self.tracks.clear()
         self._lost_tracks.clear()
+        self.zone_rules.reset()
         self._prev_motion_gray = None
         self._render_queue = LatestFrameQueue()
         self._io_worker = AsyncTaskWorker(maxsize=64)
@@ -1073,14 +1078,17 @@ class ShopliftingDetector:
         return pre.process(frame)
 
     def _has_motion(self, frame: np.ndarray, slot: CameraSlot) -> bool:
-        """ROI-aware Sleep/Wake motion gate (< 0.4ms): ignores masked/excluded zones so AI stays asleep."""
+        """ROI-aware Sleep/Wake motion gate (< 0.4ms): ignores masked zones and never sleeps blind."""
         if not self.config.motion_gate:
             return True
         now = time.time()
+        if slot.person_count > 0:
+            slot.motion_until = max(slot.motion_until, now + 3.0)
         gray = slot.preprocessor.downsampled_gray(frame)
         if slot.prev_motion_gray is None:
             slot.prev_motion_gray = gray.copy()
             slot.motion_until = now + 3.0
+            slot.motion_probe_ts = now
             return True
         diff = cv2.absdiff(slot.prev_motion_gray, gray)
         np.copyto(slot.prev_motion_gray, gray)
@@ -1097,9 +1105,16 @@ class ShopliftingDetector:
 
         changed = int(np.count_nonzero(diff > 18))
         if changed > 120:  # ~0.6% of active ROI pixels moved
-            slot.motion_until = now + 2.5
+            slot.motion_until = max(slot.motion_until, now + 2.5)
+            slot.motion_probe_ts = now
             return True
-        return now < slot.motion_until
+        if now < slot.motion_until:
+            return True
+        # Periodic 1 Hz wake probe so distant/slow shoppers entering a quiet camera are never missed
+        if (now - slot.motion_probe_ts) >= 1.0:
+            slot.motion_probe_ts = now
+            return True
+        return False
 
     def _render_loop(self) -> None:
         """Consumer stage: JPEG encoding off inference thread, capped at <=10 JPEG/s, quality=60."""
@@ -1212,14 +1227,18 @@ class ShopliftingDetector:
             elif person_load >= 10 or cam_load >= 4:
                 step = max(step, 2)
 
-            # Round-robin multi-camera: at most ONE camera runs the neural network per tick!
-            active_idx = self._rr % len(self.slots)
-            self._rr += 1
+            # Fair multi-camera scheduling: pick the connected camera waited on longest (equal rate across all cameras)
+            oldest_slot = min(
+                (s for s in self.slots if s.camera.connected),
+                key=lambda s: s.last_analyzed_ts,
+                default=None,
+            )
 
             t_read0 = time.perf_counter()
             chosen_due: Optional[Tuple[CameraSlot, np.ndarray, np.ndarray]] = None
             saw_frame = False
             updated_cam_name = ""
+            draw_kps = bool(self.config.draw_skeleton)
 
             for cam_prio, slot in enumerate(self.slots):
                 if not slot.camera.connected:
@@ -1240,37 +1259,89 @@ class ShopliftingDetector:
                 self.camera = slot.camera
                 slot.frame_idx += 1
 
-                # Lightweight load-balanced step using measured real latency (never assumes 30 FPS)
+                # Equal load-balanced step across all cameras (throttling slows all cameras alike)
                 cam_step = step
-                if hw_snap.get("throttled") and cam_prio > 0:
-                    cam_step = max(step, step + 1)
+                is_fair_turn = (len(self.slots) == 1) or (slot is oldest_slot)
+                want_analyze = (chosen_due is None) and is_fair_turn and (slot.frame_idx % cam_step == 0)
 
-                is_round_robin_turn = (len(self.slots) == 1) or (cam_prio == active_idx)
-                want_analyze = is_round_robin_turn and (slot.frame_idx % cam_step == 0)
-
+                priv_polys = self.zone_manager.privacy_polygons(slot.name)
                 if not want_analyze:
-                    # Zero full-res copy: downscale directly to <=960px preview & carry last boxes
+                    # Zero full-res copy: downscale directly to <=960px preview & glide full stick-figure skeleton
                     preview = self._cap_preview(frame, 960)
+                    if priv_polys:
+                        apply_privacy_masks(preview, priv_polys)
                     fh_p, fw_p = preview.shape[:2]
                     self._active_camera_name = slot.name
                     self._draw_shelf(preview, self.shelf_pixels(slot.name, fw_p, fh_p))
                     self.zone_manager.draw(preview, slot.name)
+                    if self.config.heatmap_enabled:
+                        self.heatmap.render_overlay(preview, slot.name, alpha=0.40)
                     carried = slot.propagator.propagate(now_loop, fw_p, fh_p)
                     for item in carried:
                         bx1, by1, bx2, by2 = item["bbox"]
-                        col = item["color"]
-                        cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
-                        cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+                        if item.get("group") == "crowd":
+                            draw_crowd_person(preview, (bx1, by1, bx2, by2), str(item.get("label", "")))
+                            continue
+                        ov = item.get("overlay")
+                        if ov is not None:
+                            draw_person_overlay(
+                                preview,
+                                bbox=(bx1, by1, bx2, by2),
+                                track_id=int(item["track_id"]),
+                                activity_label=str(ov.get("activity") or ""),
+                                status_label=str(ov.get("status") or ""),
+                                alert_state=str(ov.get("state") or "normal"),
+                                mask=None,
+                                kps=ov.get("kps") if draw_kps else None,
+                                confs=ov.get("kcf") if draw_kps else None,
+                                pocket_box=ov.get("pocket"),
+                            )
+                        else:
+                            col = item["color"]
+                            cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
+                            cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
                     slot.last_view = preview
                     if not updated_cam_name:
                         updated_cam_name = slot.name
                     continue
 
-                # Preview-sized frame (<=960px) used for motion gate + single-net analysis
+                # Preview-sized frame (<=960px) used for motion gate + safety monitor + single-net analysis
                 work_frame = self._cap_preview(frame, 960)
+                if priv_polys:
+                    apply_privacy_masks(work_frame, priv_polys)
+                if self.config.fire_alert_enabled or self.config.after_hours_alert_enabled:
+                    excl_p = (self.zone_manager.zones.get(slot.name) or {}).get("exclude") or ()
+                    safety_evs = slot.safety.update(
+                        work_frame,
+                        timestamp=now_loop,
+                        opening_time=self.config.opening_time,
+                        closing_time=self.config.closing_time,
+                        after_hours_enabled=bool(self.config.after_hours_alert_enabled),
+                        fire_detection_enabled=bool(self.config.fire_alert_enabled),
+                        excluded_polygons=excl_p,
+                    )
+                    if safety_evs:
+                        self._active_camera_name = slot.name
+                        fh_s, fw_s = work_frame.shape[:2]
+                        for sev in safety_evs:
+                            s_msg = (
+                                "Olasi yangin/alev hareketi! Acil kontrol edin."
+                                if sev == "possible_fire"
+                                else "Mesai disi hareket tespit edildi! Kontrol edin."
+                            )
+                            self._emit_alert(
+                                frame=work_frame,
+                                bbox=(0, 0, fw_s, fh_s),
+                                confidence=0.90,
+                                reason=s_msg,
+                                track_id=0,
+                                calib_features={"trigger": sev},
+                                level="alarm",
+                            )
                 if not self._has_motion(work_frame, slot):
                     slot.propagator.clear()
                     slot.person_count = 0
+                    slot.last_analyzed_ts = now_loop
                     fh_w, fw_w = work_frame.shape[:2]
                     self._active_camera_name = slot.name
                     self._draw_shelf(work_frame, self.shelf_pixels(slot.name, fw_w, fh_w))
@@ -1278,6 +1349,7 @@ class ShopliftingDetector:
                     slot.last_view = work_frame
                     updated_cam_name = slot.name
                     continue
+                slot.last_analyzed_ts = now_loop
                 chosen_due = (slot, frame, work_frame)
                 updated_cam_name = slot.name
 
@@ -2311,7 +2383,21 @@ class ShopliftingDetector:
                 pocket_box=state.behavior.last_pocket_box,
             )
             propagator_items.append(
-                {"track_id": tid, "bbox": bbox, "label": f"ID:{tid} | {activity_lbl} | {label}", "color": color, "confirmed": confirmed}
+                {
+                    "track_id": tid,
+                    "bbox": bbox,
+                    "label": f"ID:{tid} | {activity_lbl} | {label}",
+                    "color": color,
+                    "confirmed": confirmed,
+                    "overlay": {
+                        "activity": activity_lbl,
+                        "status": label,
+                        "state": alert_state,
+                        "kps": None if state.behavior.last_kps is None else np.asarray(state.behavior.last_kps, dtype=np.float32).copy(),
+                        "kcf": None if state.behavior.last_confs is None else np.asarray(state.behavior.last_confs, dtype=np.float32).copy(),
+                        "pocket": state.behavior.last_pocket_box,
+                    },
+                }
             )
 
             if confirmed and (now - state.last_alert_time) >= self.config.cooldown_seconds:
@@ -2492,6 +2578,7 @@ class ShopliftingDetector:
 
         propagator_items: List[Dict[str, Any]] = []
         active_foot_bboxes: List[Tuple[int, int, int, int]] = []
+        zone_people: List[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray]]] = []
         focus_candidate: Optional[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[int, int, int, int]], str]] = None
         outside_min_sec = 0.35
         if self.config.sensitivity <= 0.55:
@@ -2691,6 +2778,27 @@ class ShopliftingDetector:
                             bbox,
                             active_side=out.get("active_bag_side", ""),
                         )
+                elif out.get("needs_bag_probe") and state.intake.candidate_bag_box is None and now > state.phone_suppress_until and (now - state.intake.last_candidate_check_ts) >= 0.70:
+                    state.intake.last_candidate_check_ts = now
+                    pb = out.get("bag_probe_wrist_xy")
+                    hi_pb = (int(pb[0] * sx_hi), int(pb[1] * sy_hi)) if pb is not None else None
+                    hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                    cand_p = self._run_candidate_crop_check(hi_frame, hi_pb, hi_bb)
+                    if cand_p["phone"]:
+                        state.intake.suppress_phone(now, duration=4.0)
+                        state.phone_suppress_until = now + 4.0
+                    elif cand_p["bag_box"] is not None:
+                        bx1, by1, bx2, by2 = cand_p["bag_box"]
+                        mapped_bag = (
+                            int(round(bx1 / max(1e-6, sx_hi))),
+                            int(round(by1 / max(1e-6, sy_hi))),
+                            int(round(bx2 / max(1e-6, sx_hi))),
+                            int(round(by2 / max(1e-6, sy_hi))),
+                        )
+                        probe_side = str(out.get("bag_probe_side") or "")
+                        state.intake.set_episode_bag_box(mapped_bag, kps_f, kcf_f, bbox, active_side=probe_side)
+                        if probe_side:
+                            state.intake.mark_direct_bag_probe(probe_side)
 
                 rule_alert = bool(out["alert"]) and cooldown_ok
                 disp_lbl = str(out.get("display_label") or "Normal")
@@ -3025,7 +3133,24 @@ class ShopliftingDetector:
                 confs=kcf_f if self.config.draw_skeleton else None,
                 pocket_box=state.intake.candidate_bag_box,
             )
-            propagator_items.append({"track_id": tid, "bbox": bbox, "label": label, "color": color, "confirmed": is_alert or is_fallen})
+            zone_people.append((tid, bbox, kps_f, kcf_f))
+            propagator_items.append(
+                {
+                    "track_id": tid,
+                    "bbox": bbox,
+                    "label": label,
+                    "color": color,
+                    "confirmed": is_alert or is_fallen,
+                    "overlay": {
+                        "activity": disp_lbl,
+                        "status": overlay_status,
+                        "state": overlay_state,
+                        "kps": None if kps_f is None else np.asarray(kps_f, dtype=np.float32).copy(),
+                        "kcf": None if kcf_f is None else np.asarray(kcf_f, dtype=np.float32).copy(),
+                        "pocket": state.intake.candidate_bag_box,
+                    },
+                }
+            )
 
             # Oxania Focus Circle & Auto-Crop Zoom priority selection
             if self.config.focus_zoom_enabled:
@@ -3072,6 +3197,15 @@ class ShopliftingDetector:
                     confs=kcf_f,
                     bag_box=None,
                 )
+
+        # Restricted-area entry & loitering dwell rules (zero-cost when no restricted/loitering zones drawn)
+        self._frame_people = (
+            [p[0] for p in zone_people],
+            [p[1] for p in zone_people],
+            [p[2] for p in zone_people],
+            [p[3] for p in zone_people],
+        )
+        self._check_zone_rules(frame, now)
 
         # Store density heatmap (strided for old-PC efficiency)
         self._heatmap_tick += 1
@@ -3300,8 +3434,9 @@ class ShopliftingDetector:
             self.incidents.record_feedback_meta(alert_id, verdict, reason=false_alarm_reason)
         except Exception as exc:
             self._logger.warning("Vaka geri bildirimi kaydedilemedi (%s): %s", alert_id, exc)
-        # Feed Serverless Store-Local Auto-Calibrator & Pilot Active-Learning Labeled Archive
-        if v_low != "keep_evidence":
+        # Feed Serverless Store-Local Auto-Calibrator & Pilot Active-Learning Labeled Archive (theft events ONLY)
+        is_theft_event = (matched is None) or (str(matched.get("event_type", "theft")) == "theft")
+        if v_low != "keep_evidence" and is_theft_event:
             try:
                 cal_sum = self.calibrator.record_verdict(alert_id, verdict, alert_record=matched)
                 self.stats["calibration"] = cal_sum
@@ -3312,6 +3447,40 @@ class ShopliftingDetector:
             except Exception as exc:
                 self._logger.warning("Aktif ogrenme etiketi kaydedilemedi (%s): %s", alert_id, exc)
         return result or {"id": alert_id, "status": new_status}
+
+    def _check_zone_rules(self, frame: np.ndarray, now: float) -> None:
+        cam_z_rules = self.zone_manager.zones.get(self._active_camera_name) or {}
+        if not (cam_z_rules.get("restricted") or cam_z_rules.get("loitering")) or self._frame_people is None:
+            return
+        ids, boxes, kps_seq, confs_seq = self._frame_people
+        people = []
+        for idx, (tid, box) in enumerate(zip(ids, boxes)):
+            kp = kps_seq[idx] if (kps_seq is not None and idx < len(kps_seq)) else None
+            cf = confs_seq[idx] if (confs_seq is not None and idx < len(confs_seq)) else None
+            people.append((int(tid), box, kp, cf))
+        if not people:
+            return
+        fh, fw = frame.shape[:2]
+        loiter_sec = float(self.config.loiter_seconds if self.config.loiter_seconds != 60.0 else self.config.loitering_seconds)
+        z_events = self.zone_rules.update(
+            self._active_camera_name,
+            cam_z_rules,
+            people,
+            (fw, fh),
+            now,
+            loiter_seconds=max(1.0, loiter_sec),
+        )
+        for zev in z_events:
+            self._emit_alert(
+                frame=frame,
+                bbox=tuple(int(v) for v in zev["bbox"]),
+                confidence=0.88,
+                reason=str(zev["reason"]),
+                track_id=int(zev["track_id"]),
+                calib_features={"trigger": str(zev["event_type"]), "dwell_sec": float(zev.get("dwell_sec", 0.0))},
+                level="alarm",
+                event_type=str(zev["event_type"]),
+            )
 
     def _emit_alert(
         self,
@@ -3325,6 +3494,7 @@ class ShopliftingDetector:
         bag_box: Optional[Tuple[int, int, int, int]] = None,
         calib_features: Optional[Dict[str, float]] = None,
         level: str = "alarm",
+        event_type: str = "theft",
     ) -> Dict[str, Any]:
         if self.alert_vlm.enabled and reason != FALL_ALERT_MESSAGE:
             level = self._vlm_second_opinion(frame, level, calib_features)
@@ -3375,6 +3545,7 @@ class ShopliftingDetector:
             "signal_timeline": build_signal_timeline(confidence, reason, calib_features=calib_features, ts_str=ts.strftime("%d.%m.%Y %H:%M:%S")),
             "calib_features": dict(calib_features) if calib_features else {},
             "level": level,
+            "event_type": str(event_type or "theft"),
             "detect_latency_ms": float(self.stats.get("latency_ms", 0.0)),
         }
 
@@ -3410,6 +3581,18 @@ class ShopliftingDetector:
                 send_telegram_alert_async(
                     self.config.telegram_bot_token,
                     self.config.telegram_chat_id,
+                    event,
+                    body_image_path=body_file,
+                    logger=self._logger,
+                )
+            # Optional SMTP E-Mail notification: body JPEG ONLY (never face JPEG!)
+            if level == "alarm" and self.config.email_sender and self.config.email_password and self.config.email_receiver:
+                send_email_alert_async(
+                    self.config.email_sender,
+                    self.config.email_password,
+                    self.config.email_receiver,
+                    self.config.smtp_server,
+                    int(self.config.smtp_port or 587),
                     event,
                     body_image_path=body_file,
                     logger=self._logger,

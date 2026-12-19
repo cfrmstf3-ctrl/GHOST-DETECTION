@@ -65,8 +65,9 @@ def request_desktop_session() -> None:
 class LegacyCameraAdapter:
     """Universal camera reader (Producer stage) with health telemetry."""
 
-    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None, loop_file: bool = False):
+    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None, loop_file: bool = False, frame_filter: Any = None):
         self.source = source.strip()
+        self._frame_filter = frame_filter
         self.cap: Optional[cv2.VideoCapture] = None
         self.frame: Optional[np.ndarray] = None
         self.latest_queue: LatestFrameQueue[np.ndarray] = LatestFrameQueue()
@@ -97,6 +98,17 @@ class LegacyCameraAdapter:
         )
         self._last_buf_time = 0.0
 
+    def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
+        out = self._normalize_frame(frame)
+        if self._frame_filter is not None:
+            try:
+                res = self._frame_filter(out)
+                if res is not None:
+                    out = res
+            except Exception:
+                pass
+        return out
+
     def _mark_disconnected(self, err_msg: str, now_ts: Optional[float] = None) -> None:
         now = float(now_ts if now_ts is not None else time.time())
         if self.disconnect_since is None:
@@ -123,31 +135,46 @@ class LegacyCameraAdapter:
 
         if self.source.isdigit():
             idx = int(self.source)
-            backends = [
-                ("DSHOW", getattr(cv2, "CAP_DSHOW", 700)),
-                ("MSMF", getattr(cv2, "CAP_MSMF", 1400)),
-                ("ANY", getattr(cv2, "CAP_ANY", 0)),
-            ]
-            for name, api in backends:
-                cap = cv2.VideoCapture(idx, api)
-                if cap and cap.isOpened():
+            from camera_discovery import local_camera_backends
+
+            for api in local_camera_backends():
+                cap = None
+                try:
+                    cap = cv2.VideoCapture(idx, api)
+                    if not cap or not cap.isOpened():
+                        continue
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     apply_shutter_tuning(cap)
-                    ret, test_frame = cap.read()
-                    if ret and test_frame is not None and test_frame.size > 0:
-                        self.cap = cap
-                        self.backend_name = name
-                        norm_f = self._normalize_frame(test_frame)
-                        now = time.time()
-                        with self.lock:
-                            self.frame = norm_f
-                            self.last_frame_ts = now
-                            self.frames_read += 1
-                            self._fps_ts_window.append(now)
-                        self.latest_queue.put_latest(norm_f)
-                        self._mark_connected(now)
-                        return True
-                    cap.release()
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        ret, test_frame = cap.read()
+                        if ret and test_frame is not None and test_frame.size > 0:
+                            self.cap = cap
+                            self.backend_name = str(api)
+                            try:
+                                backend = cap.get(cv2.CAP_PROP_BACKEND)
+                                registry = getattr(cv2, "videoio_registry", None)
+                                if backend and registry is not None:
+                                    self.backend_name = registry.getBackendName(int(backend))
+                            except (AttributeError, cv2.error, TypeError, ValueError):
+                                pass
+                            norm_f = self._normalize_frame(test_frame)
+                            now = time.time()
+                            with self.lock:
+                                self.frame = norm_f
+                                self.last_frame_ts = now
+                                self.frames_read += 1
+                                self._fps_ts_window.append(now)
+                            self.latest_queue.put_latest(norm_f)
+                            self._mark_connected(now)
+                            return True
+                        time.sleep(0.05)
+                except (cv2.error, OSError, ValueError) as exc:
+                    if self._logger is not None:
+                        self._logger.debug("Kamera backend acilamadi (id=%d, api=%d): %s", idx, api, exc)
+                finally:
+                    if cap is not None and cap is not self.cap:
+                        cap.release()
             if _running_as_windows_service() and _in_session_zero():
                 # Session 0 has no webcam access: the service moves the engine to the user's session.
                 request_desktop_session()

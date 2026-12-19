@@ -456,6 +456,63 @@ class FirebasePushBridge:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def send_clip_ready_async(
+        self,
+        fcm_tokens: List[str],
+        store_id: str,
+        event: Dict[str, Any],
+    ) -> None:
+        """Silent data-only FCM push once the 10s MP4 clip finishes writing so phones refresh playback."""
+        if not self.configured:
+            return
+        aid = str(event.get("id", ""))
+        if not aid:
+            return
+        status = str(event.get("video_status", "ready"))
+        tokens = [t.strip() for t in fcm_tokens if t and t.strip()]
+        clip_rel = f"/clips/{aid}.mp4"
+        dur = str(round(float(event.get("video_duration_sec", 0.0)), 1))
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            if not oauth:
+                return
+            fcm_url = f"https://fcm.googleapis.com/v1/projects/{self._project_id}/messages:send"
+            for tok in tokens:
+                msg = {
+                    "message": {
+                        "token": tok,
+                        "android": {"priority": "HIGH"},
+                        "apns": {"headers": {"apns-priority": "5"}, "payload": {"aps": {"content-available": 1}}},
+                        "data": {
+                            "type": "video_ready",
+                            "alert_id": aid,
+                            "clip_path": clip_rel,
+                            "video_status": status,
+                            "video_duration_sec": dur,
+                        },
+                    }
+                }
+                try:
+                    req = urllib.request.Request(
+                        fcm_url,
+                        data=json.dumps(msg).encode("utf-8"),
+                        headers={"Authorization": f"Bearer {oauth}", "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5.0):
+                        pass
+                except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                    self.last_error = str(exc)
+            if store_id and aid:
+                self._write_firestore_doc(
+                    oauth,
+                    f"stores/{store_id}/alerts/{aid}",
+                    {"video_status": status, "video_duration_sec": dur, "clip_path": clip_rel},
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def sync_claim_async(self, store_id: str, alert_id: str, claimed_by: str, claimed_at: str) -> None:
         if not self.configured or not store_id or not alert_id:
             return

@@ -67,6 +67,8 @@ Source: "..\ai_engine\license_manager.py"; DestDir: "{app}\ai_engine"; Flags: ig
 Source: "..\ai_engine\vendor_signing.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\camera_autoconnect.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\zone_zoom.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\zone_rules.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\safety_monitor.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\exit_trajectory.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\backup_restore.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\update_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion

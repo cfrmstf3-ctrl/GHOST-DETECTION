@@ -165,6 +165,17 @@ class ServerRuntimeState:
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),
             fall_detection_enabled=bool(saved.get("fall_detection_enabled", True)),
             heatmap_enabled=bool(saved.get("heatmap_enabled", False)),
+            fire_alert_enabled=bool(saved.get("fire_alert_enabled", False)),
+            after_hours_alert_enabled=bool(saved.get("after_hours_alert_enabled", False)),
+            opening_time=str(saved.get("opening_time", "08:00") or "08:00"),
+            closing_time=str(saved.get("closing_time", "22:00") or "22:00"),
+            loitering_seconds=float(saved.get("loitering_seconds", 45.0)),
+            loiter_seconds=float(saved.get("loiter_seconds", 60.0)),
+            email_sender=str(saved.get("email_sender", "") or ""),
+            email_password=str(saved.get("email_password", "") or ""),
+            email_receiver=str(saved.get("email_receiver", "") or ""),
+            smtp_server=str(saved.get("smtp_server", "") or ""),
+            smtp_port=int(saved.get("smtp_port", 587) or 587),
         )
 
     def remote_access_allowed(self, cfg: Optional[Dict[str, Any]] = None) -> bool:
@@ -279,19 +290,25 @@ class ServerRuntimeState:
             )
 
     def broadcast_video_ready_sync(self, event: Dict[str, Any]) -> None:
-        if self.loop_ref is None:
-            return
-        asyncio.run_coroutine_threadsafe(
-            self.broadcast_all(
-                {
-                    "type": "video_ready",
-                    "id": str(event.get("id", "")),
-                    "video_status": str(event.get("video_status", "ready")),
-                    "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
-                }
-            ),
-            self.loop_ref,
-        )
+        if self.loop_ref is not None:
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_all(
+                    {
+                        "type": "video_ready",
+                        "id": str(event.get("id", "")),
+                        "video_status": str(event.get("video_status", "ready")),
+                        "video_duration_sec": float(event.get("video_duration_sec", 0.0)),
+                    }
+                ),
+                self.loop_ref,
+            )
+        is_alarm = str(event.get("level", "alarm")) != "suspect"
+        if is_alarm and self.firebase_bridge is not None and self.firebase_bridge.configured and self.device_mgr is not None:
+            self.firebase_bridge.send_clip_ready_async(
+                fcm_tokens=self.device_mgr.get_all_fcm_tokens(),
+                store_id=get_hardware_id(),
+                event=event,
+            )
 
     def broadcast_devices_sync(self) -> None:
         if self.loop_ref is None or self.device_mgr is None:

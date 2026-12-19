@@ -218,7 +218,7 @@ class ZoneMaskManager:
     def save(self) -> None:
         self.path.write_text(json.dumps({"cameras": self.zones}, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def set_zone(self, camera_name: str, kind: str, polygons: List[List[List[float]]]) -> None:
+    def set_zone(self, camera_name: str, kind: str, polygons: List[List[List[float]]], append: bool = False) -> None:
         cam = (camera_name or "Kamera 1").strip()
         kl = str(kind or "").strip().lower()
         if kl in ("cashier", "kasa"):
@@ -227,14 +227,20 @@ class ZoneMaskManager:
             k = "exit"
         elif kl in ("exclude", "staff", "mask"):
             k = "exclude"
+        elif kl in ("restricted", "loitering", "privacy"):
+            k = kl
         else:
             k = "aisle"
         clean_polys: List[List[List[float]]] = []
         for poly in polygons:
             if len(poly) >= 3:
                 clean_polys.append([[round(max(0.0, min(1.0, float(p[0]))), 4), round(max(0.0, min(1.0, float(p[1]))), 4)] for p in poly])
-        self.zones.setdefault(cam, {"exclude": [], "aisle": [], "cashier": [], "exit": []})[k] = clean_polys
+        cam_z = self.zones.setdefault(cam, {"exclude": [], "aisle": [], "cashier": [], "exit": []})
+        cam_z[k] = (list(cam_z.get(k) or []) + clean_polys) if append else clean_polys
         self.save()
+
+    def privacy_polygons(self, camera_name: str) -> List[List[List[float]]]:
+        return (self.zones.get(camera_name) or {}).get("privacy") or []
 
     def get_cashier_polygons(self, camera_name: str, fw: int, fh: int) -> List[np.ndarray]:
         return self.get_polygons(camera_name, "cashier", fw, fh)
@@ -293,6 +299,12 @@ class ZoneMaskManager:
         for poly in cam_z.get("exit") or []:
             pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
             cv2.polylines(frame, [pts], True, (63, 73, 217), 2, cv2.LINE_AA)
+        for poly in cam_z.get("restricted") or []:
+            pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
+            cv2.polylines(frame, [pts], True, (40, 40, 240), 2, cv2.LINE_AA)
+        for poly in cam_z.get("loitering") or []:
+            pts = np.array([[int(p[0] * fw), int(p[1] * fh)] for p in poly], dtype=np.int32)
+            cv2.polylines(frame, [pts], True, (20, 170, 255), 2, cv2.LINE_AA)
 
 
 class CustomerFSM:
