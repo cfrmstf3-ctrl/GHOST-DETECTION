@@ -1,4 +1,4 @@
-const { resolvePlan } = require("./_lib/plans");
+const { resolvePlan, verifyDefenderCoupon } = require("./_lib/plans");
 const { providerStatus, createIyzicoCheckout, createStripeCheckout } = require("./_lib/providers");
 
 module.exports = async function handler(req, res) {
@@ -9,7 +9,12 @@ module.exports = async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
 
   const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-  const plan = resolvePlan(body.tier, body.cycle);
+  const couponCode = String(body.coupon_code || "").trim().toUpperCase();
+  const gdKey = String(body.ghost_detection_license || "").trim().toUpperCase();
+  const defenderDiscount =
+    verifyDefenderCoupon(couponCode) ||
+    /^(GP2?-[A-Z0-9_-]{12,})$/.test(gdKey);
+  const plan = resolvePlan(body.tier, body.cycle, { defenderDiscount });
   if (!plan) {
     return res.status(400).json({ ok: false, error: "Gecersiz paket veya abonelik donemi." });
   }

@@ -5,6 +5,8 @@
  *   GHOST_MAIL_FROM  = Ghost Detection Pro <lisans@alanadiniz.com>
  */
 
+const { GHOST_DEFENDER_BUNDLE, issueDefenderCoupon } = require("./plans");
+
 function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -23,6 +25,15 @@ async function sendLicenseEmail({ to, storeName, plan, issued, paymentRef = "", 
     issued.expires_ymd === "20991231"
       ? "Ömür Boyu"
       : `${issued.expires_ymd.slice(6, 8)}.${issued.expires_ymd.slice(4, 6)}.${issued.expires_ymd.slice(0, 4)}`;
+  const defenderCoupon = plan && plan.tier !== "DEF" ? issueDefenderCoupon(issued.license_id || issued.license_key) : "";
+  const defenderBoxHtml = defenderCoupon
+    ? `<div style="background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.40);border-radius:12px;padding:15px;font-size:13.5px;color:#ecfdf5;margin-bottom:18px;">
+        <div style="font-size:11px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:0.06em;">Yan Ürün Hediyesi • %50 İndirim</div>
+        <div style="margin:6px 0 8px;">Ghost Detection aldığınız için yan ürünümüz <strong>Ghost Defender</strong> size özel <strong>%50 indirimle</strong> tanımlandı!</div>
+        <div style="font-family:Consolas,monospace;font-size:15px;color:#34d399;font-weight:800;margin-bottom:8px;">Kupon Kodu: ${escapeHtml(defenderCoupon)}</div>
+        <a href="${escapeHtml(GHOST_DEFENDER_BUNDLE.repo_url)}" style="color:#38bdf8;font-weight:700;">Ghost Defender’ı İncele →</a>
+      </div>`
+    : "";
 
   const html = `
   <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#070b14;color:#f1f5f9;padding:28px;">
@@ -50,6 +61,7 @@ async function sendLicenseEmail({ to, storeName, plan, issued, paymentRef = "", 
           <li>Yukarıdaki <code>GP2-</code> anahtarını yapıştırıp <strong>Anahtarı Etkinleştir</strong> düğmesine basın.</li>
         </ol>
       </div>
+      ${defenderBoxHtml}
       <p style="font-size:13px;color:#94a3b8;margin:0;">
         İndirme &amp; KVKK Rehberleri: <a href="https://ghost-detection-pro.vercel.app" style="color:#38bdf8;">https://ghost-detection-pro.vercel.app</a>
       </p>

@@ -9,6 +9,7 @@ Exposes:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -31,6 +32,7 @@ from version import APP_VERSION
 router = APIRouter()
 
 BILLING_PORTAL_URL = "https://ghost-detection-pro.vercel.app"
+GHOST_DEFENDER_URL = "https://github.com/gezgin1314/GHOST-DEFENDER"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest"
 _UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
@@ -69,6 +71,40 @@ def _audit_billing(request: Request, action: str, target: str = "", summary: str
         pass
 
 
+def _build_defender_offer(cfg: Dict[str, Any], hwid: str) -> Dict[str, Any]:
+    tier = str(cfg.get("license_tier") or "TRL").upper()
+    revoked = bool(cfg.get("license_revoked", False))
+    eligible = tier in ("STD", "PRO", "ENT", "LFT") and not revoked
+    seed = (str(cfg.get("license_id") or "") or hwid or "GHOST").upper()
+    tag = re.sub(r"[^A-Z0-9]", "", seed)[:4].ljust(4, "X")
+    sig = hashlib.sha256(f"GDEF50|{tag}|{hwid}".encode("utf-8")).hexdigest()[:8].upper()
+    coupon = f"GDEF50-{tag}-{sig}" if eligible else ""
+    checkout_url = (
+        f"{BILLING_PORTAL_URL}/?{urlencode({'plan': 'DEF', 'coupon': coupon, 'hwid': hwid})}#fiyatlandirma"
+        if eligible
+        else GHOST_DEFENDER_URL
+    )
+    return {
+        "product": "Ghost Defender",
+        "repo_url": GHOST_DEFENDER_URL,
+        "discount_pct": 50,
+        "eligible": eligible,
+        "coupon_code": coupon,
+        "checkout_url": checkout_url,
+        "headline": (
+            f"Ghost Detection lisansınız aktif — Ghost Defender %50 indirimli! Kupon: {coupon}"
+            if eligible
+            else "Ghost Detection satın aldığınızda yan ürün Ghost Defender otomatik %50 indirime düşer!"
+        ),
+    }
+
+
+@router.get("/api/billing/defender-offer")
+async def api_billing_defender_offer():
+    cfg = state.config_store.load() if state.config_store else {}
+    return {"ok": True, **_build_defender_offer(cfg, get_hardware_id())}
+
+
 @router.get("/api/billing/status")
 async def api_billing_status():
     cfg = state.config_store.load() if state.config_store else {}
@@ -91,6 +127,7 @@ async def api_billing_status():
         "portal_url": BILLING_PORTAL_URL,
         "checkout_url": checkout_url,
         "plans": BILLING_PLANS,
+        "defender_offer": _build_defender_offer(cfg, hwid),
     }
 
 

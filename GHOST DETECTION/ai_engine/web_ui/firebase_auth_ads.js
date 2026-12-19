@@ -165,10 +165,54 @@ async function resolveRemoteCampaigns(adsCfg, firestoreCampaigns) {
   return list;
 }
 
+async function renderDefenderBundlePerk(host) {
+  if (!host || sessionStorage.getItem("ghost_defender_perk_closed") === "1") return;
+  try {
+    const r = await fetch("/api/billing/defender-offer", { cache: "no-store" });
+    if (!r.ok) return;
+    const offer = await r.json();
+    if (!offer || !offer.eligible || !offer.coupon_code) return;
+    host.style.display = "flex";
+    host.style.minHeight = "48px";
+    host.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+          <span style="font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#34d399;background:rgba(16,185,129,.16);border:1px solid rgba(52,211,153,.4);padding:2px 8px;border-radius:999px;white-space:nowrap">YAN ÜRÜN • %50 İNDİRİM</span>
+          <span style="font-size:12.5px;color:#e2e8f0">Ghost Detection lisansınızla <strong>Ghost Defender %50 indirimli!</strong> Kupon: <code style="color:#34d399;font-weight:700">${escHtml(offer.coupon_code)}</code></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button id="btnCopyDefCoupon" class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px">Kuponu Kopyala</button>
+          <a href="${escHtml(safeHref(offer.repo_url))}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="padding:4px 11px;font-size:12px;text-decoration:none">Ghost Defender →</a>
+          <button id="btnCloseDefPerk" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px" title="Kapat">✕</button>
+        </div>
+      </div>`;
+    const cp = document.getElementById("btnCopyDefCoupon");
+    if (cp) {
+      cp.onclick = () => {
+        navigator.clipboard?.writeText(offer.coupon_code).catch(() => {});
+        showMsg(`Ghost Defender %50 indirim kuponu kopyalandı: ${offer.coupon_code}`);
+      };
+    }
+    const cl = document.getElementById("btnCloseDefPerk");
+    if (cl) {
+      cl.onclick = () => {
+        sessionStorage.setItem("ghost_defender_perk_closed", "1");
+        host.style.display = "none";
+      };
+    }
+  } catch {}
+}
+
 function mountAdRotation(adsCfg, firestoreCampaigns) {
   const host = document.getElementById("ghostAdBanner");
   if (!host) return;
-  if (!adsCfg || !adsCfg.enabled || adsCfg.is_paid_license || sessionStorage.getItem("ghost_ad_collapsed") === "1") {
+  if (adsCfg && adsCfg.is_paid_license) {
+    host.style.display = "none";
+    host.innerHTML = "";
+    renderDefenderBundlePerk(host);
+    return;
+  }
+  if (!adsCfg || !adsCfg.enabled || sessionStorage.getItem("ghost_ad_collapsed") === "1") {
     host.style.display = "none";
     host.innerHTML = "";
     return;
