@@ -327,8 +327,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "ads_enabled": True,
-    "adsense_client_id": "",
-    "adsense_slot_id": "",
+    "ad_feed_url": "",
+    "ad_iframe_url": "",
+    "ad_telegram_footer": "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin.",
     "google_account_email": "",
     "google_account_name": "",
     "google_account_uid": "",
@@ -496,6 +497,7 @@ def send_telegram_alert_async(
     event: Dict[str, Any],
     body_image_path: Optional[Path] = None,
     logger: Optional[logging.Logger] = None,
+    ad_footer: str = "",
 ) -> None:
     tok = str(bot_token or "").strip()
     cid = str(chat_id or "").strip()
@@ -508,6 +510,8 @@ def send_telegram_alert_async(
         f"Kamera: {event.get('camera_name', '')}\n"
         f"Guven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
     )
+    if str(ad_footer or "").strip():
+        caption += f"\n\n{str(ad_footer).strip()[:160]}"
 
     def _worker() -> None:
         try:

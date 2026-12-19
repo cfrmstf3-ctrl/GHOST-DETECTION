@@ -1,9 +1,15 @@
 /**
  * Ghost Detection Pro — Firebase (`ghost-detection-2413b`) Google Sign-In,
- * Analytics (G-5K0FJ4G4W1) and Non-Intrusive Free-Tier Ad Banner Module.
+ * Analytics (G-5K0FJ4G4W1), and REAL Working Remote Sponsor / Iframe Ad Engine.
  *
- * Works gracefully both online (loads Firebase v11 ESM + Google Sign-In popup +
- * optional Google AdSense) and completely offline (never blocks the store panel).
+ * Why NOT raw AdSense on localhost:8080?
+ *   Google AdSense blocks localhost/desktop apps. Instead, this module supports
+ *   3 real revenue paths that ACTUALLY work inside Windows .exe / localhost:8080:
+ *     1) Firebase Firestore (`ghost-detection-2413b` -> collection `ads`, doc `active`)
+ *        live sponsor / affiliate campaigns (update anytime from Firebase Console!)
+ *     2) Remote JSON Ad Feed (`ad_feed_url`, e.g. Vercel `/api/ads`)
+ *     3) Hosted HTTPS Ad-Network Iframe (`ad_iframe_url`, e.g. Adsterra/Monetag on your domain)
+ *   Paid PRO/ENTERPRISE stores automatically hide all ads (`is_paid_license === true`).
  */
 
 const FALLBACK_FIREBASE_CONFIG = {
@@ -17,9 +23,17 @@ const FALLBACK_FIREBASE_CONFIG = {
 };
 
 const FB_CDN = "https://www.gstatic.com/firebasejs/11.1.0";
+let _analyticsLog = null;
+let _rotateTimer = null;
 
 function escHtml(v) {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function safeHref(url) {
+  const s = String(url || "").trim();
+  if (s.startsWith("https://") || s.startsWith("http://") || s.startsWith("/")) return s;
+  return "/setup";
 }
 
 function showMsg(msg) {
@@ -35,7 +49,7 @@ function showMsg(msg) {
   }
 }
 
-async function fetchConfig() {
+async function fetchLocalConfig() {
   try {
     const r = await fetch("/api/firebase/web-config", { cache: "no-store" });
     if (r.ok) return await r.json();
@@ -45,75 +59,134 @@ async function fetchConfig() {
     firebase: FALLBACK_FIREBASE_CONFIG,
     google_auth_enabled: true,
     google_account: {},
-    ads: { enabled: true, is_paid_license: false, adsense_client_id: "", adsense_slot_id: "" },
+    ads: { enabled: true, is_paid_license: false, ad_feed_url: "", ad_iframe_url: "" },
   };
 }
 
-function renderAdBanner(adsCfg) {
-  const host = document.getElementById("ghostAdBanner");
-  if (!host) return;
-  if (!adsCfg || !adsCfg.enabled || adsCfg.is_paid_license) {
-    host.style.display = "none";
-    host.innerHTML = "";
-    return;
-  }
-  if (sessionStorage.getItem("ghost_ad_collapsed") === "1") {
-    host.style.display = "none";
-    return;
-  }
+function trackAdEvent(eventName, campaign) {
+  if (!_analyticsLog) return;
+  try {
+    _analyticsLog(eventName, {
+      campaign_id: String((campaign && campaign.id) || "default"),
+      mode: String((campaign && campaign.mode) || "sponsor"),
+    });
+  } catch {}
+}
 
+function renderCampaign(host, campaign) {
+  if (!host || !campaign) return;
   host.style.display = "flex";
-  const client = (adsCfg.adsense_client_id || "").trim();
-  const slot = (adsCfg.adsense_slot_id || "").trim();
+  const mode = String(campaign.mode || "sponsor").toLowerCase();
+  const iframeUrl = safeHref(campaign.iframe_url || "");
 
-  if (client && slot) {
+  if (mode === "iframe" && (iframeUrl.startsWith("https://") || iframeUrl.startsWith("http://"))) {
     host.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px">
-        <span style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;padding:2px 6px;border:1px solid rgba(148,163,184,.25);border-radius:4px">Reklam</span>
-        <div style="flex:1;min-height:54px;display:flex;align-items:center;justify-content:center;overflow:hidden">
-          <ins class="adsbygoogle" style="display:inline-block;width:100%;max-width:728px;height:56px" data-ad-client="${escHtml(client)}" data-ad-slot="${escHtml(slot)}"></ins>
-        </div>
+        <span style="font-size:10px;font-weight:700;letter-spacing:.06em;color:#94a3b8;padding:2px 6px;border:1px solid rgba(148,163,184,.25);border-radius:4px">REKLAM</span>
+        <iframe src="${escHtml(iframeUrl)}" title="Reklam" loading="lazy" referrerpolicy="no-referrer-when-downgrade"
+          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin"
+          style="flex:1;height:56px;max-width:728px;border:0;border-radius:6px;overflow:hidden;background:#0f172a"></iframe>
         <button id="btnCloseAdBar" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px" title="Bu oturum için gizle">✕</button>
       </div>`;
-    if (!document.querySelector('script[src*="pagead2.googlesyndication.com"]')) {
-      const s = document.createElement("script");
-      s.async = true;
-      s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(client)}`;
-      s.crossOrigin = "anonymous";
-      document.head.appendChild(s);
-    }
-    try {
-      (window.adsbygoogle = window.adsbygoogle || []).push({});
-    } catch {}
   } else {
+    const badge = escHtml(campaign.badge || "SPONSOR");
+    const title = escHtml(campaign.title || "Ghost Detection PRO — Reklamsız & Sınırsız Kamera");
+    const text = escHtml(campaign.text || "Ücretsiz sürümde reklam gösterilir. Sınırsız kamera ve reklamsız ekran için PRO lisansa geçin.");
+    const cta = escHtml(campaign.cta || "İncele");
+    const url = safeHref(campaign.url || "/setup");
+    const imgHtml = campaign.image_url && safeHref(campaign.image_url).startsWith("http")
+      ? `<img src="${escHtml(campaign.image_url)}" alt="" style="height:36px;width:auto;max-width:96px;border-radius:6px;object-fit:cover;border:1px solid rgba(148,163,184,.25)">`
+      : "";
+    const external = url.startsWith("http") ? ' target="_blank" rel="noopener noreferrer"' : "";
+
     host.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px;flex-wrap:wrap">
-        <div style="display:flex;align-items:center;gap:10px;min-width:0">
-          <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#fbbf24;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.35);padding:2px 7px;border-radius:999px">REKLAM • ÜCRETSİZ PLAN</span>
-          <span style="font-size:12.5px;color:#cbd5e1">Ghost Detection Pro sınırsız kamera, reklamsız ekran ve öncelikli destek için <strong>PRO lisansa geçin</strong> veya Ayarlar’dan AdSense ID ekleyin.</span>
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+          <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#fbbf24;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.35);padding:2px 7px;border-radius:999px;white-space:nowrap">${badge}</span>
+          ${imgHtml}
+          <div style="min-width:0;overflow:hidden">
+            <div style="font-size:12.5px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title}</div>
+            <div style="font-size:11.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${text}</div>
+          </div>
         </div>
         <div style="display:flex;align-items:center;gap:6px">
-          <a href="/setup" class="btn btn-primary btn-sm" style="padding:5px 11px;font-size:12px;text-decoration:none">Reklamsız PRO</a>
+          <a id="ghostAdCta" href="${escHtml(url)}"${external} class="btn btn-primary btn-sm" style="padding:5px 12px;font-size:12px;text-decoration:none;white-space:nowrap">${cta}</a>
           <button id="btnCloseAdBar" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px" title="Bu oturum için gizle">✕</button>
         </div>
       </div>`;
+    const ctaEl = document.getElementById("ghostAdCta");
+    if (ctaEl) ctaEl.addEventListener("click", () => trackAdEvent("ghost_ad_click", campaign));
   }
 
+  trackAdEvent("ghost_ad_impression", campaign);
   const closeBtn = document.getElementById("btnCloseAdBar");
   if (closeBtn) {
     closeBtn.onclick = () => {
       sessionStorage.setItem("ghost_ad_collapsed", "1");
+      if (_rotateTimer) clearInterval(_rotateTimer);
       host.style.display = "none";
     };
   }
 }
 
+async function resolveRemoteCampaigns(adsCfg, firestoreCampaigns) {
+  const list = [];
+  if (Array.isArray(firestoreCampaigns) && firestoreCampaigns.length) {
+    list.push(...firestoreCampaigns);
+  }
+  const feedUrl = (adsCfg && adsCfg.ad_feed_url ? String(adsCfg.ad_feed_url).trim() : "");
+  if (feedUrl && (feedUrl.startsWith("https://") || feedUrl.startsWith("http://"))) {
+    try {
+      const r = await fetch(feedUrl, { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        if (Array.isArray(j.campaigns) && j.campaigns.length) list.push(...j.campaigns);
+      }
+    } catch {}
+  }
+  const iframeUrl = (adsCfg && adsCfg.ad_iframe_url ? String(adsCfg.ad_iframe_url).trim() : "");
+  if (iframeUrl && !list.length) {
+    list.push({ id: "hosted-iframe", mode: "iframe", iframe_url: iframeUrl });
+  }
+  if (!list.length) {
+    list.push({
+      id: "ghost-pro-default",
+      mode: "sponsor",
+      badge: "ÜCRETSİZ PLAN",
+      title: "Ghost Detection PRO — Reklamsız, Sınırsız Kamera & Öncelikli Destek",
+      text: "Bu reklam alanı Firebase Firestore (ads/active) veya kendi sponsor sunucunuzdan uzaktan yönetilir.",
+      cta: "PRO’ya Geç",
+      url: "/setup",
+    });
+  }
+  return list;
+}
+
+function mountAdRotation(adsCfg, firestoreCampaigns) {
+  const host = document.getElementById("ghostAdBanner");
+  if (!host) return;
+  if (!adsCfg || !adsCfg.enabled || adsCfg.is_paid_license || sessionStorage.getItem("ghost_ad_collapsed") === "1") {
+    host.style.display = "none";
+    host.innerHTML = "";
+    return;
+  }
+  resolveRemoteCampaigns(adsCfg, firestoreCampaigns).then((campaigns) => {
+    let idx = 0;
+    renderCampaign(host, campaigns[0]);
+    if (_rotateTimer) clearInterval(_rotateTimer);
+    if (campaigns.length > 1) {
+      _rotateTimer = setInterval(() => {
+        idx = (idx + 1) % campaigns.length;
+        renderCampaign(host, campaigns[idx]);
+      }, 45000);
+    }
+  });
+}
+
 function updateGoogleButton(user) {
   const btn = document.getElementById("btnGoogleAuth");
   const mobileBtn = document.getElementById("btnMobileGoogle");
-  const label = user
-    ? `${escHtml(user.displayName || user.email || "Google Hesabı")}`
-    : "Google ile Giriş";
+  const label = user ? `${escHtml(user.displayName || user.email || "Google Hesabı")}` : "Google ile Giriş";
 
   if (btn) {
     if (user) {
@@ -129,15 +202,10 @@ function updateGoogleButton(user) {
       btn.dataset.signedIn = "0";
     }
   }
-
   if (mobileBtn) {
     if (user) {
       mobileBtn.textContent = `Google: ${user.displayName || user.email} (Çıkış)`;
       mobileBtn.dataset.signedIn = "1";
-      const devInput = document.getElementById("devName");
-      if (devInput && !devInput.value.trim() && user.displayName) {
-        devInput.value = user.displayName;
-      }
     } else {
       mobileBtn.textContent = "Google ile Giriş Yap";
       mobileBtn.dataset.signedIn = "0";
@@ -146,10 +214,7 @@ function updateGoogleButton(user) {
 }
 
 async function initFirebaseAndAds() {
-  const cfg = await fetchConfig();
-  renderAdBanner(cfg.ads);
-
-  // Restore saved Google label immediately before network SDK finishes
+  const cfg = await fetchLocalConfig();
   if (cfg.google_account && (cfg.google_account.email || cfg.google_account.display_name)) {
     updateGoogleButton({
       displayName: cfg.google_account.display_name,
@@ -162,12 +227,14 @@ async function initFirebaseAndAds() {
   let GoogleAuthProvider = null;
   let signInWithPopup = null;
   let signOut = null;
+  let fsCampaigns = [];
 
   try {
-    const [{ initializeApp }, authMod, analyticsMod] = await Promise.all([
+    const [{ initializeApp }, authMod, analyticsMod, fsMod] = await Promise.all([
       import(`${FB_CDN}/firebase-app.js`),
       import(`${FB_CDN}/firebase-auth.js`),
       import(`${FB_CDN}/firebase-analytics.js`).catch(() => null),
+      import(`${FB_CDN}/firebase-firestore.js`).catch(() => null),
     ]);
     const app = initializeApp(cfg.firebase || FALLBACK_FIREBASE_CONFIG);
     auth = authMod.getAuth(app);
@@ -177,8 +244,27 @@ async function initFirebaseAndAds() {
 
     if (analyticsMod && typeof analyticsMod.isSupported === "function") {
       analyticsMod.isSupported().then((ok) => {
-        if (ok) analyticsMod.getAnalytics(app);
+        if (ok) {
+          const an = analyticsMod.getAnalytics(app);
+          _analyticsLog = (name, params) => analyticsMod.logEvent(an, name, params);
+        }
       }).catch(() => {});
+    }
+
+    // Pull live sponsor / iframe ads directly from Firebase Firestore (`ghost-detection-2413b` -> `ads/active`)
+    if (fsMod && cfg.ads && cfg.ads.enabled && !cfg.ads.is_paid_license) {
+      try {
+        const db = fsMod.getFirestore(app);
+        const snap = await fsMod.getDoc(fsMod.doc(db, "ads", "active"));
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          if (Array.isArray(data.campaigns) && data.campaigns.length) {
+            fsCampaigns = data.campaigns.filter((c) => c && c.active !== false);
+          } else if (data.title || data.iframe_url) {
+            fsCampaigns = [{ id: "firestore-active", ...data }];
+          }
+        }
+      } catch {}
     }
 
     authMod.onAuthStateChanged(auth, async (user) => {
@@ -201,6 +287,8 @@ async function initFirebaseAndAds() {
   } catch (err) {
     console.warn("Firebase Web SDK cevrimdisi veya yuklenemedi:", err);
   }
+
+  mountAdRotation(cfg.ads, fsCampaigns);
 
   const handleClick = async (el) => {
     if (!auth || !GoogleAuthProvider || !signInWithPopup) {

@@ -180,8 +180,9 @@ class PartialConfigPayload(BaseModel):
     clip_pre_seconds: Optional[int] = None
     clip_post_seconds: Optional[int] = None
     ads_enabled: Optional[bool] = None
-    adsense_client_id: Optional[str] = None
-    adsense_slot_id: Optional[str] = None
+    ad_feed_url: Optional[str] = None
+    ad_iframe_url: Optional[str] = None
+    ad_telegram_footer: Optional[str] = None
 
 
 @router.get("/api/system/profile")
@@ -820,8 +821,9 @@ async def api_firebase_web_config():
         "ads": {
             "enabled": ads_allowed,
             "is_paid_license": is_paid,
-            "adsense_client_id": str(cfg.get("adsense_client_id", "") or ""),
-            "adsense_slot_id": str(cfg.get("adsense_slot_id", "") or ""),
+            "ad_feed_url": str(cfg.get("ad_feed_url", "") or ""),
+            "ad_iframe_url": str(cfg.get("ad_iframe_url", "") or ""),
+            "ad_telegram_footer": str(cfg.get("ad_telegram_footer", "") or "") if ads_allowed else "",
         },
     }
 

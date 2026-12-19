@@ -159,6 +159,11 @@ class ServerRuntimeState:
             save_face_crops=bool(saved.get("save_face_crops", False)),
             telegram_bot_token=str(saved.get("telegram_bot_token", "")),
             telegram_chat_id=str(saved.get("telegram_chat_id", "")),
+            ad_telegram_footer=(
+                str(saved.get("ad_telegram_footer", "") or "")
+                if bool(saved.get("ads_enabled", True)) and str(saved.get("license_tier", "") or "").upper() in ("", "TRIAL", "FREE")
+                else ""
+            ),
             alerts_dir=alerts_dir,
             extra_cameras=str(saved.get("extra_cameras", "")),
             performance_profile=str(saved.get("performance_profile", "balanced")),

@@ -3653,6 +3653,7 @@ class ShopliftingDetector:
                     event,
                     body_image_path=body_file,
                     logger=self._logger,
+                    ad_footer=self.config.ad_telegram_footer,
                 )
             # Optional SMTP E-Mail notification: body JPEG ONLY (never face JPEG!)
             if level == "alarm" and self.config.email_sender and self.config.email_password and self.config.email_receiver:

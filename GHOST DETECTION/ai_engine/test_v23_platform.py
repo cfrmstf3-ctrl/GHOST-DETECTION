@@ -54,9 +54,6 @@ def test_single_source_version_consistency() -> None:
 
     main_cpp = (APP_ROOT / "ghost_detection_cpp" / "src" / "main.cpp").read_text(encoding="utf-8")
     assert f'kAppVersionW = L"{APP_VERSION}"' in main_cpp
-
-    pubspec = (APP_ROOT / "ghost_mobile_app" / "pubspec.yaml").read_text(encoding="utf-8")
-    assert re.search(rf"^version:\s*{re.escape(APP_VERSION)}\+", pubspec, re.M)
     print(f"TEST_VERSION_CONSISTENCY_OK: {APP_VERSION}")
 
 

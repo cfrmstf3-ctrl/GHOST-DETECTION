@@ -97,6 +97,7 @@ class DetectorConfig:
     save_face_crops: bool = False
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    ad_telegram_footer: str = ""
     extra_cameras: str = ""
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
