@@ -549,42 +549,27 @@
           </div>
         </div>
 
-        <!-- Interactive Live AI Preview -->
+        <!-- Real Live AI Camera Preview (100% Real 1080p YOLO26n OpenVINO Footage) -->
         <div class="monitor-card">
           <div class="monitor-top">
             <div class="mon-dots">
               <i style="background:#f43f5e"></i><i style="background:#f59e0b"></i><i style="background:#10b981"></i>
             </div>
-            <span style="font-family:'JetBrains Mono',monospace;">KAMERA 1 • YOLO26n OpenVINO • 60.0 FPS</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:0.76rem;">CANLI KAYIT • YOLO26n OpenVINO • 8.5 ms CPU</span>
           </div>
-          <div class="stage">
-            <div class="scan-line"></div>
-            <div class="shelf-zone"><span>RAF BÖLGESİ (ROI)</span></div>
-            <div class="person-box alert" id="simBox">
-              <div class="person-tag" id="simTag">ID:4 • Urun bedene alindi (%86)</div>
-              <svg class="skeleton-svg" viewBox="0 0 140 200" fill="none">
-                <circle cx="70" cy="30" r="12" stroke="#38bdf8" stroke-width="2.5" />
-                <line x1="70" y1="42" x2="70" y2="108" stroke="#38bdf8" stroke-width="3" />
-                <line x1="42" y1="58" x2="98" y2="58" stroke="#38bdf8" stroke-width="3" />
-                <line x1="42" y1="58" x2="26" y2="96" stroke="#818cf8" stroke-width="2.8" />
-                <line x1="26" y1="96" x2="54" y2="112" stroke="#f59e0b" stroke-width="3.2" id="simArm" />
-                <line x1="98" y1="58" x2="114" y2="102" stroke="#818cf8" stroke-width="2.8" />
-                <line x1="114" y1="102" x2="108" y2="136" stroke="#818cf8" stroke-width="2.8" />
-                <line x1="70" y1="108" x2="52" y2="178" stroke="#38bdf8" stroke-width="3" />
-                <line x1="70" y1="108" x2="88" y2="178" stroke="#38bdf8" stroke-width="3" />
-                <circle cx="54" cy="112" r="5" fill="#f59e0b" id="simWrist" />
-              </svg>
-            </div>
-            <div class="hud-bottom">
-              <span id="simStatus" style="color:#fbbf24;font-weight:700;">UYARI: Urun bedene alindi. Cikista kontrol edin.</span>
-              <span style="color:#6ee7b7;">alarm_gate: OK</span>
+          <div style="position:relative;border-radius:14px;overflow:hidden;border:1px solid rgba(56,189,248,0.28);background:#020617;">
+            <video autoplay muted loop playsinline preload="auto" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;">
+              <source src="assets/demo.mp4" type="video/mp4" />
+            </video>
+            <div style="position:absolute;top:10px;right:10px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(5,8,17,0.78);border:1px solid rgba(16,185,129,0.5);font-size:0.72rem;font-weight:700;color:#6ee7b7;backdrop-filter:blur(8px);">
+              <span class="pulse-dot" style="width:6px;height:6px;"></span>GERÇEK AI ÇIKTISI
             </div>
           </div>
-          <div class="sim-controls">
-            <button class="chip active" onclick="setSim('body', this)">Ürün Bedene Alındı</button>
-            <button class="chip" onclick="setSim('consume', this)">Mağazada Ürün Tüketildi</button>
-            <button class="chip" onclick="setSim('bagopen', this)">Sadece Çanta Açma (Sessiz)</button>
-            <button class="chip" onclick="setSim('own', this)">Kendi Eşyası (Sessiz)</button>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;">
+            <span class="chip active" style="cursor:default;">⚡ 50-Epoch YOLO26n (4.2 ms)</span>
+            <span class="chip" style="cursor:default;">🎯 Çift El Gimbal Zoom</span>
+            <span class="chip" style="cursor:default;">🛡️ KVKK Yüz Maskeli</span>
+            <span class="chip" style="cursor:default;">✈️ Telegram 10 sn MP4</span>
           </div>
         </div>
       </div>
@@ -616,9 +601,9 @@
             <span class="badge-live" style="margin-bottom:12px;"><span class="pulse-dot"></span>Gerçek CPU / OpenVINO Çıktısı</span>
             <h3 style="font-size:1.25rem;margin-bottom:10px;">Şüpheli Gizleme Anında Yakalanır</h3>
             <ul class="check-list" style="margin-bottom:18px;">
-              <li><strong>İskelet &amp; Eşya Yörüngesi:</strong> Kişinin dışarıdan alıp çantaya/bedene gizlediği hareket anlık işaretlenir.</li>
-              <li><strong>30 Sn Otomatik Kanıt:</strong> Olayın öncesi ve sonrası RAM halka tamponundan MP4 klibe yazılır.</li>
-              <li><strong>Tek Tıkla ONVIF &amp; USB:</strong> Mevcut Hikvision, Dahua, Tapo kameralarınızla 10 dakikada kurulur.</li>
+              <li><strong>Gerçek 50-Epoch YOLO26n:</strong> 68.657 perakende görüntüsüyle eğitildi — CPU'da <code>4.24 ms</code> (320px) / <code>8.05 ms</code> (480px), <code>%81.6 mAP50</code>.</li>
+              <li><strong>Milimetrik Çift El Zoom + KVKK Maske:</strong> Orijinal 1080p kareden sol ve sağ el anlık yakınlaştırılır; müşteri yüzü 0 ek CPU ile bulanıklaşır.</li>
+              <li><strong>10 Sn MP4 + İnteraktif Telegram:</strong> Olay anında fotoğraf ve 10 sn klip + <em>Ben İlgileniyorum / Doğrulandı / Yanlış Alarm</em> butonları telefona düşer.</li>
             </ul>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <a href="#indir" class="btn btn-primary">Ücretsiz 14 Gün Dene</a>
