@@ -182,7 +182,7 @@ async function renderDefenderBundlePerk(host) {
         </div>
         <div style="display:flex;align-items:center;gap:6px">
           <button id="btnCopyDefCoupon" class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px">Kuponu Kopyala</button>
-          <a href="${escHtml(safeHref(offer.repo_url))}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="padding:4px 11px;font-size:12px;text-decoration:none">Ghost Defender →</a>
+          <a href="${escHtml(safeHref(offer.checkout_url || offer.website_url || offer.repo_url))}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="padding:4px 11px;font-size:12px;text-decoration:none">Ghost Defender (%50) →</a>
           <button id="btnCloseDefPerk" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px" title="Kapat">✕</button>
         </div>
       </div>`;

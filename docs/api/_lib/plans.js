@@ -8,6 +8,7 @@ const crypto = require("crypto");
 const GHOST_DEFENDER_BUNDLE = {
   product_id: "GHOST_DEFENDER",
   name: "Ghost Defender",
+  website_url: "https://docs-chi-ashen-50.vercel.app",
   repo_url: "https://github.com/gezgin1314/GHOST-DEFENDER",
   discount_pct: 50,
   coupon_prefix: "GDEF50",

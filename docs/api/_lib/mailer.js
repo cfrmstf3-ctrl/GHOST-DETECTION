@@ -31,7 +31,7 @@ async function sendLicenseEmail({ to, storeName, plan, issued, paymentRef = "", 
         <div style="font-size:11px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:0.06em;">Yan Ürün Hediyesi • %50 İndirim</div>
         <div style="margin:6px 0 8px;">Ghost Detection aldığınız için yan ürünümüz <strong>Ghost Defender</strong> size özel <strong>%50 indirimle</strong> tanımlandı!</div>
         <div style="font-family:Consolas,monospace;font-size:15px;color:#34d399;font-weight:800;margin-bottom:8px;">Kupon Kodu: ${escapeHtml(defenderCoupon)}</div>
-        <a href="${escapeHtml(GHOST_DEFENDER_BUNDLE.repo_url)}" style="color:#38bdf8;font-weight:700;">Ghost Defender’ı İncele →</a>
+        <a href="${escapeHtml(GHOST_DEFENDER_BUNDLE.website_url)}/?coupon=${encodeURIComponent(defenderCoupon)}#fiyatlandirma" style="color:#38bdf8;font-weight:700;">%50 İndirimle Ghost Defender’ı Al →</a>
       </div>`
     : "";
 

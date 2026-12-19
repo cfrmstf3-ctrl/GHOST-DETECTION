@@ -32,7 +32,8 @@ from version import APP_VERSION
 router = APIRouter()
 
 BILLING_PORTAL_URL = "https://ghost-detection-pro.vercel.app"
-GHOST_DEFENDER_URL = "https://github.com/gezgin1314/GHOST-DEFENDER"
+GHOST_DEFENDER_URL = "https://docs-chi-ashen-50.vercel.app"
+GHOST_DEFENDER_REPO_URL = "https://github.com/gezgin1314/GHOST-DEFENDER"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest"
 _UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
@@ -80,13 +81,14 @@ def _build_defender_offer(cfg: Dict[str, Any], hwid: str) -> Dict[str, Any]:
     sig = hashlib.sha256(f"GDEF50|{tag}|{hwid}".encode("utf-8")).hexdigest()[:8].upper()
     coupon = f"GDEF50-{tag}-{sig}" if eligible else ""
     checkout_url = (
-        f"{BILLING_PORTAL_URL}/?{urlencode({'plan': 'DEF', 'coupon': coupon, 'hwid': hwid})}#fiyatlandirma"
+        f"{GHOST_DEFENDER_URL}/?{urlencode({'coupon': coupon, 'hwid': hwid})}#fiyatlandirma"
         if eligible
-        else GHOST_DEFENDER_URL
+        else f"{GHOST_DEFENDER_URL}/#fiyatlandirma"
     )
     return {
         "product": "Ghost Defender",
-        "repo_url": GHOST_DEFENDER_URL,
+        "website_url": GHOST_DEFENDER_URL,
+        "repo_url": GHOST_DEFENDER_REPO_URL,
         "discount_pct": 50,
         "eligible": eligible,
         "coupon_code": coupon,
