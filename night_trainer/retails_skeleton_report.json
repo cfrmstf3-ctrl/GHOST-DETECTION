@@ -1,0 +1,52 @@
+{
+  "baseline_current_onnx": {
+    "seq_auc": 0.5451,
+    "threshold": 0.4533,
+    "thr_normal_video_fpr": 0.05,
+    "theft_video_recall": "0/35",
+    "videos_with_false_alarm_outside_theft": "0/44"
+  },
+  "retails_trained_seed0": {
+    "seq_auc": 0.731,
+    "threshold": 0.9983,
+    "thr_normal_video_fpr": 0.05,
+    "theft_video_recall": "3/35",
+    "videos_with_false_alarm_outside_theft": "0/44"
+  },
+  "retails_trained_seed1": {
+    "seq_auc": 0.7347,
+    "threshold": 0.9982,
+    "thr_normal_video_fpr": 0.05,
+    "theft_video_recall": "1/35",
+    "videos_with_false_alarm_outside_theft": "0/44"
+  },
+  "retails_trained_seed2": {
+    "seq_auc": 0.7202,
+    "threshold": 0.997,
+    "thr_normal_video_fpr": 0.05,
+    "theft_video_recall": "0/35",
+    "videos_with_false_alarm_outside_theft": "0/44"
+  },
+  "olay_duzeyi_ozet": {
+    "esik": "RetailS normal videolarında (eğitime girmeyen ayrı küme) dizi düzeyinde %5 yanlış alarm",
+    "mevcut_skeleton_stgcn_action.onnx": {
+      "real_seq_auc": 0.545,
+      "gercek_hirsizlik_olay_yakalama": "5/35",
+      "real_seq_fpr": 0.067,
+      "dcsass_holdout2_auc": 0.615
+    },
+    "retails_egitimli_seed0": {
+      "real_seq_auc": 0.771,
+      "gercek_hirsizlik_olay_yakalama": "23/35",
+      "real_seq_fpr": 0.074,
+      "dcsass_holdout2_auc": 0.558
+    },
+    "retails_egitimli_seed1": {
+      "real_seq_auc": 0.737,
+      "gercek_hirsizlik_olay_yakalama": "21/35",
+      "real_seq_fpr": 0.076,
+      "dcsass_holdout2_auc": 0.451
+    },
+    "not": "DCSASS holdout2'de iskelet sinyali rastgele düzeyde (holdout içi LOVO AUC 0.49); 21 pozitifle fark gürültü. Lisans netleşmeden terfi yok, aday checkpoints/skeleton_stgcn_retails_candidate.onnx (git dışı)."
+  }
+}

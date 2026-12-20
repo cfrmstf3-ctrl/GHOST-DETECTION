@@ -1,0 +1,41 @@
+{
+  "dataset": "PoseLift (real retail CCTV, 6 cameras) — independent of all training data",
+  "train_videos": 150,
+  "test_videos": 0,
+  "test_theft_videos": 0,
+  "test_normal_videos": 0,
+  "frame_positive_ratio": 0.0,
+  "published_baselines_frame_auc": {
+    "STG-NF": 0.6746,
+    "TSGAD": 0.6335,
+    "GEPC": 0.6061
+  },
+  "signals": {
+    "stgcn": {
+      "frame_auc": null,
+      "threshold_from_train": 0.4583,
+      "train_video_fpr": 0.1,
+      "test_theft_recall": "0/0",
+      "test_theft_recall_pct": 0.0,
+      "test_videos_with_false_alarm": "0/0"
+    },
+    "graph": {
+      "frame_auc": null,
+      "threshold_from_train": 0.8525,
+      "train_video_fpr": 0.1,
+      "test_theft_recall": "0/0",
+      "test_theft_recall_pct": 0.0,
+      "test_videos_with_false_alarm": "0/0"
+    },
+    "max": {
+      "frame_auc": null,
+      "threshold_from_train": 0.8525,
+      "train_video_fpr": 0.1,
+      "test_theft_recall": "0/0",
+      "test_theft_recall_pct": 0.0,
+      "test_videos_with_false_alarm": "0/0"
+    }
+  },
+  "seconds": 653.5,
+  "per_video": []
+}
