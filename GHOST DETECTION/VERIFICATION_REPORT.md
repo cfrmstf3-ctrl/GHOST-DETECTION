@@ -30,6 +30,7 @@ Sevk edilen model (2026-12-19): 68.657 etiketli perakende görüntüsüyle 50 ep
   - 22 MB ara aday: `F1 = 0.4348` (`Recall %47,6`, `Precision %40,0`, `FPR %14,1`) — birleşik `F1 = 0.5455` (`Recall %71,4`, `FPR %17,9`)
   - **Sevk edilen 5,3 MB YOLO26n** (`night_trainer/ab_yolo26n_holdout_report.json`): tek başına `F1 = 0.3429` (`Recall %28,6`, `Precision %42,9`, `FPR %7,5`)
   - **4 Katmanlı Birleşik Beyin, sevk edilen YOLO26n ile:** **`F1 = 0.5185`** (`Recall %66,7`, `Precision %42,4`, `FPR %17,9`) — mevcut ensemble 22 MB modelin özellikleriyle eğitildi. YOLO26n özellikleriyle yeniden eğitim denendi (2.348 klip, 3 aday): en iyi aday holdout `F1 = 0.4444` verdi, mevcut modelin gerisinde kaldığı için terfi edilmedi (`night_trainer/retrain_mm_yolo26n_report.json`).
+  - **Üretim eşiğinde (`0,63`) gerçekçi değer:** `Recall %38,1`, `FPR %8,5`, AUC `0,764`; `FPR ≤ %5` sınırında `Recall %19`. Bu ölçüm, tablo özellikleri eksik olan eski holdout önbelleği yerine aynı 127 klibin güncel çıkarıcıyla yeniden üretilmiş hâliyle (`holdout2`) yapıldı. `%90/%5` hedefi için yapılan denemeler terfi edilmedi (`night_trainer/fusion_hedef_90_5_report.json`).
   - Aşağıdaki canlı `ShopliftingDetector` ölçümleri 22 MB adayla yapılmıştır; YOLO26n ile tekrarlanmadı.
 
 - **Canlı `ShopliftingDetector` ÖNCE → SONRA (100 klip, `eval_false_alarms.py --profile balanced --sensitivity 0.65`, raf çizmeden):**

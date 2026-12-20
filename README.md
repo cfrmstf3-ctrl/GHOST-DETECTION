@@ -63,6 +63,8 @@ Sevk edilen model: 68.657 etiketli perakende/CCTV görüntüsü üzerinde **50 e
 
 > **Takas notu:** YOLO26n, 22 MB adaya göre CPU'da yaklaşık 4 kat hızlıdır; buna karşılık birleşik sistemde görülmemiş kliplerde yakalama `%71,4 → %66,7` düşer (yanlış alarm aynı). Multimodal ensemble'ı YOLO26n özellikleriyle yeniden eğitmek farkı kapatmadı (en iyi aday F1 0,444 < 0,519); mevcut ensemble korunuyor. Eşikler holdout üzerinde seçildiğinden bu değerler iyimser üst sınırdır.
 
+**Gerçekçi çalışma noktası (2026-12-20):** Yukarıdaki satırlarda eşik holdout üzerinde seçildi. Üretimde kullanılan sabit eşikle (`0,63`) aynı 127 klipte birleşik beyin `%38,1` yakalama / `%8,5` yanlış alarm verir (ayırma gücü AUC `0,764`); yanlış alarm `%5` ile sınırlanınca yakalama `%19`'dur. `%90` yakalama / `%5` yanlış alarm hedefi için yapılan denemeler (UCF'den 1.588 gerçek mağaza klibi eklenerek yeniden eğitim, VideoMAE ve X-CLIP hazır video modelleri) üretim modelini geçemedi; ayrıntılar [night_trainer/fusion_hedef_90_5_report.json](night_trainer/fusion_hedef_90_5_report.json). Sınırlayıcı etken modeller değil veri: tek tek sinyaller bu kliplerde AUC `0,62–0,71` aralığında. Sonraki gerçek kazanç için kendi mağaza görüntüleri (pilot) gerekir.
+
 ### 4. Önceki Standart Veri Kümesi Ölçümleri ve Şeffaflık Notu
 
 | Veri Kümesi | Klip | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) | Açıklama |

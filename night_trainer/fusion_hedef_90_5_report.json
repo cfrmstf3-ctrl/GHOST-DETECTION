@@ -1,0 +1,57 @@
+{
+  "utc": "2026-12-20",
+  "hedef": "recall >= %90 iken FPR <= %5",
+  "protokol": "Model/esik secimi egitimde kaynak videoya gore gruplu 5-kat CV; holdout2 ve UCF test yalnizca sonda sabit esikle olculdu.",
+  "holdout_duzeltmesi": "Eski holdout onbelleginde tablo ozellikleri (cep/el/esya) yoktu (hep 0). Ayni 127 klip guncel cikarici ile holdout2 olarak yeniden uretildi.",
+  "uretim_ensemble_holdout2": {
+    "auc": 0.764,
+    "uretim_esigi_0.63": {
+      "recall": 0.381,
+      "fpr": 0.085
+    },
+    "fpr_5_sinirinda_recall": 0.19
+  },
+  "denemeler": {
+    "yeni_fuzyon_405_gercek_cctv": {
+      "holdout2_auc_aralik": [
+        0.64,
+        0.72
+      ]
+    },
+    "yeni_fuzyon_+UCF_1588_klip": {
+      "egitim_gercek_cctv": 1993,
+      "holdout2_auc_aralik": [
+        0.64,
+        0.69
+      ],
+      "ucf_test_auc_aralik": [
+        0.72,
+        0.78
+      ]
+    },
+    "videomae_k400_gomme": {
+      "holdout2_auc_aralik": [
+        0.38,
+        0.58
+      ]
+    },
+    "xclip_sifir_atis": {
+      "holdout2_auc": 0.572,
+      "ucf_test_auc": 0.671
+    },
+    "temporal_fullft_onceki_model": {
+      "holdout2_auc": 0.685,
+      "uretim_temporal_auc": 0.692
+    }
+  },
+  "teshis": {
+    "tek_sinyal_holdout2_auc": {
+      "temporal_tta": 0.708,
+      "yolo22": 0.697,
+      "yolo26n": 0.656,
+      "stgcn": 0.616
+    },
+    "holdout_ici_video_disarida_birak_auc": 0.489
+  },
+  "karar": "Hicbir aday uretim modelini gecmedi; terfi yok. Hedef bu veriyle ulasilabilir degil; gercek magaza verisi gerekli."
+}
