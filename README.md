@@ -65,6 +65,12 @@ Sevk edilen model: 68.657 etiketli perakende/CCTV görüntüsü üzerinde **50 e
 
 **Gerçekçi çalışma noktası (2026-12-20):** Yukarıdaki satırlarda eşik holdout üzerinde seçildi. Üretimde kullanılan sabit eşikle (`0,63`) aynı 127 klipte birleşik beyin `%38,1` yakalama / `%8,5` yanlış alarm verir (ayırma gücü AUC `0,764`); yanlış alarm `%5` ile sınırlanınca yakalama `%19`'dur. `%90` yakalama / `%5` yanlış alarm hedefi için yapılan denemeler (UCF'den 1.588 gerçek mağaza klibi eklenerek yeniden eğitim, VideoMAE ve X-CLIP hazır video modelleri) üretim modelini geçemedi; ayrıntılar [night_trainer/fusion_hedef_90_5_report.json](night_trainer/fusion_hedef_90_5_report.json). Sınırlayıcı etken modeller değil veri: tek tek sinyaller bu kliplerde AUC `0,62–0,71` aralığında. Sonraki gerçek kazanç için kendi mağaza görüntüleri (pilot) gerekir.
 
+**YOLO hard-negative denemesi (2026-12-21):** `shoplifting_model.pt`, UCF eğitim bölümündeki hırsızlık içermeyen mağaza videolarından toplanan 530 yanlış alarm karesiyle ince ayarlandı. Canlı motorun kullandığı yolda (kişi kutusu 2× genişletilir, 480 px, eşik `0,45`) ve UCF'nin görülmemiş test videolarında şu sonuç alındı:
+- normal karelerde yanlış alarm `%5,6`'dan `%2,2`'ye düştü;
+- yakalanan hırsızlık segmenti `5/12`'den `3/12`'ye indi.
+
+Bu yüzden aday terfi edilmedi. Ayrıntılar: [night_trainer/yolo_hn_compare_report.json](night_trainer/yolo_hn_compare_report.json). İki modelin de bu yoldaki kare düzeyi ayırma gücü (AUC `0,51–0,54`) gerçek CCTV'de rastgeleye yakın. Kişi kırpıntısı YOLO skoru tek başına hırsızlık kanıtı sayılmamalı.
+
 ### 4. Önceki Standart Veri Kümesi Ölçümleri ve Şeffaflık Notu
 
 | Veri Kümesi | Klip | Kesinlik (Precision) | Yakalama (Recall) | Yanlış Alarm (FPR) | Açıklama |

@@ -1,0 +1,66 @@
+{
+  "canli_yol_kisi_kirpintisi_480": {
+    "esik": 0.45,
+    "normal_kare": 5763,
+    "hirsizlik_segment": 12,
+    "sevk_edilen": {
+      "normal_kare_yanlis_alarm": "325/5763 (%5.64)",
+      "yakalanan_segment": "5/12",
+      "hirsizlik_kare_tetik_orani": 0.029,
+      "kare_auc": 0.5107
+    },
+    "hn_aday": {
+      "normal_kare_yanlis_alarm": "129/5763 (%2.24)",
+      "yakalanan_segment": "3/12",
+      "hirsizlik_kare_tetik_orani": 0.039,
+      "kare_auc": 0.537
+    }
+  },
+  "ucf_test_hirsizlik_segmentleri_tam_kare_640": {
+    "segment": 12,
+    "sevk_edilen": {
+      "yakalanan_segment": "5/12",
+      "ortalama_tetik_orani": 0.08
+    },
+    "hn_aday": {
+      "yakalanan_segment": "7/12",
+      "ortalama_tetik_orani": 0.119
+    }
+  },
+  "tup_auc_holdout2": {
+    "klip": 127,
+    "pozitif": 21,
+    "sevk_edilen": {
+      "yolo_shop_peak": 0.6204,
+      "yolo_shop_top3": 0.6253,
+      "yolo_shop_mean": 0.6258,
+      "yolo_susp_max": 0.4953
+    },
+    "hn_aday": {
+      "yolo_shop_peak": 0.4288,
+      "yolo_shop_top3": 0.4283,
+      "yolo_shop_mean": 0.4283,
+      "yolo_susp_max": 0.5
+    }
+  },
+  "tup_auc_ucf_test": {
+    "klip": 281,
+    "pozitif": 17,
+    "sevk_edilen": {
+      "yolo_shop_peak": 0.3532,
+      "yolo_shop_top3": 0.3485,
+      "yolo_shop_mean": 0.3485,
+      "yolo_susp_max": 0.4792
+    },
+    "hn_aday": {
+      "yolo_shop_peak": 0.3693,
+      "yolo_shop_top3": 0.3693,
+      "yolo_shop_mean": 0.3693,
+      "yolo_susp_max": 0.4905
+    }
+  },
+  "ucf_test_normal_kare_yanlis_alarm": {
+    "sevk_edilen": "146/5743 (%2.5)",
+    "hn_aday": "16/5743 (%0.3)"
+  }
+}
