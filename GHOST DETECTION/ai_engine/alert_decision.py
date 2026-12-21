@@ -20,6 +20,13 @@ CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous on
 CAMERA_ALARM_GAP_SEC = 60.0  # at most one phone push per camera per minute; later ones go to the panel
 PENDING_CONFIRM_SEC = 3.0  # how long a first-stage cue waits for the temporal model
 
+# A multimodal trigger reaches the phone only when the ensemble AND the temporal video model are both sure;
+# otherwise it stays a panel 'suspect'. On real UCF store CCTV the crop-YOLO peak is higher on false than on
+# true multimodal triggers, so it no longer promotes them. Tuned on the UCF train-split audit
+# (night_trainer/replay_alert_rules.py): phone false alarms/hour 23.8 -> 13.2, theft events with a phone alarm 8 -> 9 of 21.
+MM_ALARM_MIN_PROB = 0.80
+MM_ALARM_MIN_TEMPORAL = 0.72
+
 # Triggers that already include the temporal video model and therefore skip the confirmation step.
 CONFIRMABLE_TRIGGERS = ("pose_rule", "bag_rule", "visual_hit", "visual_sustained")
 
@@ -175,13 +182,8 @@ def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) ->
     if trigger == "multimodal":
         if "mm_prob" not in feats:
             return "alarm"
-        strong_mm = (
-            float(feats.get("mm_prob", 0.0)) >= 0.74
-            or float(feats.get("t_shop", 0.0)) >= 0.72
-            or float(feats.get("s_peak", 0.0)) >= 0.45
-            or float(feats.get("skel_prob", 0.0)) >= 0.55
-        )
-        return "alarm" if strong_mm else "suspect"
+        sure = float(feats.get("mm_prob", 0.0)) >= MM_ALARM_MIN_PROB and float(feats.get("t_shop", 0.0)) >= MM_ALARM_MIN_TEMPORAL
+        return "alarm" if sure else "suspect"
     if conf_t is None:
         return "suspect"
     cues = sum((

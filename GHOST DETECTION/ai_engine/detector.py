@@ -277,7 +277,13 @@ class ShopliftingDetector:
         self._profile_key = prof_key
         self._heatmap_stride = int(prof_vals.get("heatmap_stride", 2))
         self._heatmap_tick = 0
-        self.fall_detector = FallDetector(still_confirm_sec=2.4, cooldown_sec=30.0)
+        # Store-CCTV guards (night_trainer/replay_fall_rules.py; UR Fall frontal clips + 37 UCF store videos):
+        # false fall alarms 15 -> 1 (14.5 -> 1.0 per hour), real falls caught 9/30 -> 7/30. Most missed falls
+        # are people the person detector no longer finds once they lie down, not rule misses.
+        self.fall_detector = FallDetector(
+            still_confirm_sec=2.4, cooldown_sec=30.0, require_head_drop=True, max_bottom_rise=0.25,
+            min_torso_tilt=50.0, ignore_bottom_edge=True, require_standing_baseline=True,
+        )
         self.heatmap = StoreHeatmap(grid_w=64, grid_h=36, decay=0.996)
         self.camera_guard = CameraHealthGuard(sustain_sec=4.0, signal_loss_sec=20.0, cooldown_sec=300.0)
         self._telegram_muted_until: float = 0.0

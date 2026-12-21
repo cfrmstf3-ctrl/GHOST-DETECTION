@@ -78,6 +78,9 @@ def main() -> None:
         "bas+alt+govde": lambda: FD(require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0),
         "alt+govde": lambda: FD(max_bottom_rise=0.25, min_torso_tilt=50.0),
         "bas+alt+govde_4sn": lambda: FD(still_confirm_sec=4.0, require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0),
+        "bas+alt+govde+kenar": lambda: FD(require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0, ignore_bottom_edge=True),
+        "bas+alt+govde+ayakta": lambda: FD(require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0, require_standing_baseline=True),
+        "hepsi": lambda: FD(require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0, ignore_bottom_edge=True, require_standing_baseline=True),
     }
     for name, factory in variants.items():
         print(f"{name:20s}", json.dumps(score(fall_rows, neg_rows, factory), ensure_ascii=False))

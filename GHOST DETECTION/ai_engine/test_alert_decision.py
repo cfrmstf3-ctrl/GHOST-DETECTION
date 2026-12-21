@@ -88,6 +88,12 @@ def test_alert_level_needs_two_cues_for_phone_alarm() -> None:
     assert alert_level("visual_hit", {"s_peak": 0.9, "t_shop": 0.9}, None) == "suspect"
 
 
+def test_multimodal_phone_alarm_needs_ensemble_and_temporal_agreement() -> None:
+    assert alert_level("multimodal", {"mm_prob": 0.85, "t_shop": 0.78}, 0.60) == "alarm"
+    assert alert_level("multimodal", {"mm_prob": 0.85, "t_shop": 0.65}, 0.60) == "suspect"
+    assert alert_level("multimodal", {"mm_prob": 0.76, "t_shop": 0.90, "s_peak": 0.9}, 0.60) == "suspect"
+
+
 def test_camera_pacer_limits_phone_alarms_and_merges_alerts() -> None:
     p = CameraPacer()
     assert p.pace("kasa", "alarm", 100.0) == "alarm"

@@ -52,3 +52,18 @@ def test_torso_tilt_from_keypoints() -> None:
     assert torso_tilt_deg(kps, conf) > 80.0
     conf[[11, 12]] = 0.1
     assert torso_tilt_deg(kps, conf) is None
+
+
+def test_person_cut_off_by_frame_bottom_is_not_a_fall() -> None:
+    near_camera = (100, 150, 260, 480)  # upright but legs leave the frame (fills the lower half)
+    wide_at_edge = (60, 340, 300, 480)  # same person bending: wide box, still touching the bottom edge
+    for guarded in (False, True):
+        det = FallDetector(ignore_bottom_edge=guarded)
+        t, alerts = 0.0, 0
+        for _ in range(20):
+            det.update(1, near_camera, FRAME, t)
+            t += 0.1
+        for _ in range(40):
+            alerts += det.update(1, wide_at_edge, FRAME, t)["alert"]
+            t += 0.1
+        assert (alerts == 0) == guarded

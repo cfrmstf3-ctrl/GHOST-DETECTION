@@ -582,6 +582,9 @@ class FallDetector:
         the lower body got occluded; a fallen person's feet stay on (or move along) the floor.
       * `min_torso_tilt`: when shoulders and hips are visible, the torso must lean at least this many
         degrees from vertical (lying), otherwise it is a standing / sitting person.
+      * `ignore_bottom_edge`: a box cut off by the bottom of the frame (person close to the camera) gets
+        wide without falling; such boxes cannot start a fall.
+      * `require_standing_baseline`: only a person seen upright before can fall.
     """
 
     def __init__(
@@ -591,12 +594,16 @@ class FallDetector:
         require_head_drop: bool = False,
         max_bottom_rise: Optional[float] = None,
         min_torso_tilt: Optional[float] = None,
+        ignore_bottom_edge: bool = False,
+        require_standing_baseline: bool = False,
     ) -> None:
         self.still_confirm_sec = float(still_confirm_sec)
         self.cooldown_sec = float(cooldown_sec)
         self.require_head_drop = bool(require_head_drop)
         self.max_bottom_rise = max_bottom_rise
         self.min_torso_tilt = min_torso_tilt
+        self.ignore_bottom_edge = bool(ignore_bottom_edge)
+        self.require_standing_baseline = bool(require_standing_baseline)
         self._tracks: Dict[int, _FallTrackState] = {}
 
     def prune(self, active_ids: set) -> None:
@@ -660,7 +667,12 @@ class FallDetector:
         head_dropped = (head_y - prev_head_y) >= (0.28 * ref_h)
         is_horizontal = aspect >= 1.15
 
-        onset = (head_dropped or (aspect_jump and not self.require_head_drop)) and not self._lower_body_occluded(st, y2, now, ref_h)
+        onset = (
+            (head_dropped or (aspect_jump and not self.require_head_drop))
+            and not self._lower_body_occluded(st, y2, now, ref_h)
+            and not (self.ignore_bottom_edge and y2 >= fh * 0.98)
+            and not (self.require_standing_baseline and st.standing_h <= 0.0)
+        )
         if is_horizontal and (onset or st.fall_started_at > 0.0):
             if st.fall_started_at <= 0.0:
                 st.fall_started_at = now
