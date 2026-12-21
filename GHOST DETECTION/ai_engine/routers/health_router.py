@@ -9,7 +9,6 @@ import time
 from typing import Any, Dict
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
 
 from health_monitor import build_service_health, run_step_by_step_diagnostics
 from server_state import state

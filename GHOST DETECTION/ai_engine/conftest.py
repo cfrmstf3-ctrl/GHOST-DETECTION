@@ -1,0 +1,49 @@
+"""Pytest ayarı: yalnızca Windows sürüm paketinde bulunan ikili dosyalara / isteğe bağlı paketlere bağlı
+testler, bunlar yoksa (Linux geliştirme makinesi, CI) hata yerine "atlandı" olarak raporlanır.
+
+Sürüm kabulü (`scripts/run_quality_checks.ps1`) bu dosyaları `python test_x.py` ile doğrudan çalıştırdığı
+için orada hiçbir test atlanmaz. Pytest'te de zorunlu tutmak için: GHOST_RELEASE_CHECK=1.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+ENGINE_DIR = Path(__file__).resolve().parent
+APP_ROOT = ENGINE_DIR.parent
+
+_RELEASE_ARTIFACTS = (
+    "skeleton_stgcn_action.onnx",
+    "temporal_action_model_int8.onnx",
+    "multimodal_ensemble.joblib",
+    "ghost_native_core.dll",
+    "shoplifting_model_openvino_model/shoplifting_model.xml",
+)
+
+
+def _missing_release_artifacts() -> list[str]:
+    return [fn for fn in _RELEASE_ARTIFACTS if not (ENGINE_DIR / fn).is_file()]
+
+
+def _skip_reason(name: str) -> str | None:
+    if name == "test_embedded_runtime_clean_path_and_api_auth" and not (APP_ROOT / "runtime" / "python.exe").is_file():
+        return "gömülü Windows runtime (runtime/python.exe) yalnızca sürüm paketinde var"
+    if name == "test_native_cpp_core" and (os.name != "nt" or not (ENGINE_DIR / "ghost_native_core.dll").is_file()):
+        return "ghost_native_core.dll yalnızca Windows sürüm paketinde yüklenebilir"
+    if name.startswith("test_real_cpu_fps") and os.environ.get("CI"):
+        return "paylaşılan CI makinesinde FPS ölçümü güvenilir değil (sürüm kabulünde gerçek makinede çalışır)"
+    if name == "test_compression_artifacts" and _missing_release_artifacts():
+        return f"sürüm artefaktları eksik: {', '.join(_missing_release_artifacts())}"
+    return None
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if os.environ.get("GHOST_RELEASE_CHECK") == "1":
+        return
+    for item in items:
+        reason = _skip_reason(item.name)
+        if reason:
+            item.add_marker(pytest.mark.skip(reason=reason))

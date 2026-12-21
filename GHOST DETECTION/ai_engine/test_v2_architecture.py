@@ -142,24 +142,33 @@ def test_fsm_and_adaptive_threshold() -> None:
 
 
 def test_ops_runtime() -> None:
-    # 1) ZeroMQ PUB/SUB real sub-ms test
-    import zmq
-
+    # 1) Event bus: ZeroMQ PUB/SUB when pyzmq is installed (dev), in-memory fallback otherwise
+    #    (the lean shipping runtime, requirements_runtime.txt, has no pyzmq).
     port = 15557
     endpoint = f"tcp://127.0.0.1:{port}"
     bus = EventBusPublisher(zmq_endpoint=endpoint)
-    sub = zmq.Context.instance().socket(zmq.SUB)
-    sub.setsockopt(zmq.RCVTIMEO, 1000)
-    sub.connect(endpoint)
-    sub.setsockopt_string(zmq.SUBSCRIBE, "alert")
-    time.sleep(0.08)
-    t0 = time.perf_counter()
-    bus.publish("alert", {"id": "test01", "confidence": 96.4})
-    topic_b, msg_b = sub.recv_multipart()
-    zmq_ms = (time.perf_counter() - t0) * 1000.0
-    parsed = json.loads(msg_b.decode("utf-8"))
-    assert topic_b == b"alert" and parsed["data"]["id"] == "test01"
-    sub.close(linger=0)
+    try:
+        import zmq
+    except ImportError:
+        zmq = None
+    if zmq is None:
+        bus.publish("alert", {"id": "test01", "confidence": 96.4})
+        assert bus.backend == "in-memory" and bus.info()["zmq_active"] is False
+        assert bus.recent_events(1)[0]["data"]["id"] == "test01"
+        zmq_ms = 0.0
+    else:
+        sub = zmq.Context.instance().socket(zmq.SUB)
+        sub.setsockopt(zmq.RCVTIMEO, 1000)
+        sub.connect(endpoint)
+        sub.setsockopt_string(zmq.SUBSCRIBE, "alert")
+        time.sleep(0.08)
+        t0 = time.perf_counter()
+        bus.publish("alert", {"id": "test01", "confidence": 96.4})
+        topic_b, msg_b = sub.recv_multipart()
+        zmq_ms = (time.perf_counter() - t0) * 1000.0
+        parsed = json.loads(msg_b.decode("utf-8"))
+        assert topic_b == b"alert" and parsed["data"]["id"] == "test01"
+        sub.close(linger=0)
     bus.close()
 
     # 2) Watchdog exponential backoff
@@ -193,29 +202,37 @@ def test_ops_runtime() -> None:
 def test_compression_artifacts() -> None:
     import onnxruntime as ort
 
+    # Models the installer ships (installer/GhostDetection.iss) and the runtime loads.
     for fn in (
-        "student_distilled_action.onnx",
-        "yolov8n-pose_int8_calib.onnx",
         "skeleton_stgcn_action.onnx",
-        "temporal_action_model_int8_emb.onnx",
+        "temporal_action_model_int8.onnx",
         "multimodal_ensemble.joblib",
         "ghost_native_core.dll",
+        "shoplifting_model_openvino_model/shoplifting_model.xml",
+        "shoplifting_model_openvino_model/shoplifting_model.bin",
     ):
         p = ENGINE_DIR / fn
         assert p.is_file() and p.stat().st_size > 1024, f"Missing/empty artifact: {p}"
-    # Smoke-run INT8 calibrated pose model + distilled student ONNX
-    s_pose = ort.InferenceSession(str(ENGINE_DIR / "yolov8n-pose_int8_calib.onnx"), providers=["CPUExecutionProvider"])
-    in_p = s_pose.get_inputs()[0]
-    h_p = in_p.shape[2] if len(in_p.shape) >= 4 and isinstance(in_p.shape[2], int) else 192
-    w_p = in_p.shape[3] if len(in_p.shape) >= 4 and isinstance(in_p.shape[3], int) else 192
-    s_pose.run(None, {in_p.name: np.zeros((1, 3, h_p, w_p), dtype=np.float32)})
+    s_skel = ort.InferenceSession(str(ENGINE_DIR / "skeleton_stgcn_action.onnx"), providers=["CPUExecutionProvider"])
+    in_k = s_skel.get_inputs()[0]
+    out_k = s_skel.run(None, {in_k.name: np.zeros((1, 24, 17, 6), dtype=np.float32)})[0]
+    assert out_k.shape[0] == 1
 
-    s_stu = ort.InferenceSession(str(ENGINE_DIR / "student_distilled_action.onnx"), providers=["CPUExecutionProvider"])
-    in_s = s_stu.get_inputs()[0]
-    dim_s = in_s.shape[1] if len(in_s.shape) >= 2 and isinstance(in_s.shape[1], int) else 68
-    out_s = s_stu.run(None, {in_s.name: np.zeros((1, dim_s), dtype=np.float32)})[0]
-    assert out_s.size == 1
-    print("COMPRESSION_ARTIFACTS_OK: all 6 optimized binaries/models verified (INT8 pose + 14.4KB distilled student)")
+    # Optional compression experiments (model_compression.py); never shipped, smoke-run only if present.
+    pose_int8 = ENGINE_DIR / "yolov8n-pose_int8_calib.onnx"
+    if pose_int8.is_file():
+        s_pose = ort.InferenceSession(str(pose_int8), providers=["CPUExecutionProvider"])
+        in_p = s_pose.get_inputs()[0]
+        h_p = in_p.shape[2] if len(in_p.shape) >= 4 and isinstance(in_p.shape[2], int) else 192
+        w_p = in_p.shape[3] if len(in_p.shape) >= 4 and isinstance(in_p.shape[3], int) else 192
+        s_pose.run(None, {in_p.name: np.zeros((1, 3, h_p, w_p), dtype=np.float32)})
+    student = ENGINE_DIR / "student_distilled_action.onnx"
+    if student.is_file():
+        s_stu = ort.InferenceSession(str(student), providers=["CPUExecutionProvider"])
+        in_s = s_stu.get_inputs()[0]
+        dim_s = in_s.shape[1] if len(in_s.shape) >= 2 and isinstance(in_s.shape[1], int) else 68
+        assert s_stu.run(None, {in_s.name: np.zeros((1, dim_s), dtype=np.float32)})[0].size == 1
+    print("COMPRESSION_ARTIFACTS_OK: shipped models present and ST-GCN ONNX runs")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,6 @@ isolated from live store cameras and production `alerts.db`.
 
 from __future__ import annotations
 
-import base64
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
@@ -371,7 +370,7 @@ class MultiCameraLab:
 
     def start(self) -> None:
         first_path, _ = self.videos[0]
-        extra = "\n".join(f"{name}|{p}" for (p, _), name in zip(self.videos[1:], self.cam_names[1:]))
+        extra = "\n".join(f"{name}|{p}" for (p, _), name in zip(self.videos[1:], self.cam_names[1:], strict=False))
         cfg = DetectorConfig(
             source=str(first_path),
             camera_name=self.cam_names[0],
@@ -435,7 +434,7 @@ class MultiCameraLab:
             for a in self.alerts:
                 alert_counts[a["camera"]] = alert_counts.get(a["camera"], 0) + 1
         rows = []
-        for i, ((_, fname), cname) in enumerate(zip(self.videos, self.cam_names)):
+        for i, ((_, fname), cname) in enumerate(zip(self.videos, self.cam_names, strict=False)):
             slot = slots[i] if i < len(slots) else None
             frames = int(slot.camera.frames_read) if slot is not None else 0
             total = self._totals[i] if i < len(self._totals) else 0

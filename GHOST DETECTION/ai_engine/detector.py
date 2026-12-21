@@ -37,6 +37,14 @@ from body_intake_rule import (
     expand_box_2x,
     should_use_pose_rule,
 )
+from alert_decision import (
+    CameraPacer,
+    DecisionInputs,
+    alert_level,
+    effective_mm_threshold,
+    select_trigger,
+    temporal_confirm,
+)
 from camera_adapter import LegacyCameraAdapter
 from decision_engine import AdaptiveThresholdController, ZoneMaskManager
 from exit_trajectory import EXIT_ALERT_MESSAGE, ExitWithoutCheckoutRule
@@ -105,6 +113,7 @@ from pipeline_utils import (
     AsyncTaskWorker,
     FramePreprocessor,
     LatestFrameQueue,
+    LightweightBoxPropagator,
 )
 from skeleton_stgcn import SkeletonActionClassifier
 from skeleton_temporal import SkeletonGraphTemporalScorer
@@ -131,8 +140,6 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stime
 
 # Per-camera alert pacing. Tracker ID churn on busy CCTV re-fires one incident under new track IDs,
 # which the per-track cooldown cannot see (real UCF store footage: 13 alerts in 60 s on one camera).
-CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous one on the camera is the same incident
-CAMERA_ALARM_GAP_SEC = 60.0  # at most one phone push per camera per minute; later ones go to the panel
 
 
 class ShopliftingDetector:
@@ -876,51 +883,13 @@ class ShopliftingDetector:
         return max(0.40, min(0.90, base + self.calibrator.get_threshold_offset(self._active_camera_name)))
 
     def _alert_level(self, trigger: str, feats: Dict[str, Any]) -> str:
-        """'alarm' (phone push) needs independent cues to agree; a single cue is a panel-only 'suspect'.
-
-        Tuned with tune_alert_levels.py on eval_false_alarms.py alert features (60 normal / 60 theft
-        clips, chosen on the first half, checked on the second): phone alarms normal 10%, theft 83%;
-        panel (any level) normal 13%, theft 90%.
-        """
-        if trigger in ("exit_without_checkout",) or trigger.startswith("bag_rule"):
-            return "alarm"
-        if trigger == "multimodal":
-            if "mm_prob" not in feats:
-                return "alarm"
-            mm_v = float(feats.get("mm_prob", 0.0))
-            strong_mm = (
-                mm_v >= 0.74
-                or float(feats.get("t_shop", 0.0)) >= 0.72
-                or float(feats.get("s_peak", 0.0)) >= 0.45
-                or float(feats.get("skel_prob", 0.0)) >= 0.55
-            )
-            return "alarm" if strong_mm else "suspect"
-        conf_t = self._temporal_confirm_threshold()
-        if conf_t is None:
-            return "suspect"
-        cues = sum((
-            float(feats.get("t_shop", 0.0)) >= conf_t + 0.05,
-            float(feats.get("s_peak", 0.0)) >= 0.50,
-            trigger.startswith("pose_rule"),
-            float(feats.get("skel_prob", 0.0)) >= 0.70,
-        ))
-        return "alarm" if cues >= 2 else "suspect"
+        """'alarm' (phone push) or panel-only 'suspect'; see alert_decision.alert_level."""
+        return alert_level(trigger, feats, self._temporal_confirm_threshold())
 
     def _camera_paced_level(self, level: str, now: float) -> Optional[str]:
-        """Apply per-camera pacing; None means the alert merges into the previous one on this camera.
-
-        A negative gap (clock went back: new video in the lab, camera reconnect) starts fresh.
-        Replayed on real UCF store CCTV (21 normal / 12 theft clips): phone alarms per hour on normal footage
-        68 -> 18, theft clips with an alert unchanged (7/12).
-        """
+        """Per-camera pacing; None means the alert merges into the previous one (alert_decision.CameraPacer)."""
         cam = self._active_camera_name or self.config.camera_name
-        last_any, last_alarm = self._camera_alert_times.get(cam, (float("-inf"), float("-inf")))
-        if level == "alarm" and 0.0 <= now - last_alarm < CAMERA_ALARM_GAP_SEC:
-            level = "suspect"
-        if level != "alarm" and 0.0 <= now - last_any < CAMERA_ALERT_MERGE_SEC:
-            return None
-        self._camera_alert_times[cam] = (now, now if level == "alarm" else last_alarm)
-        return level
+        return CameraPacer(times=self._camera_alert_times).pace(cam, level, now)
 
     def _vlm_second_opinion(self, frame: np.ndarray, level: str, feats: Optional[Dict[str, Any]]) -> str:
         """Optional local VLM check: NO moves an alarm to the panel, YES lifts a suspect to an alarm."""
@@ -3170,68 +3139,31 @@ class ShopliftingDetector:
                 veto_placing = bool(ver["veto_placing"])
                 alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
 
-            # Sensitivity-calibrated visual shoplifting thresholds
-            if self.config.sensitivity >= 0.75:
-                shop_thr, ema_thr = 0.44, 0.36
-            elif self.config.sensitivity <= 0.55:
-                shop_thr, ema_thr = 0.60, 0.50
-            else:
-                shop_thr, ema_thr = 0.50, 0.42
-
-            # Evaluate 2-sample consecutive streak OR strong sustained EMA (allows fridge/bag/distant theft without being vetoed by low R(2+1)D!)
-            visual_hit = False
-            visual_sustained = False
-            if now > state.own_return_suppress_until and now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi:
-                if run_shop_now:
-                    visual_hit = state.shop_crop.update(s_score, n_score, threshold=shop_thr, required_consecutive=3)
-                visual_sustained = bool(
-                    len(state.yolo_shop_hist) >= 2
-                    and s_peak >= (shop_thr + 0.08)
-                    and state.signals.shop_ema >= ema_thr
-                    and n_score < 0.25
-                )
-
-            eff_mm_thr = min(0.86, mm_thr + 0.02)
-            mm_strong_thr = min(0.88, max(0.72, eff_mm_thr + 0.07))
-            mm_corrob_thr = min(0.86, max(0.68, eff_mm_thr + 0.03))
-            mm_strong_video = bool(
-                mm_p is not None
-                and mm_p >= mm_strong_thr
-                and t_shop >= 0.64
-                and t_place < 0.30
+            dec_in = DecisionInputs(
+                now=float(now), s_score=float(s_score), n_score=float(n_score), s_peak=float(s_peak),
+                shop_ema=float(state.signals.shop_ema), hist_len=len(state.yolo_shop_hist),
+                t_shop=float(t_shop), t_place=float(t_place), mm_p=None if mm_p is None else float(mm_p),
+                mm_thr=float(mm_thr), veto_placing=bool(veto_placing), rule_alert=bool(rule_alert),
+                bag_alert=bool(bag_direct_alert), skel_prob=float(skel_prob), skel_hard_neg=bool(skel_hard_neg),
+                run_shop_now=bool(run_shop_now), cooldown_ok=bool(cooldown_ok),
+                phone_ok=bool(now > state.phone_suppress_until), own_ok=bool(now > state.own_return_suppress_until),
+                in_cashier=bool(in_cashier_roi), near_shelf=bool(near_shelf_roi),
+                sensitivity=float(self.config.sensitivity), conf_t=self._temporal_confirm_threshold(),
             )
-            mm_corroborated = bool(
-                mm_p is not None
-                and mm_p >= mm_corrob_thr
-                and t_shop >= 0.56
-                and t_place < 0.30
-                and (s_peak >= 0.30 or skel_prob >= 0.48 or state.signals.shop_ema >= 0.24)
-            )
-            mm_confirmed = mm_strong_video or mm_corroborated
-            placing_block = bool((veto_placing or t_place >= 0.60) and s_score < 0.48 and t_shop < 0.32)
-            alert_trigger = ""
-
-            if cooldown_ok and now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi and not skel_hard_neg and not placing_block:
-                if rule_alert:
-                    det_conf = max(0.76, self.calibrator.adjust_score(float(max(det_conf, float(mm_p or 0.0), s_score, skel_prob)), alert_feats))
-                    is_alert = True
-                    disp_lbl = ALERT_MESSAGE
-                    alert_trigger = "pose_rule"
-                elif bag_direct_alert:
-                    det_conf = max(0.78, self.calibrator.adjust_score(float(max(s_score, state.signals.shop_ema, float(mm_p or 0.0), skel_prob)), alert_feats))
-                    is_alert = True
-                    disp_lbl = ALERT_MESSAGE
-                    alert_trigger = "bag_rule"
-                elif visual_hit or visual_sustained:
-                    det_conf = max(0.70, self.calibrator.adjust_score(float(max(s_score, s_peak, state.signals.shop_ema, float(mm_p or 0.0))), alert_feats))
-                    is_alert = True
-                    disp_lbl = ALERT_MESSAGE
-                    alert_trigger = "visual_hit" if visual_hit else "visual_sustained"
-                elif mm_confirmed and now > state.own_return_suppress_until:
-                    det_conf = self.calibrator.adjust_score(float(mm_p or 0.72), alert_feats)
-                    is_alert = True
-                    disp_lbl = ALERT_MESSAGE
-                    alert_trigger = "multimodal"
+            eff_mm_thr = effective_mm_threshold(mm_thr)
+            alert_trigger = select_trigger(dec_in, state.shop_crop)
+            first_trigger = alert_trigger
+            if alert_trigger == "pose_rule":
+                det_conf = max(0.76, self.calibrator.adjust_score(float(max(det_conf, float(mm_p or 0.0), s_score, skel_prob)), alert_feats))
+            elif alert_trigger == "bag_rule":
+                det_conf = max(0.78, self.calibrator.adjust_score(float(max(s_score, state.signals.shop_ema, float(mm_p or 0.0), skel_prob)), alert_feats))
+            elif alert_trigger in ("visual_hit", "visual_sustained"):
+                det_conf = max(0.70, self.calibrator.adjust_score(float(max(s_score, s_peak, state.signals.shop_ema, float(mm_p or 0.0))), alert_feats))
+            elif alert_trigger == "multimodal":
+                det_conf = self.calibrator.adjust_score(float(mm_p or 0.72), alert_feats)
+            is_alert = bool(alert_trigger)
+            if is_alert:
+                disp_lbl = ALERT_MESSAGE
 
             alert_reason = ALERT_MESSAGE
             if not is_alert and exit_fire is not None and cooldown_ok and now > state.phone_suppress_until:
@@ -3244,48 +3176,25 @@ class ShopliftingDetector:
 
             # Temporal confirmation (tuned with eval_false_alarms.py + tune_alert_rules.py: with the
             # head-finetuned temporal model, 60 normal / 60 theft clips: normal alerts 72% -> 13%,
-            # theft 100% -> 90%).
-            # Crop/pose/bag triggers wait up to 3 s for the temporal video model to agree; triggers
-            # that already include it (multimodal, exit) and the eco profile (no temporal model) don't.
-            conf_t = self._temporal_confirm_threshold()
-            if is_alert and conf_t is not None and alert_trigger in ("pose_rule", "bag_rule", "visual_hit", "visual_sustained"):
-                strong_visual_consensus = (
-                    alert_trigger in ("visual_hit", "visual_sustained")
-                    and s_peak >= 0.75
-                    and state.signals.shop_ema >= 0.65
-                    and n_score < 0.20
-                    and t_shop >= max(0.38, conf_t - 0.20)
-                    and t_place < 0.35
-                )
-                if not ((t_shop >= conf_t and t_place < 0.60) or strong_visual_consensus):
-                    if state.pending_alert is None:
-                        state.pending_alert = {"t": float(now), "conf": float(det_conf), "trigger": alert_trigger}
-                    is_alert = False
-                    disp_lbl = "Elinde"
-            elif not is_alert and state.pending_alert is not None:
-                pend = state.pending_alert
-                if float(now) - float(pend["t"]) > 3.0:
-                    state.pending_alert = None
-                elif conf_t is not None and t_shop >= conf_t and t_place < 0.60 and cooldown_ok:
-                    det_conf = max(float(pend["conf"]), self.calibrator.adjust_score(float(t_shop), alert_feats))
-                    is_alert = True
-                    disp_lbl = ALERT_MESSAGE
-                    alert_trigger = f"{pend['trigger']}+temporal"
-            if is_alert:
-                state.pending_alert = None
+            # theft 100% -> 90%). See alert_decision.temporal_confirm.
+            confirm = temporal_confirm(
+                dec_in, alert_trigger if is_alert else "", float(det_conf), state.pending_alert,
+                adjust_score=lambda x: self.calibrator.adjust_score(x, alert_feats),
+            )
+            if is_alert and not confirm.trigger:
+                disp_lbl = "Elinde"
+            elif confirm.trigger and not is_alert:
+                disp_lbl = ALERT_MESSAGE
+            is_alert = bool(confirm.trigger)
+            alert_trigger = confirm.trigger
+            det_conf = confirm.conf
+            state.pending_alert = confirm.pending
 
             if self._signal_trace is not None:
-                # Offline rule tuning (eval_false_alarms.py --trace): raw per-person decision inputs.
+                # Offline rule tuning (night_trainer/replay_alert_rules.py): exact decision inputs.
                 self._signal_trace.append({
-                    "t": round(float(now), 3), "tid": int(tid), "run_shop": bool(run_shop_now),
-                    "s": round(float(s_score), 4), "n": round(float(n_score), 4), "s_peak": round(float(s_peak), 4),
-                    "ema": round(float(state.signals.shop_ema), 4), "hist": len(state.yolo_shop_hist),
-                    "t_shop": round(float(t_shop), 4), "t_place": round(float(t_place), 4),
-                    "mm": round(float(mm_p or 0.0), 4), "mm_thr": round(float(eff_mm_thr), 4),
-                    "rule": bool(rule_alert), "bag": bool(bag_direct_alert), "skel": round(float(skel_prob), 4),
-                    "gate": bool(now > state.phone_suppress_until and not in_cashier_roi and near_shelf_roi
-                                 and not skel_hard_neg and not placing_block),
-                    "own_ok": bool(now > state.own_return_suppress_until), "trigger": alert_trigger if is_alert else "",
+                    **dec_in.as_trace(), "tid": int(tid), "first_trigger": first_trigger,
+                    "trigger": alert_trigger if is_alert else "",
                 })
 
             if not is_alert:

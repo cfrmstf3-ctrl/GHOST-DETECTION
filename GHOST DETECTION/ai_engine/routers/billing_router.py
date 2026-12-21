@@ -68,8 +68,9 @@ def _audit_billing(request: Request, action: str, target: str = "", summary: str
     role = str(sess.get("role") or "admin")
     try:
         state.rbac.record_audit(actor, role, action, target=target, summary=summary)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - denetim kaydı yazılamasa da ödeme isteği sürmeli
+        if state.logger:
+            state.logger.warning("Denetim kaydi yazilamadi (%s): %s", action, exc)
 
 
 def _build_defender_offer(cfg: Dict[str, Any], hwid: str) -> Dict[str, Any]:

@@ -1,0 +1,50 @@
+# Her push / PR'da motor testlerini, sürümle aynı yalın bağımlılıklarla (PyTorch / Ultralytics YOK) çalıştırır.
+# Windows'a özgü sürüm artefaktlarına bağlı testler `ai_engine/conftest.py` ile "atlandı" raporlanır;
+# onlar Windows sürüm derlemesinde (windows-release.yml) zorunlu çalışır.
+name: Testler
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  motor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: GHOST DETECTION
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: GHOST DETECTION/ai_engine/requirements_runtime.txt
+
+      - name: Bağımlılıklar
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r ai_engine/requirements_runtime.txt pytest requests ruff
+
+      - name: Sözdizimi
+        run: python -m compileall -q ai_engine scripts
+
+      - name: Ruff (sürüm betiğindeki dosyalar)
+        run: >
+          ruff check ai_engine/version.py ai_engine/auth_rbac.py ai_engine/license_manager.py
+          ai_engine/backup_restore.py ai_engine/update_manager.py ai_engine/health_monitor.py
+          ai_engine/calibration_advisor.py ai_engine/fleet_manager.py ai_engine/video_lab.py
+          ai_engine/server.py ai_engine/routers ai_engine/conftest.py
+
+      - name: Pytest
+        env:
+          GHOST_NO_AUTOSTART: "1"
+        run: python -m pytest -rs

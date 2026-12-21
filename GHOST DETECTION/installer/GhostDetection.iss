@@ -90,6 +90,7 @@ Source: "..\ai_engine\video_lab.py"; DestDir: "{app}\ai_engine"; Flags: ignoreve
 Source: "..\ai_engine\fleet_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\camera_adapter.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\detector_models.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\alert_decision.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\evidence_pipeline.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\server_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\routers\*.py"; DestDir: "{app}\ai_engine\routers"; Flags: ignoreversion

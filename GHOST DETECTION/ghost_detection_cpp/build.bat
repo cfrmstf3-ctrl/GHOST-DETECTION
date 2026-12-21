@@ -1,6 +1,15 @@
 @echo off
 setlocal
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+rem MSVC ortamini bul: once Build Tools varsayilan yolu, yoksa vswhere ile (GitHub Actions / Community / Enterprise)
+set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+if exist "%VCVARS%" goto have_vcvars
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%i\VC\Auxiliary\Build\vcvars64.bat"
+if exist "%VCVARS%" goto have_vcvars
+echo MSVC vcvars64.bat bulunamadi. Visual Studio 2022 Build Tools kurun.
+exit /b 1
+:have_vcvars
+call "%VCVARS%"
 if errorlevel 1 exit /b 1
 
 if not exist build mkdir build

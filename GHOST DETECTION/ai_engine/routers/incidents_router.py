@@ -214,7 +214,7 @@ async def api_case_printable_report(case_id: str, request: Request):
                             f"<div class='thumb'><img src='data:image/jpeg;base64,{b64}' alt='Kanıt #{idx}'>"
                             f"<div class='cap'>#{idx} • {_html.escape(str(ev.get('camera_name','')))} • {_html.escape(str(ev.get('timestamp','')))}</div></div>"
                         )
-                except Exception:
+                except Exception:  # noqa: BLE001 - okunamayan kanıt görseli tutanağı engellemez
                     pass
 
     state.audit(request, "case.print_report", target=case_id, summary="Yazdirilabilir vaka tutanagi acildi")

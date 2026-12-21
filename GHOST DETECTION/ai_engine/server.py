@@ -164,7 +164,7 @@ async def lifespan(app: FastAPI):
                     merged = state.config_store.save(cfg)
                     state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
                     state.logger.info("Ilk acilis ag taramasi: %d kamera eklendi", added)
-            except Exception as exc:  # background best-effort; never blocks boot
+            except Exception as exc:  # noqa: BLE001 - background best-effort; never blocks boot
                 state.logger.warning("Ilk acilis ag kamera taramasi basarisiz: %s", exc)
 
         threading.Thread(target=_first_run_network_scan, daemon=True, name="first-run-camera-scan").start()
@@ -174,7 +174,7 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(3600)
             try:
                 state.apply_license_state()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - saatlik kontrol; hata bir sonraki turda yeniden denenir
                 state.logger.warning("Lisans kontrolu yapilamadi: %s", exc)
 
     license_task = asyncio.create_task(_license_watchdog())
