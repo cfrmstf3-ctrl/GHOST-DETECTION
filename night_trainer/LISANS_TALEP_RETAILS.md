@@ -38,3 +38,7 @@ Ghost Detection, Türkiye
 ```
 
 **Not:** UCF-Crime (DCSASS ve UCF klipleri buradan geliyor) da yalnızca araştırma amaçlı yayımlanmıştır. Satıştan önce mevcut modellerin eğitim verisi lisansları için de bir hukukçuya danışın. Pilot mağazadan toplanacak kendi verin bu sorunu taşımaz.
+
+## Durum
+
+- **2026-12-21:** E-posta cfrmstf@gmail.com adresinden gönderildi (Kime: invent@charlotte.edu; CC: nrashvan@, syao@charlotte.edu). Yazılı cevap gelene kadar RetailS ile eğitilen model yalnızca ölçüm için kullanılır, ürüne konmaz.
