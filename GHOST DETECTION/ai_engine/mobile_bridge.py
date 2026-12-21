@@ -141,30 +141,6 @@ class CloudflareTunnelManager:
             self.public_url = ""
             self._mode = "off"
 
-    def sync_tunnel_url_async(self, store_id: str, tunnel_url: str, store_name: str = "") -> None:
-        """Publish refreshed Cloudflare Tunnel HTTPS URL to Firestore so 4G/5G phones auto-reconnect."""
-        if not self.configured or not store_id or not tunnel_url:
-            return
-
-        def _worker() -> None:
-            oauth = self._get_oauth_token()
-            if not oauth:
-                return
-            fields = {
-                "tunnel_url": str(tunnel_url).rstrip("/"),
-                "tunnel_updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-            if store_name:
-                fields["store_name"] = store_name
-            self._write_firestore_doc(
-                oauth,
-                f"stores/{store_id}",
-                fields,
-                update_mask=tuple(fields.keys()),
-            )
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {

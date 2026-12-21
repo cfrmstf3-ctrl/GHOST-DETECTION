@@ -233,9 +233,10 @@ def main() -> None:
     }
     print("ACTIVE_LEARNING_DURUM:", json.dumps(info, ensure_ascii=False, indent=2))
     if args.retrain_pilot:
-        from store_calibrator import StoreCalibrator
+        from app_storage import ensure_data_dirs
+        from store_calibrator import StoreAutoCalibrator
 
-        cal = StoreCalibrator(alerts_dir=alerts)
+        cal = StoreAutoCalibrator(ensure_data_dirs()["config"], alerts)
         replayed = 0
         for cls_name, verd in (("shoplifting", "confirmed"), ("normal", "false_alarm")):
             cdir = alerts / "active_learning" / "labeled" / cls_name

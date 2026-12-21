@@ -17,6 +17,8 @@ import threading
 import time
 from typing import Any, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
+import numpy as np
+
 T = TypeVar("T")
 
 

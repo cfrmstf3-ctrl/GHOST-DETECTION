@@ -19,6 +19,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import zipfile
 
+import cv2
 import numpy as np
 
 FALSE_ALARM_REASONS: Tuple[str, ...] = (
@@ -35,7 +36,6 @@ def compute_torso_signature(body_bgr: Optional[np.ndarray]) -> Optional[List[flo
     if body_bgr is None or getattr(body_bgr, "size", 0) == 0:
         return None
     try:
-        import cv2
         h, w = body_bgr.shape[:2]
         if h < 16 or w < 12:
             return None
@@ -52,7 +52,7 @@ def compute_torso_signature(body_bgr: Optional[np.ndarray]) -> Optional[List[flo
         if norm > 1e-6:
             vec /= norm
         return [round(float(x), 4) for x in vec]
-    except (ImportError, cv2.error if "cv2" in globals() else OSError, ValueError, TypeError):
+    except (cv2.error, ValueError, TypeError):
         return None
 
 

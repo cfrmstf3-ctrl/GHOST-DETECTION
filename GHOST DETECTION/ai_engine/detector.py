@@ -3188,7 +3188,7 @@ class ShopliftingDetector:
             # theft 100% -> 90%). See alert_decision.temporal_confirm.
             confirm = temporal_confirm(
                 dec_in, alert_trigger if is_alert else "", float(det_conf), state.pending_alert,
-                adjust_score=lambda x: self.calibrator.adjust_score(x, alert_feats),
+                adjust_score=lambda x, feats=alert_feats: self.calibrator.adjust_score(x, feats),
             )
             if is_alert and not confirm.trigger:
                 disp_lbl = "Elinde"
