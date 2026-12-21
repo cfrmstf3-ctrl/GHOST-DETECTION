@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -175,6 +175,7 @@ class PartialConfigPayload(BaseModel):
     closing_time: Optional[str] = None
     performance_profile: Optional[str] = None
     focus_zoom_enabled: Optional[bool] = None
+    overlay_style: Optional[Literal["sade", "detayli"]] = None
     fall_detection_enabled: Optional[bool] = None
     heatmap_enabled: Optional[bool] = None
     retention_hours: Optional[int] = None

@@ -172,6 +172,7 @@ class ServerRuntimeState:
             extra_cameras=str(saved.get("extra_cameras", "")),
             performance_profile=str(saved.get("performance_profile", "balanced")),
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),
+            overlay_style=str(saved.get("overlay_style", "sade") or "sade"),
             fall_detection_enabled=bool(saved.get("fall_detection_enabled", True)),
             heatmap_enabled=bool(saved.get("heatmap_enabled", False)),
             fire_alert_enabled=bool(saved.get("fire_alert_enabled", False)),

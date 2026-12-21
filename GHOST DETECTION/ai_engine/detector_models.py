@@ -104,6 +104,7 @@ class DetectorConfig:
     extra_cameras: str = ""
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
+    overlay_style: str = "sade"  # "sade" | "detayli" (overlay_renderer.OVERLAY_STYLES)
     fall_detection_enabled: bool = True
     heatmap_enabled: bool = False
     fire_alert_enabled: bool = False

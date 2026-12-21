@@ -76,6 +76,7 @@ class Auditor:
             d.fall_detector.prune(set())
         d._zoom_tick = 0
         d._signal_trace = [] if trace else None
+        d._fall_trace = [] if trace else None
         self.alerts.clear()
 
     def audit(self, path: Path, trace: bool = False, max_seconds: float = 0.0) -> dict:
@@ -109,13 +110,16 @@ class Auditor:
             "alarm_alerts": sum(1 for ev in self.alerts if str(ev.get("level", "alarm")) == "alarm"),
             "levels": [str(ev.get("level", "alarm")) for ev in self.alerts],
             "triggers": [str((ev.get("calib_features") or {}).get("trigger", "")) or "?" for ev in self.alerts],
+            "reasons": [str(ev.get("reason", "")) for ev in self.alerts],
             "alert_secs": [round(float(ev.get("video_sec", 0.0)), 1) for ev in self.alerts],
             "duration_sec": round(i / fps, 1),
             "alert_features": [dict(ev.get("calib_features") or {}) for ev in self.alerts],
         }
         if trace:
             row["trace"] = self.det._signal_trace or []
+            row["fall_trace"] = self.det._fall_trace or []
         self.det._signal_trace = None
+        self.det._fall_trace = None
         return row
 
 

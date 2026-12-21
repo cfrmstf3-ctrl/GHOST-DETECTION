@@ -115,11 +115,40 @@ class StrictMultimodalAlarm(Rules):
         return lv
 
 
+class NoCropCue(Rules):
+    """Kırpıntı YOLO tepe skoru (gerçek CCTV'de yanlış tetiklerde daha yüksek) alarm seviyesinde kanıt sayılmaz."""
+
+    def level(self, trig, inp):
+        return super().level(trig, replace(inp, s_peak=0.0))
+
+
+class NoCropCueStrictMM(StrictMultimodalAlarm):
+    def level(self, trig, inp):
+        return super().level(trig, replace(inp, s_peak=0.0))
+
+
+class MergeWindow(StrictMultimodalAlarm):
+    """Sıkı multimodal alarm + aynı kameradaki panel uyarılarını daha geniş pencerede tek olayda birleştir."""
+
+    def __init__(self, merge_sec: float) -> None:
+        super().__init__(0.72, 0.80)
+        self.merge_sec = merge_sec
+
+    def pacer(self):
+        return AD.CameraPacer(alert_merge_sec=self.merge_sec)
+
+
 VARIANTS: Dict[str, Callable[[], Rules]] = {
     "canli": Rules,
     "gorsel_tek_basina_yok": NoVisualAlone,
     "mm_alarm_siki_0.72_0.80": lambda: StrictMultimodalAlarm(0.72, 0.80),
     "mm_alarm_siki_0.80_0.85": lambda: StrictMultimodalAlarm(0.80, 0.85),
+    "kirpinti_kanit_degil": NoCropCue,
+    "kirpinti_yok+mm_0.72_0.80": lambda: NoCropCueStrictMM(0.72, 0.80),
+    "kirpinti_yok+mm_0.75_0.80": lambda: NoCropCueStrictMM(0.75, 0.80),
+    "kirpinti_yok+mm_0.78_0.82": lambda: NoCropCueStrictMM(0.78, 0.82),
+    "mm_0.72_0.80+birlestir_20sn": lambda: MergeWindow(20.0),
+    "mm_0.72_0.80+birlestir_30sn": lambda: MergeWindow(30.0),
 }
 
 

@@ -18,6 +18,8 @@ from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from overlay_renderer import overlay_style
+
 # COCO-17 keypoint indices
 KP_NOSE = 0
 KP_L_SHOULDER = 5
@@ -366,8 +368,11 @@ def render_dual_hand_zooms(
     alert: bool = False,
     track_id: int = 0,
     now: float = 0.0,
+    suspicious: bool = False,
 ) -> None:
     """Two millimeter-accurate, One-Euro gimbal-stabilized bottom hand zoom insets (SOL EL & SAG EL).
+
+    Sade style: plain crops with a green border that turns red while the person is suspicious or alerting.
 
     Locks onto projected palm/fingertip center (elbow->wrist + 0.32), adapts magnification to forearm length,
     uses sub-pixel high-res cropping from raw_frame, and draws a crisp tactical palm reticle.
@@ -396,7 +401,8 @@ def render_dual_hand_zooms(
     if top + pip_h > fh or left + pip_w * 2 + gap > fw:
         return
 
-    color = (36, 36, 235) if alert else (70, 225, 90)
+    plain = overlay_style() == "sade"
+    color = (36, 36, 235) if (alert or (plain and suspicious)) else (70, 225, 90)
     sx = rw / float(max(1, fw))
     sy = rh / float(max(1, fh))
     aspect = pip_w / float(max(1, pip_h))
@@ -427,6 +433,12 @@ def render_dual_hand_zooms(
         if zoomed is None:
             continue
 
+        px, py = left + i * (pip_w + gap), top
+        if plain:
+            annotated[py:py + pip_h, px:px + pip_w] = zoomed
+            cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 3, cv2.LINE_AA)
+            continue
+
         # Subtle millimeter palm crosshair in the center of the zoom box
         mx, my = pip_w // 2, pip_h // 2
         cv2.circle(zoomed, (mx, my), 14, color, 1, cv2.LINE_AA)
@@ -436,7 +448,6 @@ def render_dual_hand_zooms(
         cv2.line(zoomed, (mx, my + 7), (mx, my + 20), color, 1, cv2.LINE_AA)
         cv2.circle(zoomed, (mx, my), 2, color, -1, cv2.LINE_AA)
 
-        px, py = left + i * (pip_w + gap), top
         annotated[py:py + pip_h, px:px + pip_w] = zoomed
         cv2.rectangle(annotated, (px, py), (px + pip_w - 1, py + pip_h - 1), color, 2, cv2.LINE_AA)
         cv2.rectangle(annotated, (px + 2, py + 2), (px + pip_w - 3, py + 20), (14, 18, 26), -1)
@@ -445,40 +456,65 @@ def render_dual_hand_zooms(
         cv2.putText(annotated, badge, (px + 6, py + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.36, color, 1, cv2.LINE_AA)
 
 
+_ZOOM_TARGET = {"tid": None, "since": 0.0}
+ZOOM_SWITCH_SEC = 1.5  # an equally ranked, larger person takes the hand insets only after this long
+
+
+def _pick_zoom_target(items: Sequence[Dict[str, Any]], now: float) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """Highest-priority person (alert > suspicious > largest), sticky so the insets do not jump between people.
+
+    The current target keeps the insets while it is tracked and no one outranks it; a clearly larger person
+    (1.5x area) of the same rank takes over only after the current target has held them for ZOOM_SWITCH_SEC.
+    """
+    ranked = []
+    for it in items:
+        if it.get("group") == "crowd" or not it.get("bbox"):
+            continue
+        ovz = it.get("overlay") or {}
+        stz = str(ovz.get("state") or "")
+        rank = 2 if (stz == "alert" or it.get("confirmed")) else (1 if stz == "suspicious" else 0)
+        bx = it["bbox"]
+        ranked.append((rank, max(1, (bx[2] - bx[0]) * (bx[3] - bx[1])), it))
+    if not ranked:
+        return None
+    best = max(ranked, key=lambda r: (r[0], r[1]))
+    cur = next((r for r in ranked if r[2].get("track_id") == _ZOOM_TARGET["tid"]), None)
+    keep = (
+        cur is not None
+        and cur[0] >= best[0]
+        and (best[1] < 1.5 * cur[1] or (now - _ZOOM_TARGET["since"]) < ZOOM_SWITCH_SEC or now < _ZOOM_TARGET["since"])
+    )
+    if keep:
+        return cur[0], cur[2]
+    if best[2].get("track_id") != _ZOOM_TARGET["tid"]:
+        _ZOOM_TARGET["tid"] = best[2].get("track_id")
+        _ZOOM_TARGET["since"] = now
+    return best[0], best[2]
+
+
 def render_best_dual_hand_zooms(
     raw_frame: np.ndarray,
     annotated: np.ndarray,
     items: Sequence[Dict[str, Any]],
     now: float = 0.0,
 ) -> None:
-    """Pick the highest-priority tracked person (alert > suspicious > largest) and draw their 2-hand zooms."""
-    if not items:
+    """Draw the 2-hand zooms of the person picked by `_pick_zoom_target`."""
+    picked = _pick_zoom_target(items, float(now))
+    if picked is None:
         return
-    best_zoom = None
-    for it in items:
-        if it.get("group") == "crowd":
-            continue
-        ovz = it.get("overlay") or {}
-        stz = str(ovz.get("state") or "")
-        rank = 2 if (stz == "alert" or it.get("confirmed")) else (1 if stz == "suspicious" else 0)
-        bx = it.get("bbox")
-        if not bx:
-            continue
-        area = max(1, (bx[2] - bx[0]) * (bx[3] - bx[1]))
-        if best_zoom is None or rank > best_zoom[0] or (rank == best_zoom[0] and area > best_zoom[1]):
-            best_zoom = (rank, area, it)
-    if best_zoom is not None:
-        oz = best_zoom[2].get("overlay") or {}
-        render_dual_hand_zooms(
-            raw_frame=raw_frame,
-            annotated=annotated,
-            bbox=best_zoom[2]["bbox"],
-            kps=oz.get("kps"),
-            confs=oz.get("kcf"),
-            alert=best_zoom[0] >= 2,
-            track_id=int(best_zoom[2].get("track_id") or 0),
-            now=now,
-        )
+    rank, it = picked
+    oz = it.get("overlay") or {}
+    render_dual_hand_zooms(
+        raw_frame=raw_frame,
+        annotated=annotated,
+        bbox=it["bbox"],
+        kps=oz.get("kps"),
+        confs=oz.get("kcf"),
+        alert=rank >= 2,
+        track_id=int(it.get("track_id") or 0),
+        now=now,
+        suspicious=rank >= 1,
+    )
 
 
 def highlight_body_evidence(
@@ -508,6 +544,7 @@ class _FallTrackState:
     standing_head_y: float = 0.0
     aspect_hist: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=20))
     head_hist: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=20))
+    bottom_hist: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=20))
     fall_started_at: float = 0.0
     still_anchor: Optional[Tuple[float, float]] = None
     still_since: float = 0.0
@@ -515,21 +552,51 @@ class _FallTrackState:
     is_fallen: bool = False
 
 
+def torso_tilt_deg(kps: Optional[np.ndarray], confs: Optional[np.ndarray], min_conf: float = 0.30) -> Optional[float]:
+    """Angle of the shoulder-mid -> hip-mid line from vertical (0 = upright, 90 = lying); None if not visible."""
+    if kps is None or confs is None or len(kps) <= KP_R_HIP:
+        return None
+    sh = [kps[i] for i in (KP_L_SHOULDER, KP_R_SHOULDER) if float(confs[i]) >= min_conf]
+    hp = [kps[i] for i in (KP_L_HIP, KP_R_HIP) if float(confs[i]) >= min_conf]
+    if not sh or not hp:
+        return None
+    sx, sy = np.mean(np.asarray(sh, dtype=np.float32)[:, :2], axis=0)
+    hx, hy = np.mean(np.asarray(hp, dtype=np.float32)[:, :2], axis=0)
+    dx, dy = float(hx - sx), float(hy - sy)
+    if math.hypot(dx, dy) < 4.0:
+        return None
+    return math.degrees(math.atan2(abs(dx), abs(dy)))
+
+
 class FallDetector:
-    """Detects sudden person fall / fainting using 3 lightweight geometric cues:
+    """Detects sudden person fall / fainting using lightweight geometric cues:
 
       1) Sudden bounding-box aspect ratio shift (upright -> horizontal w/h > 1.15)
       2) Head / shoulder keypoint rapid downward velocity toward floor
       3) Stillness confirmation for `still_confirm_sec` seconds (avoids bending/tying shoes)
+
+    Store-CCTV guards (off = the original behaviour, kept for replay comparisons):
+      * `require_head_drop`: a wider box alone is not a fall; the head must also drop. A person walking
+        behind a counter or shelf loses the legs from the box (box gets wide) while the head stays put.
+      * `max_bottom_rise`: if the box bottom moved UP by more than this share of the standing height,
+        the lower body got occluded; a fallen person's feet stay on (or move along) the floor.
+      * `min_torso_tilt`: when shoulders and hips are visible, the torso must lean at least this many
+        degrees from vertical (lying), otherwise it is a standing / sitting person.
     """
 
     def __init__(
         self,
         still_confirm_sec: float = 2.4,
         cooldown_sec: float = 30.0,
+        require_head_drop: bool = False,
+        max_bottom_rise: Optional[float] = None,
+        min_torso_tilt: Optional[float] = None,
     ) -> None:
         self.still_confirm_sec = float(still_confirm_sec)
         self.cooldown_sec = float(cooldown_sec)
+        self.require_head_drop = bool(require_head_drop)
+        self.max_bottom_rise = max_bottom_rise
+        self.min_torso_tilt = min_torso_tilt
         self._tracks: Dict[int, _FallTrackState] = {}
 
     def prune(self, active_ids: set) -> None:
@@ -566,6 +633,7 @@ class FallDetector:
         st = self._tracks.setdefault(track_id, _FallTrackState())
         st.aspect_hist.append((now, aspect))
         st.head_hist.append((now, head_y))
+        st.bottom_hist.append((now, float(y2)))
 
         # Track upright baseline when person is clearly standing
         if aspect < 0.78 and bh > fh * 0.16:
@@ -592,7 +660,8 @@ class FallDetector:
         head_dropped = (head_y - prev_head_y) >= (0.28 * ref_h)
         is_horizontal = aspect >= 1.15
 
-        if is_horizontal and (aspect_jump or head_dropped or st.fall_started_at > 0.0):
+        onset = (head_dropped or (aspect_jump and not self.require_head_drop)) and not self._lower_body_occluded(st, y2, now, ref_h)
+        if is_horizontal and (onset or st.fall_started_at > 0.0):
             if st.fall_started_at <= 0.0:
                 st.fall_started_at = now
                 st.still_anchor = (cx, cy)
@@ -605,7 +674,7 @@ class FallDetector:
                     st.still_anchor = (cx, cy)
                     st.still_since = now
             still_sec = max(0.0, now - st.still_since)
-            if still_sec >= self.still_confirm_sec:
+            if still_sec >= self.still_confirm_sec and self._torso_lying(kps, confs):
                 st.is_fallen = True
                 if (now - st.last_alert_at) >= self.cooldown_sec:
                     st.last_alert_at = now
@@ -620,6 +689,18 @@ class FallDetector:
             st.still_since = 0.0
             st.is_fallen = False
         return {"alert": False, "fallen": st.is_fallen, "still_sec": 0.0}
+
+    def _lower_body_occluded(self, st: _FallTrackState, y2: float, now: float, ref_h: float) -> bool:
+        if self.max_bottom_rise is None:
+            return False
+        lowest = max((b for ts, b in st.bottom_hist if now - ts <= 1.6), default=y2)
+        return (lowest - float(y2)) > self.max_bottom_rise * ref_h
+
+    def _torso_lying(self, kps: Optional[np.ndarray], confs: Optional[np.ndarray]) -> bool:
+        if self.min_torso_tilt is None:
+            return True
+        tilt = torso_tilt_deg(kps, confs)
+        return tilt is None or tilt >= self.min_torso_tilt
 
 
 # ---------------------------------------------------------------------------

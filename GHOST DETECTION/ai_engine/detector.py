@@ -108,7 +108,7 @@ from incident_manager import IncidentCaseManager, compute_torso_signature
 from multimodal_head import MultimodalActionHead
 from native_accel import native_backend_info
 from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalancer, RamVideoRingBuffer, StreamWatchdog
-from overlay_renderer import draw_crowd_person, draw_person_overlay
+from overlay_renderer import draw_crowd_person, draw_person_overlay, set_overlay_style
 from pipeline_utils import (
     AsyncTaskWorker,
     FramePreprocessor,
@@ -300,6 +300,7 @@ class ShopliftingDetector:
         self.exit_rule = ExitWithoutCheckoutRule()
         self._frame_people: Optional[Tuple[Any, Any, Any, Any]] = None
         self._signal_trace: Optional[List[Dict[str, Any]]] = None  # set to [] by eval tooling only
+        self._fall_trace: Optional[List[Dict[str, Any]]] = None  # set to [] by eval tooling only
         self.active_learner = ActiveLearningRecorder(self.alerts_path)
         self.adaptive_thr = AdaptiveThresholdController()
         self.event_bus = EventBusPublisher()
@@ -311,6 +312,7 @@ class ShopliftingDetector:
         self.stats["performance_profile"] = self._profile_key
         self.stats["focus_zoom_enabled"] = bool(config.focus_zoom_enabled)
         self.stats["fall_detection_enabled"] = bool(config.fall_detection_enabled)
+        set_overlay_style(config.overlay_style)
         self.stats["heatmap_enabled"] = bool(config.heatmap_enabled)
         self.stats["multimodal_loaded"] = False
         self.stats["multimodal_backend"] = "single-net-openvino"
@@ -1047,6 +1049,7 @@ class ShopliftingDetector:
         self.stats["performance_profile"] = self._profile_key
         self.stats["focus_zoom_enabled"] = bool(new_config.focus_zoom_enabled)
         self.stats["fall_detection_enabled"] = bool(new_config.fall_detection_enabled)
+        set_overlay_style(new_config.overlay_style)
         self.stats["heatmap_enabled"] = bool(new_config.heatmap_enabled)
         self.alert_vlm.enabled = bool(new_config.vlm_check_enabled)
         self.stats["camera_names"] = [n for _, n in new_config.camera_entries()]
@@ -3218,6 +3221,13 @@ class ShopliftingDetector:
             is_fall_alert = False
             is_fallen = False
             if self.config.fall_detection_enabled:
+                if self._fall_trace is not None:
+                    # Offline fall-rule tuning (night_trainer/replay_fall_rules.py): exact FallDetector inputs.
+                    self._fall_trace.append({
+                        "tid": int(tid), "now": round(float(now), 3), "bbox": [int(v) for v in bbox], "fs": [int(fh), int(fw)],
+                        "kps": None if kps_f is None else np.round(np.asarray(kps_f, dtype=np.float32), 1).tolist(),
+                        "kcf": None if kcf_f is None else np.round(np.asarray(kcf_f, dtype=np.float32), 3).tolist(),
+                    })
                 fall_res = self.fall_detector.update(tid, bbox, (fh, fw), now, kps=kps_f, confs=kcf_f)
                 is_fall_alert = bool(fall_res["alert"])
                 is_fallen = bool(fall_res["fallen"])
@@ -3338,7 +3348,7 @@ class ShopliftingDetector:
 
         # Render Oxania green focus circle + magnified PiP auto-crop & dual-hand live zoom insets
         hi_zoom_src = raw_frame if raw_frame is not None else frame
-        if self.config.focus_zoom_enabled and focus_candidate is not None:
+        if self.config.focus_zoom_enabled and focus_candidate is not None and self.config.overlay_style == "detayli":
             f_tid, f_bbox, f_kps, f_confs, f_bag, f_tag = focus_candidate
             render_oxania_focus_zoom(
                 raw_frame=hi_zoom_src,

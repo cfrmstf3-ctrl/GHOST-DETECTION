@@ -45,6 +45,43 @@ COLOR_BLUE = (240, 175, 55)
 COLOR_WHITE = (248, 250, 255)
 COLOR_DARK = (18, 22, 32)
 
+# Display style of the live view (one per installation; set by the detector from `DetectorConfig.overlay_style`):
+#   "sade"    - thin skeleton, soft glow on the hands while suspicious, plain hand zoom insets; a single
+#               message pill only while alerting. Operators read the scene, not the HUD.
+#   "detayli" - corner box, status/activity pills, focus circle + focus zoom, reticle hand insets.
+OVERLAY_STYLES = ("sade", "detayli")
+_STYLE = {"name": "sade"}
+
+
+def set_overlay_style(name: str) -> None:
+    _STYLE["name"] = name if name in OVERLAY_STYLES else "sade"
+
+
+def overlay_style() -> str:
+    return _STYLE["name"]
+
+
+_GLOW_CACHE: Dict[int, np.ndarray] = {}
+
+
+def draw_glow(canvas: np.ndarray, x: int, y: int, radius: int, color: Tuple[int, int, int], strength: float = 0.55) -> None:
+    """Soft additive radial glow (cached Gaussian sprite, ~0.1 ms) around an interaction point."""
+    r = int(max(6, min(80, radius)))
+    sprite = _GLOW_CACHE.get(r)
+    if sprite is None:
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1].astype(np.float32)
+        sprite = np.exp(-(xx * xx + yy * yy) / (2.0 * (0.45 * r) ** 2))[:, :, None]
+        _GLOW_CACHE[r] = sprite
+    h, w = canvas.shape[:2]
+    x0, y0, x1, y1 = x - r, y - r, x + r + 1, y + r + 1
+    cx0, cy0, cx1, cy1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if cx0 >= cx1 or cy0 >= cy1:
+        return
+    sp = sprite[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] * float(strength)
+    roi = canvas[cy0:cy1, cx0:cx1].astype(np.float32)
+    col = np.asarray(color, dtype=np.float32)[None, None, :]
+    canvas[cy0:cy1, cx0:cx1] = np.clip(roi * (1.0 - sp) + col * sp, 0, 255).astype(np.uint8)
+
 
 def draw_instance_mask(
     canvas: np.ndarray,
@@ -87,8 +124,9 @@ def draw_skeleton(
     alert_state: str = "normal",
     pocket_box: Optional[Tuple[int, int, int, int]] = None,
     min_conf: float = 0.08,
+    thin: bool = False,
 ) -> None:
-    """Draw COCO-17 skeleton limbs, joints, and active hand-pocket interaction link."""
+    """Draw COCO-17 skeleton limbs, joints, and active hand-pocket interaction link (`thin`: sade style)."""
     if kps is None or len(kps) < 13:
         return
     cf = confs if confs is not None else np.ones(len(kps), dtype=np.float32)
@@ -112,7 +150,7 @@ def draw_skeleton(
         if xa <= 1 or ya <= 1 or xb <= 1 or yb <= 1:
             continue
         col = arm_highlight if (a, b) in ARM_EDGES else base_bone
-        thick = 4 if (a, b) in ARM_EDGES else 3
+        thick = 2 if thin else (4 if (a, b) in ARM_EDGES else 3)
         cv2.line(canvas, (xa, ya), (xb, yb), col, thick, cv2.LINE_AA)
 
     for idx in range(min(17, len(kps))):
@@ -122,6 +160,11 @@ def draw_skeleton(
         if x <= 1 or y <= 1:
             continue
         is_wrist = idx in (9, 10)
+        if thin:
+            if is_wrist and alert_state in ("alert", "suspicious"):
+                draw_glow(canvas, x, y, 34, COLOR_RED if alert_state == "alert" else COLOR_AMBER)
+            cv2.circle(canvas, (x, y), 3 if is_wrist else 2, base_bone, -1, cv2.LINE_AA)
+            continue
         r = 5 if is_wrist else 2
         jcol = COLOR_RED if (is_wrist and alert_state == "alert") else (COLOR_AMBER if is_wrist else COLOR_WHITE)
         cv2.circle(canvas, (x, y), r, jcol, -1, cv2.LINE_AA)
@@ -189,6 +232,13 @@ _SV_STATE = {"status": "idle", "mod": None, "cache": {}}
 _FONT_CANDIDATES = (
     os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "segoeuib.ttf"),
     os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arialbd.ttf"),
+    # Linux (install_linux.sh): without one of these, Supervision falls back to a font with no Turkish glyphs.
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 )
 
 
@@ -338,6 +388,22 @@ def draw_person_overlay(
     if mask is not None:
         draw_instance_mask(canvas, mask, mask_color, alpha=0.38 if alert_state == "alert" else 0.28)
 
+    if overlay_style() == "sade":
+        if kps is not None:
+            draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=None, thin=True)
+        else:
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), box_color, 1, cv2.LINE_AA)
+        if alert_state == "alert":
+            sv = supervision_module()
+            if sv is not None:
+                try:
+                    _paste_label(canvas, _sv_label(sv, display_text(status_label), pill_bg, 14), x1, y1 - 3)
+                    return
+                except Exception:  # noqa: BLE001 - a label must never break the frame; ASCII pill below
+                    pass
+            _draw_pill(canvas, status_label, x1, y1 - 3, pill_bg, COLOR_WHITE, font_scale=0.48, thickness=1)
+        return
+
     # 2) Skeleton lines & wrist-pocket highlight
     if kps is not None:
         draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=pocket_box)
@@ -359,17 +425,20 @@ def draw_person_overlay(
 
     # 4) Stacked top badges: status pill directly above bbox, activity pill above that.
     # Supervision (TrueType, Turkish characters) when loaded; OpenCV Hershey (ASCII) otherwise.
+    # The alert message is the status pill; repeating it in the activity pill only doubles the text.
+    same_text = activity_label == status_label
     sv = supervision_module()
     if sv is not None:
         try:
             fsize = 15 if alert_state == "alert" else 13
             top_y = _paste_label(canvas, _sv_label(sv, display_text(status_label), pill_bg, fsize), x1, y1 - 3)
             if activity_label:
-                _paste_label(canvas, _sv_label(sv, f"#{track_id} · {display_text(activity_label)}", COLOR_DARK, 12), x1, top_y - 3)
+                act = f"#{track_id}" if same_text else f"#{track_id} · {display_text(activity_label)}"
+                _paste_label(canvas, _sv_label(sv, act, COLOR_DARK, 12), x1, top_y - 3)
             return
         except Exception:
             pass
     top_y = _draw_pill(canvas, status_label, x1, y1 - 3, pill_bg, COLOR_WHITE, font_scale=0.50, thickness=2 if alert_state == "alert" else 1)
     if activity_label:
-        act_text = f"ID:{track_id} | {activity_label}"
+        act_text = f"ID:{track_id}" if same_text else f"ID:{track_id} | {activity_label}"
         _draw_pill(canvas, act_text, x1, top_y - 3, COLOR_DARK, COLOR_WHITE, font_scale=0.44, thickness=1)

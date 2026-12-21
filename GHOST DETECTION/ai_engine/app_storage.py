@@ -301,6 +301,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cloudflare_custom_url": "",        # Optional custom domain if using named tunnel
     "performance_profile": "balanced",  # "eco" (eski PC) | "balanced" | "pro"
     "focus_zoom_enabled": True,         # Oxania green focus circle + magnified PiP auto-crop
+    "overlay_style": "sade",            # "sade": ince iskelet + el pencereleri | "detayli": kutu, etiketler, odak
     "fall_detection_enabled": True,     # Fall / fainting geometric detector (O(1) CPU)
     "heatmap_enabled": False,           # Foot-point density heatmap overlay
     "fire_alert_enabled": False,        # Lightweight fire-candidate flicker monitor (opt-in)
