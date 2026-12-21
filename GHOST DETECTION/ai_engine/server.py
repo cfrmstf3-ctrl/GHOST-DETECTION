@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -505,3 +506,10 @@ if __name__ == "__main__":
     cfg_u = uvicorn.Config(app, host=bind_host, port=state.active_port, log_level="warning")
     state.uvicorn_server = uvicorn.Server(cfg_u)
     state.uvicorn_server.run()
+    # The server has shut down cleanly. Exit without interpreter finalization: OpenVINO / ONNX Runtime worker
+    # threads still alive at that point can abort the process (SIGABRT, seen on Linux / Python 3.12), which
+    # the Windows service supervisor would report as a crash.
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

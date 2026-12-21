@@ -786,7 +786,8 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
 
             tok = load_or_create_api_token(data_root)
             assert requests.post(f"{base}/shutdown", headers={"X-Ghost-Token": tok}, timeout=2.0).status_code == 200
-            assert proc.wait(timeout=4.0) == 0
+            rc = proc.wait(timeout=4.0)
+            assert rc == 0, f"exit {rc}: {proc.stderr.read().decode('utf-8', 'replace')[-3000:]}"
         finally:
             if proc.poll() is None:
                 proc.terminate()
