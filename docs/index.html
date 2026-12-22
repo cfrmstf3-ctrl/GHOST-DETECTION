@@ -1083,6 +1083,9 @@
       }
     }
 
+    // GitHub Pages is static: the API only runs on Vercel, so call it there from the Pages copy.
+    window.GHOST_API_BASE = location.hostname.endsWith('.github.io') ? 'https://ghost-detection-pro.vercel.app' : '';
+
     // Billing / Pricing & Hybrid iyzico + Stripe Checkout
     const BILL_PRICES = {
       STD: { name: 'Standart Mağaza', monthly: { try: '₺1.490', usd: '$39' }, yearly: { try: '₺14.300', usd: '$375' } },
@@ -1145,7 +1148,7 @@
       }
       btn.disabled = true; btn.textContent = 'Ödeme oturumu hazırlanıyor...';
       try {
-        const res = await fetch('/api/checkout', {
+        const res = await fetch(`${window.GHOST_API_BASE}/api/checkout`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1240,7 +1243,7 @@
       }
       if (!bar) return;
       try {
-        const res = await fetch(`/api/bundle/check-email?email=${encodeURIComponent(email)}`);
+        const res = await fetch(`${window.GHOST_API_BASE}/api/bundle/check-email?email=${encodeURIComponent(email)}`);
         const d = res.ok ? await res.json() : null;
         if (d && d.eligible) {
           bar.style.display = "block";

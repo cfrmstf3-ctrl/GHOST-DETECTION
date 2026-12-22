@@ -12,6 +12,13 @@ const crypto = require("crypto");
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+// PUBLIC keys only; must match ai_engine/vendor_signing.py and ai_engine/license_manager.py.
+const VENDOR_PUBLIC_KEY_HEX = Buffer.from("8lVuGrJUUHc+zub95nUg1CI33iPHg2UQJUnsxT6eLC4=", "base64").toString("hex");
+const GP2_BILLING_PUBLIC_KEY_HEX = "4844d71485782ee3c0eb02edfb9ae5301ec8c624894dd185481d079c167f40b9";
+// Paid Ghost Detection tiers only: trial (TRL) keys do not match.
+const PAID_KEY_RE = /^(GP2?)-(STD|PRO|ENT|LFT)-(\d{8})-(\d{2})C-([A-Z0-9]{6})-([A-Z2-7]{103})$/;
 
 function base32EncodeNoPad(buf) {
   let bits = 0;
@@ -29,6 +36,21 @@ function base32EncodeNoPad(buf) {
     out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
   }
   return out;
+}
+
+function base32Decode(text) {
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of text) {
+    value = ((value << 5) | BASE32_ALPHABET.indexOf(ch)) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
 }
 
 function formatYmdUtc(dateObj) {
@@ -84,4 +106,33 @@ function issueSignedLicense({
   };
 }
 
-module.exports = { issueSignedLicense, canonicalPayload, base32EncodeNoPad };
+/** True only for a genuinely signed, unexpired, non-revoked paid Ghost Detection key (GP- or GP2-). */
+function verifyPaidLicenseKey(
+  keyRaw,
+  hwidRaw = "",
+  publicKeysHex = { GP: [VENDOR_PUBLIC_KEY_HEX], GP2: [VENDOR_PUBLIC_KEY_HEX, GP2_BILLING_PUBLIC_KEY_HEX] }
+) {
+  const m = String(keyRaw || "").replace(/\s+/g, "").toUpperCase().match(PAID_KEY_RE);
+  if (!m) return false;
+  const [, prefix, tier, expiryYmd, cams, licId, sigB32] = m;
+  if (expiryYmd < formatYmdUtc(new Date())) return false;
+  const revoked = String(process.env.GHOST_REVOKED_LICENSE_IDS || "").toUpperCase().split(",").map((s) => s.trim());
+  if (revoked.includes(licId)) return false;
+
+  const sig = base32Decode(sigB32);
+  const scheme = prefix === "GP2" ? "GP2" : "GPLIC1";
+  const hwid = String(hwidRaw || "").replace(/\s+/g, "").toUpperCase();
+  const payloads = ["*", hwid].filter(Boolean).map((bind) =>
+    Buffer.from(`${scheme}|${tier}|${expiryYmd}|${cams}|${licId}|${bind}`, "utf8")
+  );
+  return publicKeysHex[prefix].some((hex) => {
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(hex, "hex")]),
+      format: "der",
+      type: "spki",
+    });
+    return payloads.some((payload) => crypto.verify(null, payload, key, sig));
+  });
+}
+
+module.exports = { issueSignedLicense, verifyPaidLicenseKey, canonicalPayload, base32EncodeNoPad };

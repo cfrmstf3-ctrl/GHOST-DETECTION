@@ -107,11 +107,13 @@ const PLANS = {
   },
 };
 
+// No built-in fallback: this repo is public, so a default secret would let anyone forge coupons.
 function _defenderCouponSecret() {
-  return process.env.GHOST_DEFENDER_COUPON_SECRET || process.env.GHOST_LICENSE_PRIVATE_KEY_HEX || "ghost-defender-50pct-bundle-v1";
+  return process.env.GHOST_DEFENDER_COUPON_SECRET || process.env.GHOST_LICENSE_PRIVATE_KEY_HEX || "";
 }
 
 function issueDefenderCoupon(seedRaw) {
+  if (!_defenderCouponSecret()) return "";
   const clean = String(seedRaw || "GHOST").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) || "GHOST";
   const tag = clean.slice(0, 4).padEnd(4, "X");
   const sig = crypto.createHmac("sha256", _defenderCouponSecret()).update(`GDEF50|${tag}`).digest("hex").slice(0, 8).toUpperCase();
@@ -121,7 +123,7 @@ function issueDefenderCoupon(seedRaw) {
 function verifyDefenderCoupon(codeRaw) {
   const cleaned = String(codeRaw || "").trim().toUpperCase();
   const m = cleaned.match(/^GDEF50-([A-Z0-9]{4})-([A-F0-9]{8})$/);
-  if (!m) return false;
+  if (!m || !_defenderCouponSecret()) return false;
   const expected = crypto.createHmac("sha256", _defenderCouponSecret()).update(`GDEF50|${m[1]}`).digest("hex").slice(0, 8).toUpperCase();
   return crypto.timingSafeEqual(Buffer.from(m[2]), Buffer.from(expected));
 }

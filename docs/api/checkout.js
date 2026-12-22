@@ -1,4 +1,5 @@
 const { resolvePlan, verifyDefenderCoupon } = require("./_lib/plans");
+const { verifyPaidLicenseKey } = require("./_lib/license");
 const { providerStatus, createIyzicoCheckout, createStripeCheckout } = require("./_lib/providers");
 
 module.exports = async function handler(req, res) {
@@ -10,10 +11,10 @@ module.exports = async function handler(req, res) {
 
   const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
   const couponCode = String(body.coupon_code || "").trim().toUpperCase();
-  const gdKey = String(body.ghost_detection_license || "").trim().toUpperCase();
+  const hwid = String(body.hwid || "").replace(/\s+/g, "").toUpperCase();
   const defenderDiscount =
     verifyDefenderCoupon(couponCode) ||
-    /^(GP2?-[A-Z0-9_-]{12,})$/.test(gdKey);
+    verifyPaidLicenseKey(body.ghost_detection_license, hwid);
   const plan = resolvePlan(body.tier, body.cycle, { defenderDiscount });
   if (!plan) {
     return res.status(400).json({ ok: false, error: "Gecersiz paket veya abonelik donemi." });
@@ -24,7 +25,6 @@ module.exports = async function handler(req, res) {
     return res.status(400).json({ ok: false, error: "Lisans teslimati icin gecerli bir e-posta adresi girin." });
   }
   const storeName = String(body.store_name || "").trim() || "Magaza";
-  const hwid = String(body.hwid || "").replace(/\s+/g, "").toUpperCase();
   const taxId = String(body.tax_id || "").replace(/\D+/g, "").slice(0, 11);
   const provider = String(body.provider || "iyzico").toLowerCase() === "stripe" ? "stripe" : "iyzico";
   const status = providerStatus();
