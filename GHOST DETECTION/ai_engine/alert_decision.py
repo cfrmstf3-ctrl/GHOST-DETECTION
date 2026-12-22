@@ -19,6 +19,11 @@ from typing import Any, Dict, Optional, Protocol, Tuple
 CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous one on the camera is the same incident
 CAMERA_ALARM_GAP_SEC = 60.0  # at most one phone push per camera per minute; later ones go to the panel
 PENDING_CONFIRM_SEC = 3.0  # how long a first-stage cue waits for the temporal model
+# `t_place` is the max over the last 8 temporal checks, so a person who first put an item back and then pockets
+# one still carries the old put-back score. At or above this limit the put-back evidence blocks a crop/pose/bag cue.
+# The visual-consensus path used 0.35 and dropped a real theft at 0.36 (UCF Shoplifting034, 175 s). UCF tune split
+# replay (37 videos): 0.35 -> 0.60 adds no alert, phone or panel.
+PLACING_CONFIRM_MAX = 0.60
 
 # A multimodal trigger reaches the phone only when the ensemble AND the temporal video model are both sure;
 # otherwise it stays a panel 'suspect'. On real UCF store CCTV the crop-YOLO peak is higher on false than on
@@ -152,9 +157,9 @@ def temporal_confirm(
             and inp.shop_ema >= 0.65
             and inp.n_score < 0.20
             and inp.t_shop >= max(0.38, conf_t - 0.20)
-            and inp.t_place < 0.35
+            and inp.t_place < PLACING_CONFIRM_MAX
         )
-        if not ((inp.t_shop >= conf_t and inp.t_place < 0.60) or strong_visual_consensus):
+        if not ((inp.t_shop >= conf_t and inp.t_place < PLACING_CONFIRM_MAX) or strong_visual_consensus):
             if pending is None:
                 pending = {"t": float(inp.now), "conf": float(conf), "trigger": trigger}
             return ConfirmResult("", conf, pending)
@@ -164,7 +169,7 @@ def temporal_confirm(
     if pending is not None:
         if float(inp.now) - float(pending["t"]) > PENDING_CONFIRM_SEC:
             return ConfirmResult("", conf, None)
-        if conf_t is not None and inp.t_shop >= conf_t and inp.t_place < 0.60 and inp.cooldown_ok:
+        if conf_t is not None and inp.t_shop >= conf_t and inp.t_place < PLACING_CONFIRM_MAX and inp.cooldown_ok:
             conf = max(float(pending["conf"]), float(adjust_score(float(inp.t_shop))))
             return ConfirmResult(f"{pending['trigger']}+temporal", conf, None)
     return ConfirmResult("", conf, pending)

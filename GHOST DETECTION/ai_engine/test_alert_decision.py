@@ -75,6 +75,14 @@ def test_temporal_confirmation_holds_then_confirms_within_three_seconds() -> Non
     assert expired.trigger == "" and expired.pending is None
 
 
+def test_strong_visual_consensus_survives_an_earlier_put_back() -> None:
+    # UCF Shoplifting034 at 175 s: item put back first, then another one pocketed.
+    seen = replace(QUIET, s_peak=0.79, shop_ema=0.76, t_shop=0.41, t_place=0.36)
+    assert temporal_confirm(seen, "visual_sustained", 0.8, None).trigger == "visual_sustained"
+    for weaker in (replace(seen, t_place=0.60), replace(seen, t_shop=0.39), replace(seen, s_peak=0.70), replace(seen, n_score=0.25)):
+        assert temporal_confirm(weaker, "visual_sustained", 0.8, None).trigger == ""
+
+
 def test_multimodal_and_eco_skip_confirmation() -> None:
     assert temporal_confirm(QUIET, "multimodal", 0.9, None).trigger == "multimodal"
     assert temporal_confirm(replace(QUIET, conf_t=None), "visual_hit", 0.9, None).trigger == "visual_hit"
