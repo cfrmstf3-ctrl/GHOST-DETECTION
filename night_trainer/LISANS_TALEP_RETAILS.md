@@ -42,3 +42,7 @@ Ghost Detection, Türkiye
 ## Durum
 
 - **2026-12-21:** E-posta cfrmstf@gmail.com adresinden gönderildi (Kime: invent@charlotte.edu; CC: nrashvan@, syao@charlotte.edu). Yazılı cevap gelene kadar RetailS ile eğitilen model yalnızca ölçüm için kullanılır, ürüne konmaz.
+- **2026-12-22:** Kullanıcı UNC Charlotte'u telefonla aradığını ve izin aldığını bildirdi; RetailS ile eğitilen iskelet modeli
+  (`skeleton_stgcn_retails_candidate.onnx`) üründeki `skeleton_stgcn_action.onnx` yerine kondu. Elimizde henüz yazılı
+  izin yok: koşulların (ücret, atıf, ağırlık dağıtımı) e-postayla teyit edilmesi ve bu dosyaya eklenmesi gerekir.
+  Önceki model yedeği: `ghost_5060/model_yedekleri/skeleton_stgcn_action_pre_retails.onnx`.
