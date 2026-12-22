@@ -7,8 +7,10 @@ için orada hiçbir test atlanmaz. Pytest'te de zorunlu tutmak için: GHOST_RELE
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -47,3 +49,27 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reason = _skip_reason(item.name)
         if reason:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+_exit_status: int | None = None
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    global _exit_status
+    _exit_status = int(session.exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """CI'da testler ve özet bittikten sonra gerçek sonuç koduyla doğrudan çık.
+
+    server.py'deki gibi: OpenVINO / ONNX Runtime iş parçacıkları yorumlayıcı sonlandırılırken süreci ara sıra
+    SIGABRT ile düşürüyor ve tüm testler geçse de CI kırmızı oluyordu. Test hataları (kod 1) aynen korunur.
+    """
+    if _exit_status is None or not os.environ.get("CI"):
+        return
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(_exit_status)
