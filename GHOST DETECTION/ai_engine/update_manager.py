@@ -29,6 +29,7 @@ MANAGED_MODEL_FILES = (
     "multimodal_head_meta.json",
     "skeleton_stgcn_action.onnx",
     "temporal_action_model_int8.onnx",
+    "temporal_action_model_v3_int8.onnx",
     "multimodal_ensemble.joblib",
 )
 

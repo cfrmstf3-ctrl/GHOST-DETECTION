@@ -440,20 +440,34 @@ class ShopliftingDetector:
             return out
 
         state.last_temporal_ts = now
-        res = self.temporal_verifier.predict_with_embedding(list(state.crop_tube))
-        if res is None:
-            return out
-
-        t_label, t_shop, t_map, emb_512 = res
-        t_norm = float(t_map.get("normal", 1.0 - t_shop))
-        t_place = float(t_map.get("placing", 0.0))
-        state.last_temporal_label = str(t_label)
-        state.last_temporal_prob = float(t_shop)
-        state.temp_shop_hist.append(float(t_shop))
-        state.temp_norm_hist.append(t_norm)
-        state.temp_place_hist.append(t_place)
-        if emb_512 is not None:
-            state.last_emb_512 = emb_512
+        second = None
+        if state.second_model_next and state.main_temporal_prob is not None:
+            second = self.temporal_verifier.predict_second(list(state.crop_tube))
+        state.second_model_next = second is None and bool(getattr(self.temporal_verifier, "has_second", False))
+        if second is not None:
+            # The ensemble below was trained on the main model: its histories and embedding stay main-model only.
+            state.second_temporal_prob = second
+            t_label = state.last_temporal_label
+            t_norm = float(state.temp_norm_hist[-1])
+            t_place = float(state.temp_place_hist[-1])
+        else:
+            res = self.temporal_verifier.predict_with_embedding(list(state.crop_tube))
+            if res is None:
+                return out
+            t_label, main_shop, t_map, emb_512 = res
+            t_norm = float(t_map.get("normal", 1.0 - main_shop))
+            t_place = float(t_map.get("placing", 0.0))
+            state.last_temporal_label = str(t_label)
+            state.main_temporal_prob = float(main_shop)
+            state.temp_shop_hist.append(float(main_shop))
+            state.temp_norm_hist.append(t_norm)
+            state.temp_place_hist.append(t_place)
+            if emb_512 is not None:
+                state.last_emb_512 = emb_512
+        t_shop = float(state.main_temporal_prob)
+        if state.second_temporal_prob is not None:
+            t_shop = 0.5 * (t_shop + state.second_temporal_prob)
+        state.last_temporal_prob = t_shop
 
         # Always compute ultra-fast (<0.35 ms) skeleton temporal graph score; blend ONNX ST-GCN if present
         seq = state.behavior.build_skeleton_tensor()
@@ -3158,7 +3172,11 @@ class ShopliftingDetector:
                 veto_placing = bool(ver["veto_placing"])
                 alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
 
-            t_mean, t_checks = state.sustained.update(float(now), float(t_shop))
+            # With two temporal models only their mean counts as sustained evidence, not the first main-model score.
+            dual = bool(getattr(self.temporal_verifier, "has_second", False))
+            t_mean, t_checks = state.sustained.update(
+                float(now), float(t_shop) if not dual or state.second_temporal_prob is not None else 0.0
+            )
             dec_in = DecisionInputs(
                 now=float(now), s_score=float(s_score), n_score=float(n_score), s_peak=float(s_peak),
                 shop_ema=float(state.signals.shop_ema), hist_len=len(state.yolo_shop_hist),
@@ -3169,7 +3187,7 @@ class ShopliftingDetector:
                 phone_ok=bool(now > state.phone_suppress_until), own_ok=bool(now > state.own_return_suppress_until),
                 in_cashier=bool(in_cashier_roi), near_shelf=bool(near_shelf_roi),
                 sensitivity=float(self.config.sensitivity), conf_t=self._temporal_confirm_threshold(),
-                t_mean=t_mean, t_checks=t_checks,
+                t_mean=t_mean, t_checks=t_checks, t_dual=dual,
             )
             eff_mm_thr = effective_mm_threshold(mm_thr)
             alert_trigger = select_trigger(dec_in, state.shop_crop)
@@ -3328,6 +3346,7 @@ class ShopliftingDetector:
                     "shop_ema": float(state.signals.shop_ema), "skel_prob": float(skel_prob),
                     "pose_rule": float(bool(rule_alert)), "bag_rule": float(bool(bag_direct_alert)),
                     "in_exit": float(bool(in_exit_roi)), "t_mean": float(t_mean), "t_checks": float(t_checks),
+                    "t_dual": float(dual),
                 })
                 level = self._camera_paced_level(self._alert_level(alert_trigger, alert_feats), now)
                 if level == "alarm":

@@ -206,6 +206,7 @@ def test_compression_artifacts() -> None:
     for fn in (
         "skeleton_stgcn_action.onnx",
         "temporal_action_model_int8.onnx",
+        "temporal_action_model_v3_int8.onnx",
         "multimodal_ensemble.joblib",
         "ghost_native_core.dll",
         "shoplifting_model_openvino_model/shoplifting_model.xml",

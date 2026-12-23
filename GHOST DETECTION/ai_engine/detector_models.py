@@ -195,7 +195,10 @@ class PersonTrackState:
     alert_frames: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=4))
     last_temporal_ts: float = 0.0
     last_temporal_label: str = ""
-    last_temporal_prob: float = 0.0
+    last_temporal_prob: float = 0.0  # main model, or its mean with the second model once both have run
+    main_temporal_prob: Optional[float] = None
+    second_temporal_prob: Optional[float] = None
+    second_model_next: bool = False  # the two temporal models take turns, so the second adds no CPU load
     # Alert waiting for temporal-video confirmation: {"t", "conf", "trigger"} (see detector)
     pending_alert: Optional[Dict[str, Any]] = None
     sustained: SustainedScore = field(default_factory=SustainedScore)

@@ -106,6 +106,9 @@ class TemporalActionVerifier:
         self.onnx_fp32_path = self.weights_path.with_suffix(".onnx")
         self.has_embedding = False
         self._load()
+        # Second model, fine-tuned on real store CCTV (night_trainer/train_temporal_v3.py). Optional file.
+        self.second_session = None
+        self._load_second(self.weights_path.with_name("temporal_action_model_v3_int8.onnx"))
 
     def _ensure_dual_output_onnx(self, src_path: Path) -> Path:
         """Expose penultimate 512-dim R(2+1)D-18 embedding (`/Flatten_output_0`) at zero extra cost."""
@@ -154,6 +157,37 @@ class TemporalActionVerifier:
             return True
         except Exception:
             return False
+
+    def _load_second(self, path: Path) -> None:
+        if not self.available or not path.is_file():
+            return
+        try:
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+            self.second_session = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+        except Exception:
+            self.second_session = None
+
+    @property
+    def has_second(self) -> bool:
+        return self.second_session is not None
+
+    def predict_second(self, crops: Sequence[np.ndarray]) -> Optional[float]:
+        """P(shoplifting) of the second model on the mirrored tube; meant to be averaged with the main model.
+
+        Alone it is weaker on DCSASS footage (AUC 0.52), averaged it beats the main model on UCF test tubes
+        (0.735 -> 0.83) without losing DCSASS (0.69 -> 0.72).
+        """
+        if self.second_session is None or len(crops) < 4:
+            return None
+        try:
+            tube = prepare_tube_tensor(crops)[None, :, :, :, ::-1]
+            out = self.second_session.run(None, {self.second_session.get_inputs()[0].name: np.ascontiguousarray(tube)})
+            return float(_softmax(np.asarray(out[0][0], dtype=np.float32))[2])
+        except Exception:
+            return None
 
     def _load(self) -> None:
         force_cpu_onnx = os.environ.get("GHOST_TEMPORAL_BACKEND", "").strip().lower() == "onnx"

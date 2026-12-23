@@ -105,7 +105,7 @@ flowchart LR
 | --- | --- | ---: | ---: | --- |
 | **1. Kişi & Poz (NMS-Free)** | `yolo26n-pose_openvino_model/` | `~6 MB` | `~13,6 ms` (`320px`) | 17 eklem, çift el milimetrik zoom (`90 FPS` tavan), raf çizmeden tam sahne takibi, düşme/bayılma ve ısı haritası |
 | **2. Mağaza Görsel Tespit** | `shoplifting_model_openvino_model/` (FP16) & `shoplifting_model.onnx` | `~5–21 MB` | `~8–16 ms` (`320px`) | 50 epoch 68.657 perakende görüntüsüyle eğitilmiş ürün gizleme tespiti |
-| **3. İskelet & 3D Video** | `skeleton_stgcn_action.onnx` + `temporal_action_model_int8.onnx` | `298 KB` + `30 MB` | `<0,8 ms` + arka plan | 24 kare el-cep hareketi + 16 kare 3D video akışında *gizleme vs rafa geri koyma* ayrımı |
+| **3. İskelet & 3D Video** | `skeleton_stgcn_action.onnx` + `temporal_action_model_int8.onnx` + `temporal_action_model_v3_int8.onnx` | `298 KB` + `2 × 30 MB` | `<0,8 ms` + arka plan | 24 kare el-cep hareketi + 16 kare 3D video akışında *gizleme vs rafa geri koyma* ayrımı |
 | **4. Karar & Kalibrasyon** | `multimodal_ensemble.joblib` + `store_calibrator.py` | `9,1 MB` | arka plan | Sıcaklık ölçekli 4-modalite karar başlığı, iki kademeli `alarm`/`suspect` ve mağazaya özel eşik uyumu |
 
 ---

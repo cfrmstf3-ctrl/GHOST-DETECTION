@@ -282,3 +282,52 @@ def test_evidence_follows_a_person_whose_track_id_flips() -> None:
     again = det._get_or_restore_track(4, frame, (64, 40, 114, 180), 101.0, {4})
     assert again is first and again.track_id == 4 and 1 not in det.tracks
     assert again.sustained.update(101.0, 0.7)[1] == 2
+
+
+def test_temporal_models_take_turns_and_their_mean_is_used() -> None:
+    import threading
+    from types import SimpleNamespace
+
+    import numpy as np
+    from detector import ShopliftingDetector
+    from detector_models import PersonTrackState
+
+    calls = []
+
+    class Verifier:
+        available = has_second = True
+
+        def predict_with_embedding(self, crops):
+            calls.append("main")
+            return "shoplifting", 0.9, {"normal": 0.05, "placing": 0.05, "shoplifting": 0.9}, None
+
+        def predict_second(self, crops):
+            calls.append("second")
+            return 0.5
+
+    det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det._profile_key, det._aux_loaded_once, det._aux_lock = "balanced", True, threading.Lock()
+    det._active_camera_name = "K"
+    det.temporal_verifier = Verifier()
+    det.multimodal_head = SimpleNamespace(available=False, threshold=0.63)
+    det.skeleton_clf = SimpleNamespace(available=False)
+    det.skeleton_graph = SimpleNamespace(analyze_sequence=lambda seq: {"prob": 0.0})
+    det.config = SimpleNamespace(sensitivity=0.65)
+    det.calibrator = SimpleNamespace(get_threshold_offset=lambda cam: 0.0)
+    st = PersonTrackState(track_id=1)
+    st.crop_tube.extend(np.zeros((112, 112, 3), dtype=np.uint8) for _ in range(8))
+    run = det._verify_candidate_multimodal
+    seen = [round(run(st, now=float(t), bf={})["t_shop"], 3) for t in (10, 12, 14)]
+    assert calls == ["main", "second", "main"]
+    assert seen == [0.9, 0.7, 0.7]
+    assert list(st.temp_shop_hist) == [0.9, 0.9]  # the ensemble keeps seeing the main model only
+
+
+def test_shipped_second_temporal_model_runs() -> None:
+    import numpy as np
+    from temporal_verifier import TemporalActionVerifier
+
+    tv = TemporalActionVerifier()
+    assert tv.available and tv.has_second
+    p = tv.predict_second([np.full((112, 112, 3), 90, dtype=np.uint8)] * 16)
+    assert p is not None and 0.0 <= p <= 1.0

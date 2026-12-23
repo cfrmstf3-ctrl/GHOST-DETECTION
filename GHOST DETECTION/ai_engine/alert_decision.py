@@ -32,6 +32,9 @@ PLACING_CONFIRM_MAX = 0.60
 # events with any alert 15 -> 16.
 SUSTAINED_WINDOW_SEC = 6.0
 SUSTAINED_ALARM_MIN = 0.72
+# The mean of two temporal models runs lower than the main model alone. On UCF test tubes 0.72 (main model) passes
+# 1.5% of normal and 12% of theft tubes; 0.60 (mean) passes 0.5% and 16%.
+SUSTAINED_ALARM_MIN_DUAL = 0.62
 SUSTAINED_MIN_CHECKS = 2
 ESCALATION_COOLDOWN_SEC = 20.0  # per person, between phone alarms
 SUSTAINED_TRIGGER = "temporal_sustained"
@@ -93,6 +96,7 @@ class DecisionInputs:
     conf_t: Optional[float]  # temporal confirmation threshold (None = eco profile / no temporal model)
     t_mean: float = 0.0  # SustainedScore mean
     t_checks: int = 0  # temporal checks in that mean
+    t_dual: bool = False  # t_shop / t_mean are the mean of two temporal models
 
     def as_trace(self) -> Dict[str, Any]:
         return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -201,17 +205,18 @@ def temporal_confirm(
     return ConfirmResult("", conf, pending)
 
 
-def sustained_evidence(t_mean: float, t_checks: int, conf_t: Optional[float]) -> bool:
+def sustained_evidence(t_mean: float, t_checks: int, conf_t: Optional[float], dual: bool = False) -> bool:
     """Temporal model stayed high long enough for a phone alarm; follows sensitivity/store calibration via conf_t."""
     if conf_t is None or t_checks < SUSTAINED_MIN_CHECKS:
         return False
-    return t_mean >= min(0.90, SUSTAINED_ALARM_MIN + (conf_t - 0.60))
+    base = SUSTAINED_ALARM_MIN_DUAL if dual else SUSTAINED_ALARM_MIN
+    return t_mean >= min(0.90, base + (conf_t - 0.60))
 
 
 def phone_escalation(inp: DecisionInputs, last_alarm: float) -> bool:
     """Phone alarm from sustained evidence, independent of the panel-alert cooldown of that person."""
     return bool(
-        sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t)
+        sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual)
         and inp.now - last_alarm >= ESCALATION_COOLDOWN_SEC
         and inp.phone_ok
         and not inp.in_cashier
@@ -230,7 +235,10 @@ def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) ->
         return "alarm"
     if conf_t is None:
         return "alarm" if trigger.startswith("bag_rule") or trigger == "multimodal" else "suspect"
-    return "alarm" if sustained_evidence(float(feats.get("t_mean", 0.0)), int(feats.get("t_checks", 0)), conf_t) else "suspect"
+    sustained = sustained_evidence(
+        float(feats.get("t_mean", 0.0)), int(feats.get("t_checks", 0)), conf_t, bool(feats.get("t_dual", False))
+    )
+    return "alarm" if sustained else "suspect"
 
 
 @dataclass

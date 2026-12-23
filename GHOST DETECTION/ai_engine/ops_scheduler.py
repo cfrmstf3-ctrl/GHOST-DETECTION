@@ -307,6 +307,7 @@ class EdgeOpsScheduler:
 
         allowed_targets = {
             "temporal_action_model_int8.onnx",
+            "temporal_action_model_v3_int8.onnx",
             "multimodal_ensemble.joblib",
             "multimodal_head_meta.json",
             "skeleton_stgcn_action.onnx",

@@ -134,6 +134,7 @@ Source: "..\ai_engine\shoplifting_model.onnx"; DestDir: "{app}\ai_engine"; Flags
 Source: "..\ai_engine\skeleton_stgcn_action.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ai_engine\temporal_action_model_int8_emb.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ai_engine\temporal_action_model_int8.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\temporal_action_model_v3_int8.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs

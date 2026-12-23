@@ -100,6 +100,13 @@ def test_phone_alarm_needs_sustained_temporal_evidence() -> None:
     assert alert_level("exit_without_checkout", {}, 0.60) == "alarm"
 
 
+def test_two_model_mean_uses_its_own_phone_threshold() -> None:
+    feats = {"t_mean": 0.65, "t_checks": 2}
+    assert alert_level("multimodal", feats, 0.60) == "suspect"
+    assert alert_level("multimodal", {**feats, "t_dual": 1.0}, 0.60) == "alarm"
+    assert phone_escalation(replace(QUIET, t_mean=0.65, t_checks=2, t_dual=True), -1e9)
+
+
 def test_eco_profile_without_temporal_model_keeps_bag_and_multimodal_alarms() -> None:
     assert alert_level("bag_rule", {}, None) == "alarm"
     assert alert_level("multimodal", {}, None) == "alarm"

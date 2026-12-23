@@ -59,7 +59,7 @@ class Rules:
 
     def level(self, trig: str, inp: AD.DecisionInputs) -> str:
         feats = {"t_shop": inp.t_shop, "s_peak": inp.s_peak, "skel_prob": inp.skel_prob, "mm_prob": inp.mm_p or 0.0,
-                 "t_mean": inp.t_mean, "t_checks": inp.t_checks}
+                 "t_mean": inp.t_mean, "t_checks": inp.t_checks, "t_dual": inp.t_dual}
         return AD.alert_level(trig, feats, inp.conf_t)
 
     def escalate(self, inp: AD.DecisionInputs, last_alarm: float) -> bool:
