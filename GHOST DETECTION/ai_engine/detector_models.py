@@ -17,6 +17,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import numpy as np
 
 from active_learning import CameraQualityMonitor
+from alert_decision import SustainedScore
 from behavior_analyzer import PersonBehaviorTrack
 from body_intake_rule import BodyIntakeState, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
@@ -182,6 +183,7 @@ class PersonTrackState:
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
     last_alert_time: float = -1e9
+    last_alarm_time: float = -1e9  # last phone alarm (alert_decision.phone_escalation)
     stage: str = "IDLE"
     shelf_touch_time: float = 0.0
     shelf_touch_frames: int = 0
@@ -196,6 +198,7 @@ class PersonTrackState:
     last_temporal_prob: float = 0.0
     # Alert waiting for temporal-video confirmation: {"t", "conf", "trigger"} (see detector)
     pending_alert: Optional[Dict[str, Any]] = None
+    sustained: SustainedScore = field(default_factory=SustainedScore)
     tube_eval_countdown: int = 0
     hand_origin: str = ""
     quiet_frames: int = 0

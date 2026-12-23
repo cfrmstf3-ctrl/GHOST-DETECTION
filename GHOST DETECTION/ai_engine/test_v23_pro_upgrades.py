@@ -255,3 +255,30 @@ def test_reid_velocity_tracker_shelf_occlusion_and_crossing():
     ids_cross2 = tracker.assign(boxes, frame=frm)
     assert int(ids_cross2[0]) == red_id and int(ids_cross2[1]) == blue_id
 
+
+def test_evidence_follows_a_person_whose_track_id_flips() -> None:
+    import numpy as np
+    from detector import ShopliftingDetector
+
+    det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det.tracks, det._lost_tracks = {}, {}
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    frame[:, :160] = (30, 40, 200)
+    frame[:, 160:] = (200, 60, 20)
+    box = (60, 40, 110, 180)
+    first = det._get_or_restore_track(1, frame, box, 100.0, {1})
+    first.last_seen, first.last_bbox = 100.0, box
+    first.sustained.update(100.0, 0.8)
+
+    # Still on screen (slow PC, one second between frames): a second person next to them gets a clean state.
+    assert det._get_or_restore_track(2, frame, (70, 40, 120, 180), 101.0, {1, 2}) is not first
+    det.tracks.pop(2)
+    # Other clothes at the same place: not the same person.
+    other = frame.copy()
+    other[:, :160] = (200, 60, 20)
+    assert det._get_or_restore_track(3, other, box, 101.0, {3}) is not first
+    det.tracks.pop(3)
+    # Same clothes, same place, new id one second later: evidence continues, old id is gone.
+    again = det._get_or_restore_track(4, frame, (64, 40, 114, 180), 101.0, {4})
+    assert again is first and again.track_id == 4 and 1 not in det.tracks
+    assert again.sustained.update(101.0, 0.7)[1] == 2

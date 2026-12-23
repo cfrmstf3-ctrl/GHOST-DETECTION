@@ -7,14 +7,16 @@ Order inside one person update:
   1. `select_trigger`      - first-stage cue (pose / bag / crop-YOLO / multimodal) behind the zone gates.
   2. (detector)            - confidence per trigger, exit-without-checkout fallback.
   3. `temporal_confirm`    - crop/pose/bag cues wait up to 3 s for the temporal video model to agree.
-  4. `alert_level`         - 'alarm' (phone push) needs independent cues; otherwise a panel-only 'suspect'.
+  4. `alert_level`         - 'alarm' (phone push) needs sustained temporal evidence; otherwise a panel-only 'suspect'.
+                             `phone_escalation` can raise that alarm later, also inside the panel cooldown.
   5. `CameraPacer.pace`    - at most one phone alarm per camera per minute, nearby alerts merge.
 """
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Protocol, Tuple
+from typing import Any, Deque, Dict, Optional, Protocol, Tuple
 
 CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous one on the camera is the same incident
 CAMERA_ALARM_GAP_SEC = 60.0  # at most one phone push per camera per minute; later ones go to the panel
@@ -25,12 +27,14 @@ PENDING_CONFIRM_SEC = 3.0  # how long a first-stage cue waits for the temporal m
 # replay (37 videos): 0.35 -> 0.60 adds no alert, phone or panel.
 PLACING_CONFIRM_MAX = 0.60
 
-# A multimodal trigger reaches the phone only when the ensemble AND the temporal video model are both sure;
-# otherwise it stays a panel 'suspect'. On real UCF store CCTV the crop-YOLO peak is higher on false than on
-# true multimodal triggers, so it no longer promotes them. Tuned on the UCF train-split audit
-# (night_trainer/replay_alert_rules.py): phone false alarms/hour 23.8 -> 13.2, theft events with a phone alarm 8 -> 9 of 21.
-MM_ALARM_MIN_PROB = 0.80
-MM_ALARM_MIN_TEMPORAL = 0.72
+# Phone alarms follow the temporal video model averaged over several seconds: one high score is often noise.
+# UCF tune-split replay (37 videos): phone false alarms/hour 10.4 -> 5.2, theft events with a phone alarm 9 -> 10 of 21,
+# events with any alert 15 -> 16.
+SUSTAINED_WINDOW_SEC = 6.0
+SUSTAINED_ALARM_MIN = 0.72
+SUSTAINED_MIN_CHECKS = 2
+ESCALATION_COOLDOWN_SEC = 20.0  # per person, between phone alarms
+SUSTAINED_TRIGGER = "temporal_sustained"
 
 # Triggers that already include the temporal video model and therefore skip the confirmation step.
 CONFIRMABLE_TRIGGERS = ("pose_rule", "bag_rule", "visual_hit", "visual_sustained")
@@ -38,6 +42,26 @@ CONFIRMABLE_TRIGGERS = ("pose_rule", "bag_rule", "visual_hit", "visual_sustained
 
 class _StreakState(Protocol):
     def update(self, shop_score: float, normal_score: float, threshold: float = ..., required_consecutive: int = ...) -> bool: ...
+
+
+@dataclass
+class SustainedScore:
+    """Mean of the distinct temporal-model scores of one person over the last SUSTAINED_WINDOW_SEC seconds."""
+
+    values: Deque[Tuple[float, float]] = field(default_factory=deque)
+
+    def update(self, now: float, t_shop: float) -> Tuple[float, int]:
+        """Returns (mean, number of checks). A score of 0 means the temporal model has not run yet."""
+        v = self.values
+        if v and now < v[-1][0]:
+            v.clear()  # clock went back: new video or camera reconnect
+        if t_shop > 0.0 and (not v or v[-1][1] != t_shop):
+            if v and now - v[-1][0] > SUSTAINED_WINDOW_SEC:
+                v.clear()  # state of someone lost a while ago: their old score says nothing about now
+            v.append((now, t_shop))
+        while len(v) > 1 and v[1][0] <= now - SUSTAINED_WINDOW_SEC:
+            v.popleft()  # keep the score that was current when the window began
+        return (sum(s for _, s in v) / len(v), len(v)) if v else (0.0, 0)
 
 
 @dataclass
@@ -67,6 +91,8 @@ class DecisionInputs:
     near_shelf: bool
     sensitivity: float
     conf_t: Optional[float]  # temporal confirmation threshold (None = eco profile / no temporal model)
+    t_mean: float = 0.0  # SustainedScore mean
+    t_checks: int = 0  # temporal checks in that mean
 
     def as_trace(self) -> Dict[str, Any]:
         return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -175,29 +201,36 @@ def temporal_confirm(
     return ConfirmResult("", conf, pending)
 
 
-def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) -> str:
-    """'alarm' (phone push) needs independent cues to agree; a single cue is a panel-only 'suspect'.
+def sustained_evidence(t_mean: float, t_checks: int, conf_t: Optional[float]) -> bool:
+    """Temporal model stayed high long enough for a phone alarm; follows sensitivity/store calibration via conf_t."""
+    if conf_t is None or t_checks < SUSTAINED_MIN_CHECKS:
+        return False
+    return t_mean >= min(0.90, SUSTAINED_ALARM_MIN + (conf_t - 0.60))
 
-    Tuned with tune_alert_levels.py on eval_false_alarms.py alert features (60 normal / 60 theft
-    clips, chosen on the first half, checked on the second): phone alarms normal 10%, theft 83%;
-    panel (any level) normal 13%, theft 90%.
+
+def phone_escalation(inp: DecisionInputs, last_alarm: float) -> bool:
+    """Phone alarm from sustained evidence, independent of the panel-alert cooldown of that person."""
+    return bool(
+        sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t)
+        and inp.now - last_alarm >= ESCALATION_COOLDOWN_SEC
+        and inp.phone_ok
+        and not inp.in_cashier
+        and inp.near_shelf
+    )
+
+
+def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) -> str:
+    """'alarm' (phone push) needs sustained temporal evidence; anything else is a panel-only 'suspect'.
+
+    A single high temporal, crop, bag or multimodal score no longer reaches the phone (see SUSTAINED_ALARM_MIN).
+    Leaving a drawn exit zone without checkout stays an alarm: it is a separate rule on zones the store drew.
+    Without a temporal model (eco profile) only bag / multimodal cues ring, as before.
     """
-    if trigger in ("exit_without_checkout",) or trigger.startswith("bag_rule"):
+    if trigger == "exit_without_checkout":
         return "alarm"
-    if trigger == "multimodal":
-        if "mm_prob" not in feats:
-            return "alarm"
-        sure = float(feats.get("mm_prob", 0.0)) >= MM_ALARM_MIN_PROB and float(feats.get("t_shop", 0.0)) >= MM_ALARM_MIN_TEMPORAL
-        return "alarm" if sure else "suspect"
     if conf_t is None:
-        return "suspect"
-    cues = sum((
-        float(feats.get("t_shop", 0.0)) >= conf_t + 0.05,
-        float(feats.get("s_peak", 0.0)) >= 0.50,
-        trigger.startswith("pose_rule"),
-        float(feats.get("skel_prob", 0.0)) >= 0.70,
-    ))
-    return "alarm" if cues >= 2 else "suspect"
+        return "alarm" if trigger.startswith("bag_rule") or trigger == "multimodal" else "suspect"
+    return "alarm" if sustained_evidence(float(feats.get("t_mean", 0.0)), int(feats.get("t_checks", 0)), conf_t) else "suspect"
 
 
 @dataclass

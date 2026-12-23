@@ -11,7 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alert_decision import (
     CameraPacer,
     DecisionInputs,
+    SustainedScore,
     alert_level,
+    phone_escalation,
     select_trigger,
     temporal_confirm,
 )
@@ -88,18 +90,41 @@ def test_multimodal_and_eco_skip_confirmation() -> None:
     assert temporal_confirm(replace(QUIET, conf_t=None), "visual_hit", 0.9, None).trigger == "visual_hit"
 
 
-def test_alert_level_needs_two_cues_for_phone_alarm() -> None:
-    assert alert_level("bag_rule", {}, 0.60) == "alarm"
-    assert alert_level("visual_hit", {"s_peak": 0.6}, 0.60) == "suspect"
-    assert alert_level("visual_hit", {"s_peak": 0.6, "t_shop": 0.7}, 0.60) == "alarm"
-    assert alert_level("pose_rule+temporal", {"t_shop": 0.7}, 0.60) == "alarm"
+def test_phone_alarm_needs_sustained_temporal_evidence() -> None:
+    sustained = {"t_mean": 0.75, "t_checks": 2}
+    for trigger in ("bag_rule", "multimodal", "visual_hit", "pose_rule+temporal"):
+        assert alert_level(trigger, {"t_shop": 0.95, "s_peak": 0.9, "mm_prob": 0.95}, 0.60) == "suspect"
+        assert alert_level(trigger, sustained, 0.60) == "alarm"
+    assert alert_level("multimodal", {"t_mean": 0.75, "t_checks": 1}, 0.60) == "suspect"  # one check is not sustained
+    assert alert_level("multimodal", sustained, 0.65) == "suspect"  # stricter store calibration raises the bar
+    assert alert_level("exit_without_checkout", {}, 0.60) == "alarm"
+
+
+def test_eco_profile_without_temporal_model_keeps_bag_and_multimodal_alarms() -> None:
+    assert alert_level("bag_rule", {}, None) == "alarm"
+    assert alert_level("multimodal", {}, None) == "alarm"
     assert alert_level("visual_hit", {"s_peak": 0.9, "t_shop": 0.9}, None) == "suspect"
 
 
-def test_multimodal_phone_alarm_needs_ensemble_and_temporal_agreement() -> None:
-    assert alert_level("multimodal", {"mm_prob": 0.85, "t_shop": 0.78}, 0.60) == "alarm"
-    assert alert_level("multimodal", {"mm_prob": 0.85, "t_shop": 0.65}, 0.60) == "suspect"
-    assert alert_level("multimodal", {"mm_prob": 0.76, "t_shop": 0.90, "s_peak": 0.9}, 0.60) == "suspect"
+def test_sustained_score_averages_distinct_checks_in_the_window() -> None:
+    s = SustainedScore()
+    assert s.update(0.0, 0.0) == (0.0, 0)  # temporal model has not run yet
+    s.update(1.0, 0.8)
+    assert s.update(1.2, 0.8) == (0.8, 1)  # cached verdict is the same check
+    mean, n = s.update(3.0, 0.6)
+    assert abs(mean - 0.7) < 1e-9 and n == 2
+    assert s.update(20.0, 0.6) == (0.6, 1)
+    assert s.update(30.0, 0.8) == (0.8, 1)  # old score of a restored track does not dilute new evidence
+    assert s.update(2.0, 0.9) == (0.9, 1)  # clock went back: fresh start
+
+
+def test_phone_escalation_ignores_panel_cooldown_but_keeps_gates() -> None:
+    hot = replace(QUIET, now=100.0, t_mean=0.78, t_checks=3, cooldown_ok=False)
+    assert phone_escalation(hot, -1e9)
+    assert not phone_escalation(hot, 85.0)  # same person already rang the phone
+    for blocked in (replace(hot, in_cashier=True), replace(hot, phone_ok=False), replace(hot, near_shelf=False),
+                    replace(hot, t_checks=1), replace(hot, conf_t=None)):
+        assert not phone_escalation(blocked, -1e9)
 
 
 def test_camera_pacer_limits_phone_alarms_and_merges_alerts() -> None:

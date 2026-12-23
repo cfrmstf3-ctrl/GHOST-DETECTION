@@ -331,10 +331,9 @@ def test_alert_levels_alarm_vs_panel_only_suspect() -> None:
     det.calibrator = SimpleNamespace(get_threshold_offset=lambda cam: 0.0)
     lvl = det._alert_level
     assert lvl("exit_without_checkout", {}) == "alarm"
-    assert lvl("bag_rule+temporal", {}) == "alarm"
-    assert lvl("visual_sustained", {"t_shop": 0.70, "s_peak": 0.80}) == "alarm"         # video model + crop model
-    assert lvl("visual_sustained+temporal", {"t_shop": 0.62, "s_peak": 0.80}) == "suspect"  # crop model only
-    assert lvl("pose_rule+temporal", {"t_shop": 0.66}) == "alarm"
+    assert lvl("bag_rule+temporal", {"t_shop": 0.95}) == "suspect"                       # one high score: panel only
+    assert lvl("visual_sustained", {"t_mean": 0.75, "t_checks": 3}) == "alarm"            # video model stayed high
+    assert lvl("visual_sustained+temporal", {"t_mean": 0.65, "t_checks": 3}) == "suspect"
     det._profile_key = "eco"                                                              # no video model on eco
     assert lvl("visual_hit", {"t_shop": 0.9, "s_peak": 0.9}) == "suspect"
 

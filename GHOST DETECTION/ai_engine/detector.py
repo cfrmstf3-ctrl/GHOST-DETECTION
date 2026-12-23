@@ -16,7 +16,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -38,10 +38,12 @@ from body_intake_rule import (
     should_use_pose_rule,
 )
 from alert_decision import (
+    SUSTAINED_TRIGGER,
     CameraPacer,
     DecisionInputs,
     alert_level,
     effective_mm_threshold,
+    phone_escalation,
     select_trigger,
     temporal_confirm,
 )
@@ -2625,7 +2627,12 @@ class ShopliftingDetector:
         frame: np.ndarray,
         bbox: Tuple[int, int, int, int],
         now: float,
+        on_screen: Set[int],
     ) -> PersonTrackState:
+        """State of this track id; a new id takes over the state of a similar person who just vanished nearby.
+
+        `on_screen` = every track id in the current frame: their state is never handed to someone else.
+        """
         st = self.tracks.get(tid)
         if st is not None:
             return st
@@ -2636,7 +2643,10 @@ class ShopliftingDetector:
 
         best_lost_id: Optional[int] = None
         best_score = -1.0
-        for lid, lst in list(self._lost_tracks.items()):
+        # The tracker often gives the same person a new id after a short miss. Their old state is then still in
+        # self.tracks (it moves to _lost_tracks only after 8 s), so look there too.
+        missing = [(k, v) for k, v in self.tracks.items() if k not in on_screen]
+        for lid, lst in list(self._lost_tracks.items()) + missing:
             dt = now - lst.last_seen
             if dt < 0.0 or dt > 10.0:
                 self._lost_tracks.pop(lid, None)
@@ -2660,7 +2670,7 @@ class ShopliftingDetector:
                 best_lost_id = lid
 
         if best_lost_id is not None:
-            restored = self._lost_tracks.pop(best_lost_id)
+            restored = self._lost_tracks.pop(best_lost_id, None) or self.tracks.pop(best_lost_id)
             restored.track_id = tid
             restored.last_seen = now
             restored.last_bbox = bbox
@@ -2680,7 +2690,6 @@ class ShopliftingDetector:
             if st is not None and (st.signals.shop_ema >= 0.15 or st.intake.source or len(st.crop_tube) >= 3):
                 self._lost_tracks[tid] = st
             self._focus_until.pop(tid, None)
-        # Also keep recently-missing (>= 1.2s unseen) high-interest tracks backed up in case ID flips
         for lid in list(self._lost_tracks.keys()):
             if (now - self._lost_tracks[lid].last_seen) > 10.0:
                 self._lost_tracks.pop(lid, None)
@@ -2776,12 +2785,13 @@ class ShopliftingDetector:
             return score
 
         person_order = sorted(range(len(xyxy_list)), key=_person_priority, reverse=True)
+        on_screen = {int(t) for t in ids}
         for i in person_order:
             box = xyxy_list[i]
             tid = int(ids[i])
             x1, y1, x2, y2 = [int(v) for v in box]
             bbox = (x1, y1, x2, y2)
-            state = self._get_or_restore_track(tid, frame, bbox, now)
+            state = self._get_or_restore_track(tid, frame, bbox, now, on_screen)
             state.last_seen = now
             state.last_bbox = bbox
 
@@ -3148,6 +3158,7 @@ class ShopliftingDetector:
                 veto_placing = bool(ver["veto_placing"])
                 alert_feats.update({"t_shop": t_shop, "t_place": t_place, "mm_prob": float(mm_p or 0.0)})
 
+            t_mean, t_checks = state.sustained.update(float(now), float(t_shop))
             dec_in = DecisionInputs(
                 now=float(now), s_score=float(s_score), n_score=float(n_score), s_peak=float(s_peak),
                 shop_ema=float(state.signals.shop_ema), hist_len=len(state.yolo_shop_hist),
@@ -3158,6 +3169,7 @@ class ShopliftingDetector:
                 phone_ok=bool(now > state.phone_suppress_until), own_ok=bool(now > state.own_return_suppress_until),
                 in_cashier=bool(in_cashier_roi), near_shelf=bool(near_shelf_roi),
                 sensitivity=float(self.config.sensitivity), conf_t=self._temporal_confirm_threshold(),
+                t_mean=t_mean, t_checks=t_checks,
             )
             eff_mm_thr = effective_mm_threshold(mm_thr)
             alert_trigger = select_trigger(dec_in, state.shop_crop)
@@ -3198,6 +3210,13 @@ class ShopliftingDetector:
             alert_trigger = confirm.trigger
             det_conf = confirm.conf
             state.pending_alert = confirm.pending
+            # Evidence may keep growing after a panel alert; its cooldown must not hold back the phone alarm.
+            if phone_escalation(dec_in, state.last_alarm_time):
+                if not is_alert:
+                    is_alert = True
+                    alert_trigger = SUSTAINED_TRIGGER
+                    det_conf = max(0.70, self.calibrator.adjust_score(float(t_mean), alert_feats))
+                    disp_lbl = ALERT_MESSAGE
 
             if self._signal_trace is not None:
                 # Offline rule tuning (night_trainer/replay_alert_rules.py): exact decision inputs.
@@ -3308,9 +3327,11 @@ class ShopliftingDetector:
                     "t_shop": float(t_shop), "t_place": float(t_place), "s_peak": float(s_peak),
                     "shop_ema": float(state.signals.shop_ema), "skel_prob": float(skel_prob),
                     "pose_rule": float(bool(rule_alert)), "bag_rule": float(bool(bag_direct_alert)),
-                    "in_exit": float(bool(in_exit_roi)),
+                    "in_exit": float(bool(in_exit_roi)), "t_mean": float(t_mean), "t_checks": float(t_checks),
                 })
                 level = self._camera_paced_level(self._alert_level(alert_trigger, alert_feats), now)
+                if level == "alarm":
+                    state.last_alarm_time = now
                 if level is not None:
                     self._emit_alert(
                         frame=frame,

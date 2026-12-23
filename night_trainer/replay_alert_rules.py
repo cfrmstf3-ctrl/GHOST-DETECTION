@@ -35,7 +35,7 @@ def to_inputs(e: dict) -> AD.DecisionInputs:
     """Trace satırı -> DecisionInputs. Yeni biçim alanları birebir taşır; eski biçim (gate/own_ok) yaklaşık çevrilir."""
     if "cooldown_ok" in e:
         keys = AD.DecisionInputs.__dataclass_fields__
-        return AD.DecisionInputs(**{k: e[k] for k in keys})
+        return AD.DecisionInputs(**{k: e[k] for k in keys if k in e})  # eski izlerde t_mean/t_checks yok
     t_place, s, t_shop = float(e["t_place"]), float(e["s"]), float(e["t_shop"])
     placing = t_place >= 0.60 and s < 0.48 and t_shop < 0.32
     return AD.DecisionInputs(
@@ -58,8 +58,12 @@ class Rules:
         return AD.temporal_confirm(inp, trig, 0.0, pending)
 
     def level(self, trig: str, inp: AD.DecisionInputs) -> str:
-        feats = {"t_shop": inp.t_shop, "s_peak": inp.s_peak, "skel_prob": inp.skel_prob, "mm_prob": inp.mm_p or 0.0}
+        feats = {"t_shop": inp.t_shop, "s_peak": inp.s_peak, "skel_prob": inp.skel_prob, "mm_prob": inp.mm_p or 0.0,
+                 "t_mean": inp.t_mean, "t_checks": inp.t_checks}
         return AD.alert_level(trig, feats, inp.conf_t)
+
+    def escalate(self, inp: AD.DecisionInputs, last_alarm: float) -> bool:
+        return AD.phone_escalation(inp, last_alarm)
 
     def pacer(self) -> AD.CameraPacer:
         return AD.CameraPacer()
@@ -69,6 +73,8 @@ def replay_video(row: dict, rules: Rules) -> dict:
     crops: Dict[int, ShopCropRuleState] = {}
     pending: Dict[int, Optional[dict]] = {}
     last_alert: Dict[int, float] = {}
+    last_alarm: Dict[int, float] = {}
+    sustained: Dict[int, AD.SustainedScore] = {}
     pacer = rules.pacer()
     secs: List[float] = []
     levels: List[str] = []
@@ -76,20 +82,24 @@ def replay_video(row: dict, rules: Rules) -> dict:
     for e in row["trace"]:
         tid = int(e["tid"])
         inp = to_inputs(e)
-        if "cooldown_ok" not in e:
-            inp = replace(inp, cooldown_ok=(inp.now - last_alert.get(tid, -1e9)) >= COOLDOWN_SEC)
+        # Bekleme süresi oynatılan kuralın kendi uyarılarından hesaplanır, izdeki eski kuraldan değil.
+        t_mean, t_checks = sustained.setdefault(tid, AD.SustainedScore()).update(inp.now, inp.t_shop)
+        inp = replace(inp, cooldown_ok=(inp.now - last_alert.get(tid, -1e9)) >= COOLDOWN_SEC, t_mean=t_mean, t_checks=t_checks)
         crop = crops.setdefault(tid, ShopCropRuleState())
         res = rules.confirm(inp, rules.trigger(inp, crop), pending.get(tid))
         pending[tid] = res.pending
-        if not res.trigger:
+        trig = res.trigger or (AD.SUSTAINED_TRIGGER if rules.escalate(inp, last_alarm.get(tid, -1e9)) else "")
+        if not trig:
             continue
         last_alert[tid] = inp.now
         crop.reset()
-        lv = pacer.pace("cam", rules.level(res.trigger, inp), inp.now)
+        lv = pacer.pace("cam", rules.level(trig, inp), inp.now)
+        if lv == "alarm":
+            last_alarm[tid] = inp.now
         if lv is not None:
             secs.append(inp.now)
             levels.append(lv)
-            trigs.append(res.trigger)
+            trigs.append(trig)
     return {**row, "alert_secs": secs, "levels": levels, "triggers": trigs, "alerts": len(secs)}
 
 
