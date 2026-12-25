@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ghost Detection Pro — Video Reklam</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0f172a; overflow: hidden; }
+    video, #ad { position: absolute; inset: 0; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <video id="video" muted playsinline></video>
+  <div id="ad"></div>
+  <script src="https://imasdk.googleapis.com/js/sdkloader/ima3.js"></script>
+  <script>
+    /* Plays the video ads of the ad network without sound, the next one as soon as one is over. The program opens this
+       page when ads.json holds the address (VAST) the network gave for this website.
+       It tells the program: "playing", or "empty" when the network has no video right now (the banner is shown then). */
+    const NOBODY_THERE_MS = 10 * 60 * 1000; // ads that play to an empty room count as fraud and cost the whole account
+    const NO_ANSWER_MS = 15000;
+    const tell = (state) => parent.postMessage({ ghostAd: state }, "*");
+    const video = document.getElementById("video");
+    let tag = "", loader = null, manager = null, waiting = false, patience = 0, lastSeen = Date.now();
+
+    function end(state) {
+      clearTimeout(patience);
+      if (manager) { manager.destroy(); manager = null; }
+      loader.contentComplete(); // otherwise the next request counts as the same one
+      if (state === "empty") tell(state); else next();
+    }
+
+    function next() {
+      waiting = document.hidden || Date.now() - lastSeen > NOBODY_THERE_MS;
+      if (waiting) return;
+      const request = new google.ima.AdsRequest();
+      request.adTagUrl = tag.replace(/\[(timestamp|cachebuster|random)\]/gi, Date.now());
+      request.linearAdSlotWidth = innerWidth;
+      request.linearAdSlotHeight = innerHeight;
+      request.setAdWillAutoPlay(true);
+      request.setAdWillPlayMuted(true);
+      patience = setTimeout(() => end("empty"), NO_ANSWER_MS);
+      loader.requestAds(request);
+    }
+
+    function wake() {
+      lastSeen = Date.now();
+      if (waiting) next();
+    }
+
+    function start() {
+      const display = new google.ima.AdDisplayContainer(document.getElementById("ad"), video);
+      display.initialize();
+      loader = new google.ima.AdsLoader(display);
+      const failed = google.ima.AdErrorEvent.Type.AD_ERROR, event = google.ima.AdEvent.Type;
+      loader.addEventListener(failed, () => end("empty"));
+      loader.addEventListener(google.ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, (e) => {
+        manager = e.getAdsManager(video);
+        manager.addEventListener(failed, () => end("empty"));
+        manager.addEventListener(event.STARTED, () => { clearTimeout(patience); tell("playing"); });
+        manager.addEventListener(event.ALL_ADS_COMPLETED, () => end("over"));
+        try {
+          manager.init(innerWidth, innerHeight, google.ima.ViewMode.NORMAL);
+          manager.setVolume(0);
+          manager.start();
+        } catch { end("empty"); }
+      });
+      addEventListener("resize", () => { if (manager) manager.resize(innerWidth, innerHeight, google.ima.ViewMode.NORMAL); });
+      addEventListener("message", (e) => { if (e.source === parent && e.data && e.data.ghostAd === "seen") wake(); });
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) wake();
+        if (manager) { if (document.hidden) manager.pause(); else manager.resume(); }
+      });
+      next();
+    }
+
+    fetch("ads.json", { cache: "no-store" }).then((r) => r.json()).then((ads) => {
+      tag = String(ads.video_tag || "");
+      if (/^https:\/\//.test(tag) && window.google && google.ima) start(); else tell("empty");
+    }).catch(() => tell("empty"));
+  </script>
+</body>
+</html>

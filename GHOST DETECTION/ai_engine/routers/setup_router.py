@@ -17,6 +17,7 @@ from app_storage import ConfigStore, send_test_email, send_test_telegram
 from auth_rbac import DEFAULT_ADMIN_USER, read_initial_credentials
 from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras, discover_onvif_cameras, probe_source
+from gpu_twin import graphics
 from license_manager import evaluate_license_state
 from safety_monitor import valid_clock_time
 from server_state import state
@@ -61,6 +62,11 @@ class CameraProbePayload(BaseModel):
 
 class CameraRetryPayload(BaseModel):
     camera_name: str = ""
+
+
+class CameraMirrorPayload(BaseModel):
+    camera_name: str
+    mirror: bool
 
 
 class SetupActivatePayload(BaseModel):
@@ -135,6 +141,7 @@ class PartialConfigPayload(BaseModel):
     sensitivity_tier: Optional[str] = None
     sound_enabled: Optional[bool] = None
     save_face_crops: Optional[bool] = None
+    graphics_boost: Optional[bool] = None
     kvkk_blur_faces: Optional[bool] = None
     tamper_alert_enabled: Optional[bool] = None
     auto_low_light: Optional[bool] = None
@@ -160,6 +167,7 @@ class PartialConfigPayload(BaseModel):
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
+    notify_suspects: Optional[bool] = None
     notify_from: Optional[str] = None
     notify_until: Optional[str] = None
     email_sender: Optional[str] = None
@@ -184,7 +192,6 @@ class PartialConfigPayload(BaseModel):
     update_manifest_url: Optional[str] = None
     clip_pre_seconds: Optional[int] = None
     clip_post_seconds: Optional[int] = None
-    ads_enabled: Optional[bool] = None
     ad_feed_url: Optional[str] = None
     ad_iframe_url: Optional[str] = None
     ad_telegram_footer: Optional[str] = None
@@ -450,7 +457,7 @@ async def api_mobile_pair(payload: MobilePairPayload, request: Request):
         payload.pair_code, payload.device_name, client_ip, ua, fcm_token=payload.fcm_token, firebase_uid=payload.firebase_uid
     )
     if dev is None:
-        return JSONResponse({"ok": False, "error": "Gecersiz veya suresi dolmus QR eslestirme kodu."}, status_code=403)
+        return JSONResponse({"ok": False, "error": "Geçersiz veya süresi dolmuş QR eşleştirme kodu."}, status_code=403)
     if state.firebase_bridge is not None and dev.get("firebase_uid"):
         state.firebase_bridge.set_member_async(get_hardware_id(), dev["firebase_uid"], dev["id"], present=True)
     state.broadcast_devices_sync()
@@ -512,7 +519,7 @@ async def list_cameras():
 async def rediscover_cameras(request: Request):
     if state.detector is None or state.config_store is None:
         return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
-    found = discover_local_cameras(max_index=10, timeout_sec=1.2)
+    found = await asyncio.get_running_loop().run_in_executor(None, lambda: discover_local_cameras(max_index=10, timeout_sec=1.2))
     if not found:
         return {"ok": True, "found": [], "cameras": state.detector.get_camera_statuses()}
     cur = state.config_store.load()
@@ -585,7 +592,7 @@ async def auto_connect_cameras(request: Request):
 
 @router.post("/cameras/probe")
 async def probe_camera_address(payload: CameraProbePayload, request: Request):
-    res = probe_source(payload.source, timeout_sec=3.0)
+    res = await asyncio.get_running_loop().run_in_executor(None, lambda: probe_source(payload.source, timeout_sec=3.0))
     if not res.get("ok"):
         return {"ok": False, "error": "Goruntu gelmedi"}
     if payload.save_if_ok and state.detector is not None and state.config_store is not None:
@@ -615,6 +622,24 @@ async def retry_camera(payload: CameraRetryPayload, request: Request):
     ok = state.detector.retry_camera(payload.camera_name)
     state.audit(request, "cameras.retry", target=payload.camera_name or "tumu", summary="Kamera yeniden baglanma denendi")
     return {"ok": ok, "cameras": state.detector.get_camera_statuses()}
+
+
+@router.post("/cameras/mirror")
+async def mirror_camera(payload: CameraMirrorPayload, request: Request):
+    """Show one camera flipped left-right (selfie view). Drawn zones are flipped with it."""
+    if state.detector is None or state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Detector not initialized"}, status_code=503)
+    name = payload.camera_name.strip()
+    if name not in state.detector.get_camera_names():
+        return JSONResponse({"ok": False, "error": "Kamera bulunamadi"}, status_code=404)
+    names = state.detector.config.mirror_names()
+    if payload.mirror != (name in names):
+        names ^= {name}
+        merged = state.config_store.merge_partial({"mirror_cameras": "\n".join(sorted(names))})
+        state.detector.mirror_zones(name)
+        state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+        state.audit(request, "cameras.mirror", target=name, summary="Goruntu aynalama " + ("acildi" if payload.mirror else "kapatildi"))
+    return {"ok": True, "mirror": payload.mirror}
 
 
 @router.post("/cameras/remove")
@@ -657,6 +682,7 @@ async def update_config(payload: PartialConfigPayload, request: Request):
             return JSONResponse({"ok": False, "error": f"Geçersiz saat biçimi ({tkey}): SS:DD olmalıdır."}, status_code=400)
     merged = state.config_store.merge_partial(patch)
     new_cfg = state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir)
+    graphics.allow(bool(merged.get("graphics_boost", True)))
     ok = state.detector.update_config(new_cfg)
     safe_keys = [k for k in patch.keys() if "token" not in k and "source" not in k and "password" not in k]
     state.audit(request, "config.update", target="settings.json", summary=f"Ayarlar guncellendi: {', '.join(safe_keys) or 'gizli alan'}")
@@ -863,12 +889,10 @@ class GoogleProfilePayload(BaseModel):
 
 @router.get("/api/firebase/web-config")
 async def api_firebase_web_config():
-    """Return Firebase Web SDK config (`ghost-detection-2413b`), Google account status & ad settings."""
+    """Return Firebase Web SDK config (`ghost-detection-2413b`), Google account status & ad settings.
+
+    Every store sees the advertisement bar, whatever its licence."""
     cfg = state.config_store.load() if state.config_store else {}
-    lic = evaluate_license_state(cfg) if cfg else {}
-    tier = str(lic.get("tier") or cfg.get("license_tier") or "").upper()
-    is_paid = bool(lic.get("signed")) and tier not in ("", "TRIAL", "FREE")
-    ads_allowed = bool(cfg.get("ads_enabled", True)) and not is_paid
     return {
         "ok": True,
         "firebase": dict(_FIREBASE_WEB_CONFIG),
@@ -879,11 +903,9 @@ async def api_firebase_web_config():
             "display_name": str(cfg.get("google_account_name", "") or ""),
         },
         "ads": {
-            "enabled": ads_allowed,
-            "is_paid_license": is_paid,
+            "enabled": bool(cfg.get("ads_enabled", True)),
             "ad_feed_url": str(cfg.get("ad_feed_url", "") or ""),
             "ad_iframe_url": str(cfg.get("ad_iframe_url", "") or ""),
-            "ad_telegram_footer": str(cfg.get("ad_telegram_footer", "") or "") if ads_allowed else "",
         },
     }
 

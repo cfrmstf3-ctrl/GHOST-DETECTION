@@ -275,6 +275,12 @@ class TelegramCommandBot:
         full = " ".join(x for x in (first, last) if x).strip()
         return full or (f"@{uname}" if uname else "Mağaza Personeli")
 
+    @staticmethod
+    def _learned_text(res: Any) -> str:
+        """What the verdict changed; without Markdown characters that would make Telegram refuse the message."""
+        note = (res.get("learned") or {}).get("text", "") if isinstance(res, dict) else ""
+        return "\n🧠 " + "".join(c for c in str(note) if c not in "*_`[]") if note else ""
+
     def _handle_callback(self, cb: Dict[str, Any], token: str, allowed: set[str]) -> Dict[str, Any]:
         msg = cb.get("message") or {}
         chat_id = str((msg.get("chat") or {}).get("id") or "")
@@ -291,6 +297,7 @@ class TelegramCommandBot:
         toast_text = "İşlem kaydedildi"
         reply_text = ""
 
+        learned = ""
         if action == "claim":
             if self._on_claim is not None:
                 self._on_claim(alert_id, actor)
@@ -302,22 +309,22 @@ class TelegramCommandBot:
             reply_text = f"👁️ *{actor}* bu olayla ilgileniyor (Olay `#{alert_id}`)."
         elif action == "confirm":
             if self._on_feedback is not None:
-                self._on_feedback(alert_id, "confirmed", "")
+                res = self._on_feedback(alert_id, "confirmed", "")
             else:
                 det = self._get_detector()
-                if det is not None:
-                    det.record_alert_feedback(alert_id, "confirmed")
+                res = det.record_alert_feedback(alert_id, "confirmed") if det is not None else None
+            learned = self._learned_text(res)
             toast_text = "🚨 Hırsızlık doğrulandı, kanıt kilitlendi"
-            reply_text = f"🚨 *{actor}* olayı **Hırsızlık Doğrulandı** olarak işaretledi (Olay `#{alert_id}` — klip KVKK silinmesinden korundu)."
+            reply_text = f"🚨 *{actor}* olayı **Hırsızlık Doğrulandı** olarak işaretledi (Olay `#{alert_id}` — klip KVKK silinmesinden korundu)." + learned
         elif action == "false":
             if self._on_feedback is not None:
-                self._on_feedback(alert_id, "false_alarm", "telegram_personel")
+                res = self._on_feedback(alert_id, "false_alarm", "telegram_personel")
             else:
                 det = self._get_detector()
-                if det is not None:
-                    det.record_alert_feedback(alert_id, "false_alarm", false_alarm_reason="telegram_personel")
+                res = det.record_alert_feedback(alert_id, "false_alarm", false_alarm_reason="telegram_personel") if det is not None else None
+            learned = self._learned_text(res)
             toast_text = "❌ Yanlış alarm kaydedildi"
-            reply_text = f"❌ *{actor}* olayı **Yanlış Alarm** işaretledi (Olay `#{alert_id}` — mağaza kalibrasyonu güncellendi)."
+            reply_text = f"❌ *{actor}* olayı **Yanlış Alarm** işaretledi (Olay `#{alert_id}`)." + learned
         else:
             return {"ok": False, "ignored": "unknown_action"}
 

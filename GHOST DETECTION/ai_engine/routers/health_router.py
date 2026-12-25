@@ -9,6 +9,7 @@ import time
 from typing import Any, Dict
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 from health_monitor import build_service_health, run_step_by_step_diagnostics
 from server_state import state
@@ -149,14 +150,19 @@ async def api_ops_check_update():
     return state.ops_scheduler.check_silent_update()
 
 
-@router.post("/shutdown")
-async def shutdown_engine(request: Request):
-    state.audit(request, "engine.shutdown", summary="Duzgun kapatma istegi")
-    if state.logger:
-        state.logger.info("Arayuzden duzgun kapatma (/shutdown) istegi alindi.")
+# With this exit code the Windows service (service_host.cpp) stops too; after any other end it starts the engine again.
+EXIT_CLOSED_BY_USER = 64
+
+
+def _leave(exit_code: int) -> None:
+    """Let go of the cameras, then end the server. A camera driver that never answers gets ten seconds."""
+    state.exit_code = exit_code
 
     def _deferred_exit() -> None:
-        time.sleep(0.15)
+        time.sleep(0.15)  # the answer to this request goes out first
+        limit = threading.Timer(10.0, os._exit, args=(exit_code,))
+        limit.daemon = True
+        limit.start()
         if state.detector is not None:
             try:
                 state.detector.stop()
@@ -168,4 +174,24 @@ async def shutdown_engine(request: Request):
             os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=_deferred_exit, daemon=True).start()
+
+
+@router.post("/shutdown")
+async def shutdown_engine(request: Request):
+    state.audit(request, "engine.shutdown", summary="Duzgun kapatma istegi")
+    if state.logger:
+        state.logger.info("Arayuzden duzgun kapatma (/shutdown) istegi alindi.")
+    _leave(0)
     return {"ok": True, "status": "shutting_down"}
+
+
+@router.post("/api/app/close")
+async def close_app(request: Request):
+    """"Programi kapat" in the settings. The desktop icon or the next start of Windows opens it again."""
+    if not state.is_local_request(request):
+        return JSONResponse({"ok": False, "error": "Program yalnızca kurulu olduğu bilgisayardan kapatılabilir."}, status_code=403)
+    state.audit(request, "app.close", summary="Program panelden kapatildi")
+    if state.logger:
+        state.logger.info("Program panelden kapatildi.")
+    _leave(EXIT_CLOSED_BY_USER)
+    return {"ok": True}

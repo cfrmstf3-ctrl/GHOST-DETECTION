@@ -50,7 +50,7 @@ if ($RebuildCpp -or $missingExe.Count -gt 0) {
     Write-Host "`n[1/5] Building native SSE2 x64 C++ binaries..." -ForegroundColor Yellow
     Push-Location $CppDir
     try {
-        & cmd.exe /c "build.bat"
+        & cmd.exe /c ".\build.bat"
         if ($LASTEXITCODE -ne 0) { throw "ghost_detection_cpp\build.bat failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location

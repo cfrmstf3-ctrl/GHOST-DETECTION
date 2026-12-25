@@ -15,6 +15,7 @@ Works 100% locally on the store PC (zero cloud upload, pure NumPy, < 15 ms):
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import shutil
@@ -42,6 +43,133 @@ def _sigmoid_arr(z: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-z))
 
 
+class VerdictMemory:
+    """Learns from every single verdict, at once, by remembering what the judged movement looked like.
+
+    The temporal video model turns each movement into a 512-number vector. On that camera the movement the staff called
+    wrong is silent from now on, and one close to it needs more evidence for an alarm (`level_after_verdicts`); one close
+    to a confirmed theft needs a little less. Movements that resemble neither are untouched, so a run of 'wrong' verdicts
+    cannot switch detection off. All of this stays on the computer where the verdict was given.
+    """
+
+    # Cosine similarity at the moment of the alert. A theft and a false alert of one camera: at most 0.922 (71 pairs from
+    # the owner's desk and three store cameras). The same movement again: 0.938 to 1.0, all but one of 14 from 0.945 on.
+    WRONG_FROM, RIGHT_FROM, SIM_FULL = 0.92, 0.89, 0.94
+    MAX_TIGHTEN, MAX_RELAX = 0.20, 0.08
+    MAX_VECTORS = 300
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        # alert id -> {"cam", "vec": None while the video model is still looking at it, "label": 0 | 1 | None}
+        self._items: Dict[str, Dict[str, Any]] = {}
+        self._cache: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+        try:
+            stored = json.loads(self.path.read_text(encoding="utf-8"))
+            for aid, it in stored.get("items", {}).items():
+                # Version 1 kept the last answer of the video model before the alert, often what the person did seconds
+                # earlier. Owner's desk camera: 0.69 to 0.83 like the theft itself, so no example of one. The wrong ones
+                # are repeats of one movement (0.92 to 0.94) and none of the seven thefts comes near them.
+                if stored.get("version", 1) < 2 and it.get("label") != 0:
+                    continue
+                vec = np.frombuffer(base64.b64decode(it["vec"]), dtype=np.float16).astype(np.float32)
+                if vec.size and np.isfinite(vec).all():
+                    self._items[str(aid)] = {"cam": str(it["cam"]), "vec": vec, "label": it.get("label")}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    @staticmethod
+    def _unit(vec: Any) -> Optional[np.ndarray]:
+        v = np.asarray(vec, dtype=np.float32).ravel()
+        n = float(np.linalg.norm(v)) if v.size else 0.0
+        return v / n if np.isfinite(n) and n > 1e-6 else None
+
+    def _save(self) -> None:
+        items = {
+            aid: {"cam": it["cam"], "label": it["label"], "vec": base64.b64encode(it["vec"].astype(np.float16).tobytes()).decode("ascii")}
+            for aid, it in self._items.items()
+            if it["vec"] is not None
+        }
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"version": 2, "items": items}), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def expect(self, alert_id: str, camera_name: str) -> None:
+        """The movement of this alert follows in a moment (`remember`); a verdict given until then waits for it."""
+        with self._lock:
+            self._items.setdefault(str(alert_id), {"cam": str(camera_name), "vec": None, "label": None})
+
+    def remember(self, alert_id: str, camera_name: str, vec: Any) -> None:
+        """Keep the movement of a new alert (also on disk: the verdict may come after a restart)."""
+        unit = self._unit(vec) if vec is not None else None
+        with self._lock:
+            known = self._items.get(str(alert_id))
+            if unit is None:
+                if known is not None and known["vec"] is None:
+                    self._items.pop(str(alert_id))  # it never came
+                return
+            self._items[str(alert_id)] = {"cam": str(camera_name), "vec": unit, "label": known["label"] if known else None}
+            self._cache.clear()
+            while len(self._items) > self.MAX_VECTORS:
+                # The oldest unjudged one goes first, then the oldest judged one
+                victim = next((a for a, it in self._items.items() if it["label"] is None), next(iter(self._items)))
+                self._items.pop(victim)
+            self._save()
+
+    def learn(self, alert_id: str, label: int) -> bool:
+        """Apply a verdict; False when this alert has no stored movement."""
+        with self._lock:
+            it = self._items.get(str(alert_id))
+            if it is None:
+                return False
+            it["label"] = int(bool(label))
+            self._cache.clear()
+            self._save()
+            return True
+
+    def verdict_of(self, alert_id: str) -> Optional[int]:
+        """The verdict in force for an alert, None when its movement is not known."""
+        with self._lock:
+            it = self._items.get(str(alert_id))
+        return None if it is None else it["label"]
+
+    def counts(self, camera_name: str) -> Tuple[int, int]:
+        """(wrong, confirmed) movements remembered for the camera."""
+        with self._lock:
+            labels = [it["label"] for it in self._items.values() if it["cam"] == camera_name and it["label"] is not None]
+        return labels.count(0), labels.count(1)
+
+    def shift(self, camera_name: str, vec: Any) -> float:
+        """How much more (+, up to 0.20) or less (-, up to 0.08) evidence this movement needs."""
+        unit = self._unit(vec) if vec is not None else None
+        if unit is None:
+            return 0.0
+        with self._lock:
+            if camera_name not in self._cache:
+                known = [
+                    it for it in self._items.values()
+                    if it["cam"] == camera_name and it["label"] is not None and it["vec"] is not None
+                ]
+                self._cache[camera_name] = (
+                    np.stack([it["vec"] for it in known]) if known else np.zeros((0, 0), np.float32),
+                    np.array([it["label"] for it in known], dtype=np.int8),
+                )
+            vecs, labels = self._cache[camera_name]
+        if not len(labels) or vecs.shape[1] != unit.size:
+            return 0.0
+        sims = vecs @ unit
+        wrong, right = (float(sims[labels == label].max(initial=0.0)) for label in (0, 1))
+        # The nearest example decides
+        start, most = (self.WRONG_FROM, self.MAX_TIGHTEN) if wrong > right else (self.RIGHT_FROM, -self.MAX_RELAX)
+        return round(most * min(1.0, max(0.0, (max(wrong, right) - start) / (self.SIM_FULL - start))), 4)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._cache.clear()
+            self.path.unlink(missing_ok=True)
+
+
 class StoreAutoCalibrator:
     """Serverless per-camera threshold & logistic score calibrator from operator feedback."""
 
@@ -55,6 +183,7 @@ class StoreAutoCalibrator:
         self._lock = threading.RLock()
         self._pending_features: Dict[str, Dict[str, Any]] = {}
         self._calibration: Dict[str, Any] = self._load_calibration()
+        self.memory = VerdictMemory(self.config_dir / "verdict_memory.json")
 
     def _load_calibration(self) -> Dict[str, Any]:
         default = {
@@ -136,6 +265,7 @@ class StoreAutoCalibrator:
         if alert_record:
             self._archive_hard_negative_media(alert_id, entry["verdict"], alert_record, entry)
 
+        self.memory.learn(alert_id, label)
         samples = self._load_samples()
         if auto_apply and len(samples) >= 6:
             return self.recalibrate()
@@ -281,6 +411,7 @@ class StoreAutoCalibrator:
         with self._lock:
             if self.log_path.is_file():
                 self.log_path.unlink(missing_ok=True)
+            self.memory.clear()
             self._calibration = {
                 "version": 1,
                 "updated_utc": "",

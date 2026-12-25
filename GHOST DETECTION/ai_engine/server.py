@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 import uvicorn
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from app_storage import ConfigStore, ensure_data_dirs, get_engine_logger, load_or_create_api_token
 from auth_rbac import RBACAuditManager
@@ -40,13 +40,14 @@ from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras
 from detector import ShopliftingDetector
 from fleet_manager import MultiStoreFleetManager
+from gpu_twin import graphics
 from health_monitor import MissedEventStore
 from license_manager import LicenseLedger
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
 from ops_scheduler import EdgeOpsScheduler
 from routers import admin_router, billing_router, health_router, incidents_router, setup_router
 from server_state import state
-from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware
+from system_setup import PairedDeviceManager, get_hardware_id, profile_hardware, run_at_full_speed
 from telegram_bot import TelegramCommandBot
 from update_manager import UpdateRollbackManager
 from version import APP_VERSION
@@ -136,9 +137,11 @@ async def lifespan(app: FastAPI):
         state.config_store.save(saved)
 
     cfg = state.build_detector_config(saved, alerts_dir=str(state.data_dirs["alerts"]))
+    graphics.allow(bool(saved.get("graphics_boost", True)))
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)
     state.detector = ShopliftingDetector(cfg, on_alert=state.broadcast_alert_sync)
     state.detector.on_video_ready = state.broadcast_video_ready_sync
+    state.detector.on_new_picture = state.new_picture_sync
     state.calibration_advisor = CalibrationAdvisor(state.detector.calibrator, state.data_dirs["config"])
     state.update_mgr = UpdateRollbackManager(
         models_dir=Path(__file__).resolve().parent,
@@ -362,7 +365,8 @@ async def web_asset(filename: str):
         else "image/x-icon" if safe.endswith(".ico")
         else "application/octet-stream"
     )
-    return FileResponse(str(p), media_type=media)
+    # Revalidate on every load (ETag, 304): after an update the browser must not mix the new page with old scripts.
+    return FileResponse(str(p), media_type=media, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/video_feed")
@@ -374,6 +378,7 @@ async def video_feed(camera: Optional[str] = Query(default=None)):
         last = None
         last_sent = 0.0
         while True:
+            fresh = state.next_picture  # taken before looking, so a picture that arrives meanwhile is not missed
             jpg = state.detector.get_latest_jpeg(camera) if state.detector is not None else None
             now = time.monotonic()
             if jpg and (jpg is not last or (now - last_sent) >= 2.0):
@@ -387,19 +392,37 @@ async def video_feed(camera: Optional[str] = Query(default=None)):
                     + jpg
                     + b"\r\n"
                 )
-            await asyncio.sleep(0.003)
+            # Looking every 3 ms instead lost pictures of fast cameras: a short sleep takes about 16 ms on Windows.
+            try:
+                await asyncio.wait_for(fresh.wait(), 0.5)
+            except asyncio.TimeoutError:
+                pass
 
     headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
     return StreamingResponse(frame_generator(), media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)
 
 
 @app.get("/snapshot.jpg")
-async def snapshot(camera: Optional[str] = Query(default=None)):
-    jpg = state.detector.get_latest_jpeg(camera) if state.detector else None
+async def snapshot(camera: Optional[str] = Query(default=None), clean: int = Query(default=0)):
+    """`clean=1`: the camera picture itself, without zones and skeletons drawn into it (for the zone editor)."""
+    jpg = None
+    if state.detector is not None:
+        jpg = (state.detector.get_clean_jpeg(camera) if clean else None) or state.detector.get_latest_jpeg(camera)
     headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
     if not jpg:
         return StreamingResponse(iter([b""]), media_type="image/jpeg", headers=headers)
     return StreamingResponse(iter([jpg]), media_type="image/jpeg", headers=headers)
+
+
+@app.get("/camera_tile.jpg")
+async def camera_tile(camera: str = Query(...), since: int = Query(default=-1)):
+    """Small live picture of one camera for the grid view; 204 while nothing newer than `since` was drawn."""
+    det = state.detector
+    names = det.get_camera_names() if det is not None else []
+    jpg, seq = det.get_camera_view_jpeg(names.index(camera)) if camera in names else (None, -1)
+    if jpg is None or seq == since:
+        return Response(status_code=204)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq)})
 
 
 @app.websocket("/ws/mobile")
@@ -503,13 +526,18 @@ async def ws_alerts(websocket: WebSocket):
 if __name__ == "__main__":
     state.active_port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("GHOST_PORT", "8080"))
     bind_host = os.environ.get("GHOST_BIND_HOST", "0.0.0.0")
-    cfg_u = uvicorn.Config(app, host=bind_host, port=state.active_port, log_level="warning")
+    run_at_full_speed()
+    # Threads take turns every 0.5 ms instead of 5: the live view does not have to wait for the analysis at every step.
+    sys.setswitchinterval(0.0005)
+    # An open panel holds a picture stream and a websocket: without a limit the server would wait for them for ever.
+    cfg_u = uvicorn.Config(app, host=bind_host, port=state.active_port, log_level="warning", timeout_graceful_shutdown=1)
     state.uvicorn_server = uvicorn.Server(cfg_u)
     state.uvicorn_server.run()
     # The server has shut down cleanly. Exit without interpreter finalization: OpenVINO / ONNX Runtime worker
     # threads still alive at that point can abort the process (SIGABRT, seen on Linux / Python 3.12), which
     # the Windows service supervisor would report as a crash.
+    graphics.leaving()
     logging.shutdown()
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(0)
+    os._exit(state.exit_code)

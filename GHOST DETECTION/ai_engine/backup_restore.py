@@ -31,6 +31,7 @@ _CONFIG_FILES = (
     "incidents_state.json",
     "store_calibration.json",
     "store_feedback_log.jsonl",
+    "verdict_memory.json",
     "paired_devices.json",
     "rbac_audit.db",
     "licenses.db",

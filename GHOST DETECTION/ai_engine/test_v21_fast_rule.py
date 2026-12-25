@@ -28,12 +28,14 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
+os.environ.setdefault("GHOST_DATA_DIR", tempfile.mkdtemp(prefix="ghost_test_data_"))  # not the installed program's data
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from body_intake_rule import ALERT_MESSAGE, BodyIntakeState
 from camera_discovery import discover_local_cameras, probe_source
 from detector import DetectorConfig, LegacyCameraAdapter, ShopliftingDetector, StoreScene
 from ops_runtime import ClipRecorderQueue
+from system_setup import run_at_full_speed
 
 
 def _make_person_kps(
@@ -440,6 +442,7 @@ def test_30s_ring_buffer_clip_and_bounded_queue() -> None:
 
 def test_real_cpu_fps_single_and_dual_camera() -> None:
     """Section 1: Real CPU benchmark with single live network (320px OpenVINO, no heavy aux models)."""
+    run_at_full_speed()  # as the program does at its start
     # Create moving synthetic scenes (person-like moving shapes so motion gate stays open!)
     seq_frames = []
     for i in range(30):
@@ -480,6 +483,7 @@ def test_real_cpu_fps_single_and_dual_camera() -> None:
         det.slots = [CameraSlot(source="0", name="Kamera 1", camera=cam1, preprocessor=FramePreprocessor(max_width=960))]
         det.camera = cam1
         det.running = True
+        det.looks_per_sec = 15.0  # what this computer could do; the program itself never needs more than LOOKS_PER_SEC
         det._render_thread = threading.Thread(target=det._render_loop, daemon=True)
         det._render_thread.start()
         det.worker_thread = threading.Thread(target=det._process_loop, daemon=True)

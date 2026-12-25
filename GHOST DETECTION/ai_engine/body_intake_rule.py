@@ -874,3 +874,442 @@ class ShopCropRuleState:
             self.streak = 0
             return True
         return False
+
+
+# ---------------------------------------------------------------------------
+# Insertion moment: the hand is IN the pocket / jacket / bag, not merely near it
+# ---------------------------------------------------------------------------
+INSERT_DWELL_SEC = 0.40  # the hand must rest inside the zone this long ...
+INSERT_REST_RADIUS = 0.45  # ... and wander at most this far meanwhile (torso widths)
+INSERT_LOOK_SEC = 0.25  # one look stands for at most this much time
+INSERT_CARRY_TTL_SEC = 4.0  # the hand was out in the open at most this long before
+INSERT_OUT_MIN_SEC = 0.25
+INSERT_HOLD_SEC = 2.5  # how long the event stays open for the video models to agree
+INSERT_WAIT_SEC = 8.0  # ... and at most, when their answers are late (3-5 s on a laptop that also runs a game)
+INSERT_ANSWERS = 2  # answers that already saw the moment itself: one from each video model
+INSERT_RECHECK_SEC = 0.35
+# One act, one note and at most one alarm. A hand that goes in sooner than this after a reported one is the other hand or
+# the same one settling in the pocket; taking the next item and pocketing it takes longer.
+INSERT_GAP_SEC = 3.0
+# A weaker cue often comes first, while the hand only approaches. The short video sent with that alert shows the next
+# 2 seconds; a hand that goes in later gets its own alert, because that is the picture the owner wants to see.
+INSERT_MERGE_SEC = 2.0
+INSERT_SHOWN_SEC = 5.0  # ... and a hand that went in this long before an alert is in its video as well
+INSERT_MIN_HIP_CONF = 0.35
+HANDS_FREE_SEC = 3.0  # both hands in view and none inside for this long: nothing was put away ...
+HANDS_FREE_MIN_SPAN_SEC = 1.5  # ... but somebody has to be watched for a while before that can be said
+HANDS_FREE_SHARE = 0.70  # share of the looks that showed both hands
+HAND_THERE_SHARE = 0.20  # ... and the share with a hand inside from which on it was really there, not just passing
+PHONE_MIN_CONF = 0.25
+ITEM_KEEP_CONF = 0.18  # an item already seen in the hand counts as still there down to this score
+
+
+def hand_point(wrist: Tuple[float, float], elbow: Optional[Tuple[float, float]]) -> Tuple[float, float]:
+    """Middle of the hand: the wrist joint pushed on along the forearm."""
+    if elbow is None:
+        return wrist
+    return (wrist[0] + 0.30 * (wrist[0] - elbow[0]), wrist[1] + 0.30 * (wrist[1] - elbow[1]))
+
+
+def phone_in_use(
+    box: Sequence[float], kps: Optional[np.ndarray], confs: Optional[np.ndarray], bbox: Tuple[int, int, int, int]
+) -> bool:
+    """Is this person looking at the phone or talking on it: in their hand, and the forearm does not hang down?
+
+    Carried low, at the side or on its way to a pocket, a phone is an item like any other. Every phone used to silence
+    its owner for 4 seconds, also one that merely lay nearby: somebody who pocketed a phone twice was caught or missed
+    depending on whether the object model had recognised it."""
+    geom = compute_body_geometry(kps, confs, bbox)
+    for wi, ei in ((KP_L_WRIST, KP_L_ELBOW), (KP_R_WRIST, KP_R_ELBOW)):
+        wrist = _kp_valid(kps, confs, wi, 0.30)
+        if wrist is None:
+            continue
+        elbow = _kp_valid(kps, confs, ei)
+        hand = hand_point(wrist, elbow)
+        if min(_dist_to_rect(*hand, box), _dist_to_rect(*wrist, box)) > 0.30 * geom.torso_w:
+            continue
+        if elbow is None:
+            held_up = hand[1] <= geom.top_y + 0.55 * geom.torso_h
+        else:  # 1 = the forearm hangs straight down, 0 = level
+            held_up = (wrist[1] - elbow[1]) / max(1e-6, math.dist(wrist, elbow)) <= 0.35
+        if held_up:
+            return True
+    return False
+
+
+def in_insert_zone(
+    wrist: Tuple[float, float],
+    elbow: Optional[Tuple[float, float]],
+    shoulder: Optional[Tuple[float, float]],
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+    geom: BodyGeometry,
+    bag: Optional[Tuple[float, float, float, float]] = None,
+) -> bool:
+    """Tight version of the hidden zones: a hand passing by, or held up next to the pocket, is not inside."""
+    hx, hy = hand_point(wrist, elbow)
+    if bag is not None and _pt_in_rect(hx, hy, bag) and _pt_in_rect(wrist[0], wrist[1], bag):
+        return True
+    ang = elbow_angle_deg(shoulder, elbow, wrist)
+    # A hanging arm beside the hip stays nearly straight. 155 let that count as a pocket; a hand in the pocket folds more.
+    if ang is None or ang >= 145.0:
+        return False
+    hips = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_HIP, KP_R_HIP)]
+    for hip in hips:
+        if hip is not None and abs(hx - hip[0]) <= 0.32 * geom.torso_w and abs(hy - hip[1]) <= 0.28 * geom.torso_h:
+            return True
+    # Inside pocket of a jacket: hand on the chest or belly with the arm folded.
+    # A wrist the camera still sees clearly is holding something in front of the chest, not pushed into the jacket.
+    hips_seen = any(h is not None for h in hips)
+    if hips_seen and kps is not None and confs is not None:
+        wrist_i = min((KP_L_WRIST, KP_R_WRIST), key=lambda i: abs(float(kps[i][0]) - wrist[0]) + abs(float(kps[i][1]) - wrist[1]))
+        if float(confs[wrist_i]) >= 0.55:
+            return False
+    shoulders = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_SHOULDER, KP_R_SHOULDER)]
+    if shoulders[0] is None or shoulders[1] is None or ang >= 95.0:
+        return False
+    x1, x2 = sorted((shoulders[0][0], shoulders[1][0]))
+    top = 0.5 * (shoulders[0][1] + shoulders[1][1])
+    seen = [h[1] for h in hips if h is not None]
+    height = (max(seen) - top) if seen else 1.3 * (x2 - x1)
+    pad = 0.08 * (x2 - x1)
+    return x1 + pad <= hx <= x2 - pad and top + 0.22 * height <= hy <= top + 1.05 * height
+
+
+def cut_view_hand(
+    hand: Tuple[float, float],
+    wrist: Tuple[float, float],
+    elbow: Optional[Tuple[float, float]],
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+    bbox: Sequence[float],
+) -> Optional[str]:
+    """Somebody so close that head and shoulders are above the picture: hand "in" a pocket, "out" in the open or "" (unclear).
+
+    None = not such a view, the normal rules apply. Without shoulders there is no elbow angle and the torso size is only a
+    guess, so the hips give the scale. A forearm hanging upright next to the hip is neither in nor out."""
+    if bbox[1] > 0.03 * (bbox[3] - bbox[1]):
+        return None
+    if any(_kp_valid(kps, confs, i) is not None for i in (KP_L_SHOULDER, KP_R_SHOULDER)):
+        return None
+    hips = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_HIP, KP_R_HIP)]
+    if hips[0] is None or hips[1] is None:
+        return None
+    x1, x2 = sorted((hips[0][0], hips[1][0]))
+    width = x2 - x1
+    if width < 0.20 * (bbox[2] - bbox[0]):
+        return None  # seen from the side: the hips lie on top of each other
+    beside = max(x1 - hand[0], hand[0] - x2, 0.0) / width
+    below = (hand[1] - 0.5 * (hips[0][1] + hips[1][1])) / width
+    if beside > 0.80 or below < -1.4:
+        return "out"
+    if elbow is None:
+        return ""
+    lean = abs(math.degrees(math.atan2(wrist[0] - elbow[0], wrist[1] - elbow[1])))  # 0 = forearm points straight down
+    if beside <= 0.70 and -1.2 <= below <= 0.3 and 18.0 <= lean <= 85.0:
+        return "in"
+    # Hoodie pocket: the forearm stays nearly upright, the hand sits above the hip line. A hanging arm is lower.
+    if lean < 18.0 and beside <= 0.55 and -1.0 <= below <= -0.05:
+        return "in"
+    return ""
+
+
+def _spot(frame: Optional[np.ndarray], box: Optional[Sequence[float]]) -> Optional[np.ndarray]:
+    """Small grey picture of one place in the view. The camera is fixed: the same box always shows the same place."""
+    if frame is None or box is None:
+        return None
+    x1, y1, x2, y2 = (max(0, int(v)) for v in box)
+    cut = frame[y1:y2, x1:x2]
+    if cut.size == 0 or min(cut.shape[:2]) < 4:
+        return None
+    if cut.ndim == 3:
+        cut = cv2.cvtColor(cut, cv2.COLOR_BGR2GRAY)
+    return cv2.resize(cut, (24, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _same_spot(a: np.ndarray, b: np.ndarray) -> bool:
+    da, db = a - a.mean(), b - b.mean()
+    na, nb = float(np.linalg.norm(da)), float(np.linalg.norm(db))
+    if min(na, nb) < 48.0:  # nearly plain surface (2 grey levels of texture): correlation would only compare noise
+        return float(np.abs(a - b).mean()) < 10.0
+    return float((da * db).sum()) / (na * nb) >= 0.60
+
+
+@dataclass
+class _HandInsert:
+    out_time: float = 0.0  # seconds out in the open / inside the zone: time there adds up, time elsewhere takes away
+    zone_time: float = 0.0
+    carry_ts: float = -1e9
+    zone_since: float = -1.0
+    zone_frames: int = 0
+    rest_at: Tuple[float, float] = (0.0, 0.0)
+    prev: Optional[Tuple[float, float, float]] = None
+    own: bool = False
+    sure: bool = False  # this stay is in a pocket or bag for sure, not only in front of the chest
+    done: bool = False
+    item_seen: bool = False
+    item_moved: bool = False  # the place where the item was seen is empty since the hand went away
+    item_box: Optional[Tuple[int, int, int, int]] = None
+    item_spot: Optional[np.ndarray] = None
+    item_front: bool = False  # seen in front of the torso, so the person cannot hide that place later
+    zone_item: bool = False  # still visible while the hand was already in the zone
+    zone_misses: int = 0
+    hand: Tuple[float, float] = (0.0, 0.0)
+    checks: int = 0
+    last_check: float = -1e9
+    last_cut: str = ""
+
+    def forget_item(self) -> None:
+        self.item_seen = self.item_moved = self.item_front = self.zone_item = False
+        self.item_box = self.item_spot = None
+
+
+@dataclass
+class InsertionTracker:
+    """Per person: reports the moment a hand that was out in the open comes to rest inside a pocket, jacket or bag.
+
+    `update()` may ask for one object check of the hand (`check_xy`); answer it with `note_item()`. An item still seen
+    in the hand means "only near the pocket", so the event waits until the item is gone.
+
+    The object model also sees every bottle that merely stands near the hand. `watch_item()` tells them apart: what is
+    still at its place after the hand has left was never in the hand. (On 46 staged clips all three "item gone" events
+    came from a bottle or box standing on the table.)
+
+    Nothing here is measured between two neighbouring looks. "Is the hand still moving" used to be its speed since the
+    last look: at 15 looks a second a skeleton that trembles by a few pixels never came to rest, and the user's own
+    theft video was caught at 3 looks a second but not at 15.
+    """
+
+    left: _HandInsert = field(default_factory=_HandInsert)
+    right: _HandInsert = field(default_factory=_HandInsert)
+    last_event_ts: float = -1e9
+    answers: int = 0  # video model answers about this event so far
+    item_gone: bool = False
+    known: int = 0  # what the owner already knows about this event: 0 nothing, 1 a note, 2 an alarm
+    event_ts: float = -1e9  # when the hand went in (`last_event_ts` is cleared once the event is used up)
+    _known_ts: float = -1e9  # ... and the last one the owner knows about
+    _alert: Tuple[float, int] = (-1e9, 0)  # last alert of this person: time and 1 note / 2 alarm
+    last_inside_ts: float = -1e9
+    clear_view: bool = False
+    event_sure: bool = False  # `_HandInsert.sure` of the last event
+    # Looks of the last HANDS_FREE_SEC: time, both hands and shoulders in view, a hand inside for sure
+    _hands: Deque[Tuple[float, bool, bool]] = field(default_factory=collections.deque)
+    check_xy: Optional[Tuple[int, int]] = None
+    _check_side: str = ""
+    _check_ready: bool = False
+    _torso: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    last_frame_ts: float = -1e9
+
+    def active(self, now: float) -> bool:
+        return 0.0 <= now - self.last_event_ts <= (INSERT_HOLD_SEC if self.answers >= INSERT_ANSWERS else INSERT_WAIT_SEC)
+
+    def hands_free(self, now: float) -> bool:
+        """Nothing was put away lately: the hands could be watched and none of them was inside.
+
+        With shoulders and hips in view one look is enough. Somebody sitting close to the camera has the hips below the
+        picture; a hand that goes down there is out of view, so both hands must have been seen most of the time. On the
+        owner's desk camera the crop model took waving empty hands and drinking from a bottle for thefts."""
+        if now - self.last_inside_ts <= HANDS_FREE_SEC:
+            return False
+        if self.clear_view:
+            return True
+        looks = self._hands
+        return bool(
+            looks
+            and looks[-1][0] - looks[0][0] >= HANDS_FREE_MIN_SPAN_SEC
+            and sum(seen for _, seen, _ in looks) >= HANDS_FREE_SHARE * len(looks)
+        )
+
+    def hand_there(self) -> bool:
+        """A hand spent part of the last seconds inside a pocket, jacket or bag."""
+        inside = sum(there for _, _, there in self._hands)
+        return inside >= 2 and inside >= HAND_THERE_SHARE * len(self._hands)
+
+    def answered(self, newest_ts: float) -> None:
+        """A video model has answered; `newest_ts` is its newest picture. Live this runs late, on a worker thread."""
+        if newest_ts >= self.last_event_ts:
+            self.answers += 1
+
+    def reported(self, now: float, level: int) -> None:
+        """An alert about this person went out, whatever raised it: 1 note, 2 alarm."""
+        self._alert = (float(now), level)
+        if 0.0 <= now - self.event_ts <= INSERT_SHOWN_SEC:
+            self.known, self._known_ts = max(self.known, level), self.event_ts
+
+    def _new_event(self, now: float) -> None:
+        self.last_event_ts = self.event_ts = now
+        self.answers = 0
+        if 0.0 <= now - self._known_ts < INSERT_GAP_SEC:
+            return  # still the reported act
+        alert_ts, level = self._alert
+        self.known = level if 0.0 <= now - alert_ts < INSERT_MERGE_SEC else 0
+        if self.known:
+            self._known_ts = now
+
+    def consume(self) -> None:
+        self.last_event_ts = -1e9
+        self.item_gone = False
+
+    def update(
+        self,
+        now: float,
+        kps: Optional[np.ndarray],
+        confs: Optional[np.ndarray],
+        bbox: Tuple[int, int, int, int],
+        own_left: bool = False,
+        own_right: bool = False,
+        bag: Optional[Tuple[float, float, float, float]] = None,
+        cashier_polys: Sequence[np.ndarray] = (),
+    ) -> bool:
+        """True on the frame a hand has come to rest inside; `note_item` can still hold it back."""
+        self.check_xy = None
+        self._check_side = ""
+        geom = compute_body_geometry(kps, confs, bbox)
+        self._torso, self.last_frame_ts = geom.torso_rect, now
+        hip_seen = any(_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) is not None for i in (KP_L_HIP, KP_R_HIP))
+        seen, there = 0, False
+        # Both hands together at the waist are holding or adjusting something, not one hand going into a pocket.
+        together = 0
+        for wi, ei, si in ((KP_L_WRIST, KP_L_ELBOW, KP_L_SHOULDER), (KP_R_WRIST, KP_R_ELBOW, KP_R_SHOULDER)):
+            wrist = _kp_valid(kps, confs, wi, 0.30)
+            if wrist is None:
+                continue
+            elbow, shoulder = _kp_valid(kps, confs, ei), _kp_valid(kps, confs, si)
+            if in_insert_zone(wrist, elbow, shoulder, kps, confs, geom, bag):
+                together += 1
+        for side, h, wi, ei, si, own in (
+            ("L", self.left, KP_L_WRIST, KP_L_ELBOW, KP_L_SHOULDER, own_left),
+            ("R", self.right, KP_R_WRIST, KP_R_ELBOW, KP_R_SHOULDER, own_right),
+        ):
+            wrist = _kp_valid(kps, confs, wi, 0.30)
+            if wrist is None:
+                continue
+            seen += 1
+            elbow, shoulder = _kp_valid(kps, confs, ei), _kp_valid(kps, confs, si)
+            rel = (wrist[0] - geom.center_xy[0], wrist[1] - geom.center_xy[1])
+            gap = now - h.prev[2] if h.prev is not None else 0.0
+            if not 0.0 <= gap <= 3.0:
+                h.zone_since, h.zone_time, h.out_time, gap = -1.0, 0.0, 0.0, 0.0
+                h.forget_item()
+            h.prev = (rel[0], rel[1], now)
+            look = min(gap, INSERT_LOOK_SEC)
+            hand = h.hand = hand_point(wrist, elbow)
+            cut = cut_view_hand(hand, wrist, elbow, kps, confs, bbox)
+            # A pocket look that flickers to "unclear" for one frame is still the same stay.
+            held_in = cut == "" and h.last_cut == "in"
+            if cut is not None:
+                h.last_cut = cut
+            inside = in_insert_zone(wrist, elbow, shoulder, kps, confs, geom, bag) or cut == "in" or held_in
+            if inside:
+                self.last_inside_ts = now
+                # A hand in front of the chest of somebody whose hips are below the picture may be in the jacket, but it
+                # also eats, drinks and holds a phone there. The crop model takes that for a theft as well.
+                sure = hip_seen or cut == "in" or (bag is not None and _pt_in_rect(hand[0], hand[1], bag))
+                there = there or sure
+                if h.zone_since < 0.0:
+                    h.zone_since, h.zone_frames, h.zone_time, h.rest_at, h.own, h.sure = now, 0, 0.0, rel, own, False
+                h.sure = h.sure or sure
+                h.zone_frames += 1
+                h.zone_time = min(1.0, h.zone_time + look)
+                h.out_time = max(0.0, h.out_time - look)
+                if math.hypot(rel[0] - h.rest_at[0], rel[1] - h.rest_at[1]) > INSERT_REST_RADIUS * geom.torso_w:
+                    h.zone_since, h.zone_frames, h.zone_time, h.rest_at = now, 1, look, rel  # still moving through
+                if h.zone_frames < 2 or h.zone_time < INSERT_DWELL_SEC - 1e-6:
+                    continue
+                h.out_time = 0.0  # it rests inside: being outside has to start all over
+                carried = h.zone_since - h.carry_ts <= INSERT_CARRY_TTL_SEC and (h.item_seen or not h.own)
+                if carried and not h.done and together < 2 and now - h.last_check >= INSERT_RECHECK_SEC:
+                    h.last_check = now
+                    self.check_xy, self._check_side, self._check_ready = (int(hand[0]), int(hand[1])), side, True
+                continue
+            far = cut == "out" if cut is not None else _dist_to_rect(hand[0], hand[1], geom.torso_rect) >= 0.20 * geom.torso_w
+            h.zone_time -= look
+            h.out_time = min(1.0, h.out_time + look) if far else max(0.0, h.out_time - look)
+            out = far and h.out_time >= INSERT_OUT_MIN_SEC - 1e-6
+            if out or h.zone_time <= 0.0:  # one stray look outside does not end the stay
+                h.zone_since, h.zone_frames, h.zone_time, h.zone_item, h.zone_misses = -1.0, 0, 0.0, False, 0
+            if _pt_in_polys(wrist[0], wrist[1], cashier_polys):
+                h.carry_ts, h.checks, h.out_time = -1e9, 0, 0.0  # paid for
+                h.forget_item()
+            elif out:
+                if h.done or now - h.carry_ts > INSERT_CARRY_TTL_SEC:
+                    h.done, h.checks = False, 0  # a new reach
+                    h.forget_item()
+                h.carry_ts = now
+                # An item in the hand is looked at again from time to time: it may have been put back.
+                due = now - h.last_check >= (0.8 if h.checks < 3 else 1.6)
+                if due and (h.checks < 3 or h.item_seen) and self.check_xy is None:
+                    h.last_check, h.checks = now, h.checks + 1
+                    self.check_xy, self._check_side, self._check_ready = (int(hand[0]), int(hand[1])), side, False
+        # "No hand is inside" can only be said when the whole arm is in view: with the shoulders out of the picture the
+        # pocket zones are unknown, and a hand deep in a hoodie pocket would count as outside.
+        self.clear_view = seen == 2 and all(
+            _kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) is not None
+            for i in (KP_L_HIP, KP_R_HIP, KP_L_SHOULDER, KP_R_SHOULDER, KP_L_ELBOW, KP_R_ELBOW)
+        )
+        looks = self._hands
+        if looks and not 0.0 <= now - looks[-1][0] <= 1.0:
+            looks.clear()  # out of view meanwhile, or another video
+        shoulders = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_SHOULDER, KP_R_SHOULDER)]
+        looks.append((now, seen == 2 and None not in shoulders, there))
+        while now - looks[0][0] > HANDS_FREE_SEC:
+            looks.popleft()
+        return bool(self.check_xy is not None and self._check_ready)
+
+    def watch_item(self, frame: np.ndarray, sx: float = 1.0, sy: float = 1.0) -> None:
+        """Once per analysed frame, after `update()`: did the item leave its place together with the hand?"""
+        for h in (self.left, self.right):
+            if h.item_box is None or h.item_spot is None or h.prev is None or h.prev[2] != self.last_frame_ts:
+                continue
+            x1, y1, x2, y2 = h.item_box
+            if _dist_to_rect(h.hand[0] * sx, h.hand[1] * sy, h.item_box) < 0.25 * max(x2 - x1, y2 - y1):
+                continue  # the hand may still cover that place
+            tx1, ty1, tx2, ty2 = self._torso
+            iw = min(x2, tx2 * sx) - max(x1, tx1 * sx)
+            ih = min(y2, ty2 * sy) - max(y1, ty1 * sy)
+            if not h.item_front and iw > 0 and ih > 0 and iw * ih > 0.3 * (x2 - x1) * (y2 - y1):
+                continue  # the person stands in front of it now
+            spot = _spot(frame, h.item_box)
+            if spot is None:
+                continue
+            if _same_spot(h.item_spot, spot):
+                h.forget_item()
+            else:
+                h.item_moved = True
+
+    def note_item(
+        self,
+        in_hand: bool,
+        now: float,
+        frame: Optional[np.ndarray] = None,
+        box: Optional[Tuple[int, int, int, int]] = None,
+        score: float = 0.0,
+        scale: Tuple[float, float] = (1.0, 1.0),
+    ) -> bool:
+        """Answer to `check_xy`: is an item visible at the hand (`box`, `scale` in pixels of `frame`)?
+
+        Returns True when the insertion is complete."""
+        h = self.left if self._check_side == "L" else self.right
+        self.check_xy = None
+        if in_hand or (h.item_seen and score >= ITEM_KEEP_CONF):
+            h.item_seen = True
+            h.zone_item, h.zone_misses = self._check_ready, 0
+            if box is not None:
+                h.item_box, h.item_spot = tuple(int(v) for v in box), _spot(frame, box)
+                h.item_front = _pt_in_rect(0.5 * (box[0] + box[2]) / scale[0], 0.5 * (box[1] + box[3]) / scale[1], self._torso)
+            return False
+        if not self._check_ready:
+            h.forget_item()  # out in the open and nothing in the hand: put back
+            return False
+        if h.zone_item:
+            # Seen at the pocket a moment ago: one missed detection is not yet an item pushed inside.
+            h.zone_misses += 1
+            if h.zone_misses < 2:
+                return False
+            spot = _spot(frame, h.item_box)
+            if spot is not None and h.item_spot is not None and not _same_spot(h.item_spot, spot):
+                h.item_moved = True
+        h.done, self.event_sure = True, h.sure
+        self._new_event(now)
+        self.item_gone = h.item_seen and h.item_moved
+        return True

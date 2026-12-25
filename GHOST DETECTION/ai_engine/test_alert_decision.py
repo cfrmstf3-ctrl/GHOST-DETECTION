@@ -9,15 +9,20 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from alert_decision import (
+    REARM_GAP_SEC,
+    ActWatch,
     CameraPacer,
     DecisionInputs,
+    NoteBudget,
+    PersistentCue,
     SustainedScore,
     alert_level,
+    covered_share,
     phone_escalation,
     select_trigger,
     temporal_confirm,
 )
-from body_intake_rule import ShopCropRuleState
+from body_intake_rule import INSERT_MERGE_SEC, ShopCropRuleState
 
 QUIET = DecisionInputs(
     now=10.0, s_score=0.0, n_score=0.0, s_peak=0.0, shop_ema=0.0, hist_len=0, t_shop=0.0, t_place=0.0,
@@ -49,13 +54,20 @@ def test_zone_and_suppression_gates_block_alerts() -> None:
     pose = replace(QUIET, rule_alert=True)
     for blocked in (
         replace(pose, in_cashier=True),
-        replace(pose, near_shelf=False),
+        replace(pose, near_shelf=False, conf_t=None),  # eco: no temporal model to confirm it away from the shelf
         replace(pose, phone_ok=False),
         replace(pose, cooldown_ok=False),
         replace(pose, skel_hard_neg=True),
         replace(pose, t_place=0.7),  # placing back, weak crop + temporal theft score
     ):
         assert select_trigger(blocked, crop) == ""
+
+
+def test_person_away_from_drawn_shelf_still_alerts_once_the_video_model_agrees() -> None:
+    away = replace(QUIET, rule_alert=True, near_shelf=False)
+    assert select_trigger(away, ShopCropRuleState()) == "pose_rule"
+    assert temporal_confirm(away, "pose_rule", 0.8, None).trigger == ""
+    assert temporal_confirm(replace(away, t_shop=0.70), "pose_rule", 0.8, None).trigger == "pose_rule"
 
 
 def test_multimodal_needs_own_item_window_clear() -> None:
@@ -129,7 +141,7 @@ def test_phone_escalation_ignores_panel_cooldown_but_keeps_gates() -> None:
     hot = replace(QUIET, now=100.0, t_mean=0.78, t_checks=3, cooldown_ok=False)
     assert phone_escalation(hot, -1e9)
     assert not phone_escalation(hot, 85.0)  # same person already rang the phone
-    for blocked in (replace(hot, in_cashier=True), replace(hot, phone_ok=False), replace(hot, near_shelf=False),
+    for blocked in (replace(hot, in_cashier=True), replace(hot, phone_ok=False), replace(hot, near_shelf=False, conf_t=None),
                     replace(hot, t_checks=1), replace(hot, conf_t=None)):
         assert not phone_escalation(blocked, -1e9)
 
@@ -141,3 +153,123 @@ def test_camera_pacer_limits_phone_alarms_and_merges_alerts() -> None:
     assert p.pace("kasa", "suspect", 135.0) is None  # same incident
     assert p.pace("reyon", "alarm", 131.0) == "alarm"  # other camera is independent
     assert p.pace("kasa", "alarm", 50.0) == "alarm"  # clock went back: fresh start
+
+
+def test_lasting_bag_cue_without_temporal_confirmation_reaches_the_panel_only() -> None:
+    cue = PersistentCue()
+    bag = replace(QUIET, bag_alert=True, t_shop=0.10)
+    got = [cue.update(replace(bag, now=10.0 + 0.2 * i), "bag_rule") for i in range(7)]
+    assert got[:5] == [""] * 5 and "bag_persistent" in got[5:]
+    assert alert_level("bag_persistent", {"t_mean": 0.10, "t_checks": 3}, 0.60) == "suspect"
+    short = PersistentCue()
+    assert all(short.update(replace(bag, now=20.0 + 0.05 * i), "bag_rule") == "" for i in range(10))  # half a second
+
+
+def test_lasting_cue_repeats_at_most_once_a_minute() -> None:
+    cue = PersistentCue()
+    lean = replace(QUIET, mm_p=0.70, t_shop=0.55)
+    fired = [t for t in range(0, 150, 5) if cue.update(replace(lean, now=float(t)), "")]
+    assert fired == [0, 60, 120]
+    assert cue.update(replace(lean, now=1.0), "") == "multimodal_lean"  # new video: clock restarted
+
+
+def _notes(ema_at, seconds: float, looks: int = 5):
+    """One person whose crop score average follows `ema_at(t)`; returns the times of the notes, like the live chain."""
+    cue, acts, fired = PersistentCue(), ActWatch(), []
+    for i in range(int(seconds * looks)):
+        t = 100.0 + i / looks
+        ema = ema_at(i / looks)
+        inp = replace(QUIET, now=t, s_peak=0.80, shop_ema=ema, height_frac=0.97, hand_there=True)
+        acts.update(inp)
+        if cue.update(inp, "visual_sustained" if ema >= 0.42 else "", acts.again(t)):
+            fired.append(round(t - 100.0, 1))
+            acts.reported(t)
+    return fired
+
+
+def test_next_act_of_the_same_person_is_reported_again() -> None:
+    # The owner put the item in the pocket again right after the first catch: nothing came for a whole minute.
+    assert _notes(lambda t: 0.65 if t % 8.0 < 5.0 else 0.20, 31.0) == [0.2, 8.2, 16.2, 24.2]
+    # Still the same act: the score stays up, trembles around its limit, or comes back while the first clip records.
+    assert _notes(lambda t: 0.65, 50.0) == [0.2]
+    assert _notes(lambda t: 0.58 if round(t * 5) % 2 else 0.41, 50.0) == [0.6]
+    assert _notes(lambda t: 0.20 if 1.0 < t < 2.5 else 0.65, 4.8) == [0.2]
+
+
+def test_waiting_times_cover_only_the_reported_act() -> None:
+    acts = ActWatch()
+    assert acts.ready(10.0, -1e9, 20.0)
+    acts.reported(10.0)
+    busy = replace(QUIET, mm_p=0.55, t_shop=0.45)  # both video models still close to their limits
+    for t in (11.0, 14.0, 17.0):
+        acts.update(replace(busy, now=t))
+    assert not acts.ready(17.0, 10.0, 20.0) and acts.ready(30.0, 10.0, 20.0)
+    for t in (17.2, 17.9):
+        acts.update(replace(QUIET, now=t))
+    assert acts.ready(18.0, 10.0, 20.0)
+    acts.reported(18.0)
+    acts.update(replace(QUIET, now=18.2, bag_now=True))
+    acts.update(replace(QUIET, now=19.5, bag_now=True))
+    assert not acts.over  # the hand is still at the bag
+    acts.update(replace(QUIET, now=3.0))
+    assert acts.ready(3.0, -1e9, 20.0) and acts.over  # new video: clock restarted
+
+
+def test_new_act_merges_only_while_the_first_clip_records() -> None:
+    p = CameraPacer()
+    assert p.pace("kasa", "suspect", 100.0) == "suspect"
+    assert p.pace("kasa", "suspect", 104.0, REARM_GAP_SEC) is None
+    assert p.pace("kasa", "suspect", 106.0) is None
+    assert p.pace("kasa", "suspect", 106.0, REARM_GAP_SEC) == "suspect"
+    assert p.pace("kasa", "suspect", 107.5, INSERT_MERGE_SEC) is None
+    assert p.pace("kasa", "suspect", 108.5, INSERT_MERGE_SEC) == "suspect"  # the hand goes in after an early note
+
+
+def test_uncertain_notes_reach_the_phone_at_once_but_not_all_day_long() -> None:
+    budget = NoteBudget()
+    assert [budget.take("kasa", 100.0 + 4.0 * i) for i in range(20)] == list(range(29, 9, -1))  # twenty acts in a row
+    hour = [budget.take("reyon", 100.0 + 12.0 * i) for i in range(300)]  # a crowded camera: five a minute
+    assert all(x >= 0 for x in hour[:30]) and hour.count(0) >= 1
+    assert 55 <= sum(x >= 0 for x in hour) <= 60
+    assert budget.take("reyon", 100.0 + 3600.0 * 3) == 29  # quiet again
+
+
+def test_lasting_visual_cue_must_be_strong() -> None:
+    weak = replace(QUIET, s_peak=0.62, shop_ema=0.50, height_frac=0.95)
+    strong = replace(weak, s_peak=0.75, shop_ema=0.60)
+    strong = replace(strong, hand_there=True)
+    distant, no_hand = replace(strong, height_frac=0.70), replace(strong, hand_there=False)
+    for inp, want in ((weak, ""), (strong, "visual_persistent"), (distant, ""), (no_hand, "")):
+        cue = PersistentCue()
+        cue.update(inp, "visual_sustained")
+        assert cue.update(replace(inp, now=10.4), "visual_hit") == want
+
+
+def test_crop_only_note_needs_a_picture_of_one_person() -> None:
+    # Owner's desk camera, 2026-12-23 14:35: somebody walked past behind the person sitting in front
+    behind, in_front = (11, 9, 335, 459), (39, 179, 486, 478)
+    assert 0.55 < covered_share(behind, [in_front]) < 0.60
+    assert covered_share(behind, []) == covered_share(behind, [(400, 0, 600, 480)]) == 0.0
+    alone = replace(QUIET, s_peak=0.77, shop_ema=0.62, height_frac=0.94, hand_there=True)
+    shared = replace(alone, covered=covered_share(behind, [in_front]))
+    cue = PersistentCue()
+    assert not any(cue.update(replace(shared, now=10.0 + 0.2 * k), "visual_sustained") for k in range(15))
+    # The scores still come from the shared picture right after the two moved apart ...
+    assert not any(cue.update(replace(alone, now=13.0 + 0.2 * k), "visual_sustained") for k in range(14))
+    # ... a cue that goes on afterwards counts, and so does everything else in between
+    assert cue.update(replace(alone, now=16.0), "visual_hit") == "visual_persistent"
+    lean = replace(shared, mm_p=0.70, t_shop=0.55)
+    assert PersistentCue().update(lean, "") == "multimodal_lean"
+
+
+def test_lasting_cue_keeps_zone_eco_and_put_back_gates() -> None:
+    strong = replace(QUIET, s_peak=0.75, shop_ema=0.60, height_frac=0.95, hand_there=True)
+    lean = replace(QUIET, mm_p=0.70, t_shop=0.55)
+    assert PersistentCue().update(lean, "") == "multimodal_lean"
+    for change in ({"near_shelf": False}, {"conf_t": None}, {"t_place": 0.65}):
+        cue = PersistentCue()
+        cue.update(replace(strong, **change), "visual_sustained")
+        assert cue.update(replace(strong, now=10.4, **change), "visual_sustained") == ""
+        assert PersistentCue().update(replace(lean, **change), "") == ""
+    for change in ({"cooldown_ok": False}, {"phone_ok": False}, {"own_ok": False}, {"in_cashier": True}):
+        assert PersistentCue().update(replace(lean, **change), "") == ""

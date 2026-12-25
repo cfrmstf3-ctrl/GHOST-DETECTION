@@ -7,15 +7,20 @@ Order inside one person update:
   1. `select_trigger`      - first-stage cue (pose / bag / crop-YOLO / multimodal) behind the zone gates.
   2. (detector)            - confidence per trigger, exit-without-checkout fallback.
   3. `temporal_confirm`    - crop/pose/bag cues wait up to 3 s for the temporal video model to agree.
+     `PersistentCue`       - a cue that lasts without that confirmation becomes a 'suspect' note.
+     `ActWatch`            - the waiting times cover the act that was reported, not the next one of the same person.
+     `harmless`            - a last look at the hands (`last_look`) found nothing taken: the alert is dropped.
+     `level_after_verdicts` - what staff verdicts on the same kind of movement leave of the alert.
   4. `alert_level`         - 'alarm' (phone push) needs sustained temporal evidence; otherwise a panel-only 'suspect'.
                              `phone_escalation` can raise that alarm later, also inside the panel cooldown.
   5. `CameraPacer.pace`    - at most one phone alarm per camera per minute, nearby alerts merge.
+  6. `NoteBudget`          - how many uncertain notes of one camera go to Telegram; the panel gets all of them.
 """
 
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Deque, Dict, Optional, Protocol, Tuple
 
 CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous one on the camera is the same incident
@@ -38,6 +43,34 @@ SUSTAINED_ALARM_MIN_DUAL = 0.62
 SUSTAINED_MIN_CHECKS = 2
 ESCALATION_COOLDOWN_SEC = 20.0  # per person, between phone alarms
 SUSTAINED_TRIGGER = "temporal_sustained"
+
+# A cue the temporal model never confirms used to vanish without a trace. When it lasts, the staff should at least
+# see it on the panel; the phone stays quiet because `alert_level` still demands sustained temporal evidence.
+PERSIST_WINDOW_SEC = 3.0
+PERSIST_MIN_SPAN_SEC = 1.0
+PERSIST_BAG_CUES = 5
+PERSIST_VISUAL_CUES = 2
+# The crop model alone is only worth a note for a person filling the picture. On 8 min of six unseen store cameras
+# (DCSASS holdout) all 3 notes it raised were false, at 0.42-0.78 of the frame height; close-ups are at 0.97+.
+PERSIST_VISUAL_MIN_HEIGHT = 0.85
+# ... and whose picture is not shared with somebody else. Owner's desk camera: a person walking past behind the desk got
+# a note at crop score 0.76 while 55-60% of their box showed the person sitting in front; the two correct crop-only
+# notes in our recordings come from people alone in the picture. (The temporal model cannot decide this: it gives
+# those two thefts 0.02-0.07 as well.)
+PERSIST_VISUAL_MAX_COVERED = 0.40
+# ... and only with a hand where something can disappear (`hand_there`). On the owner's desk camera the crop model gave
+# 0.73 to 0.76 to waving empty hands, to drinking from a bottle and to sorting cables; in all recorded thefts that got
+# such a note a hand was inside in 39% or more of the looks before it.
+# Own cooldown per person. It never starts the normal alert cooldown, so a weak panel note cannot hold back a
+# confirmed alert that follows it (seen on DCSASS Shoplifting021).
+PERSIST_COOLDOWN_SEC = 60.0
+
+# One act, one alert, and the next act of the same person is a new one. The waits per person (60 s after a note, 20 s
+# after an alert) used to cover everything that followed: of six recorded thefts played twice in a row, five were
+# reported in the first round only.
+REARM_GAP_SEC = 5.0  # alerts of one person are at least this far apart: until then the first clip is still recording
+REARM_CALM_SEC = 0.6  # the reported act is over once its cues have been gone for this long
+OWN_ITEM_DISTRUST_SEC = 120.0  # what a reported person takes out of a pocket this soon is not "their own item"
 
 # Triggers that already include the temporal video model and therefore skip the confirmation step.
 CONFIRMABLE_TRIGGERS = ("pose_rule", "bag_rule", "visual_hit", "visual_sustained")
@@ -91,12 +124,26 @@ class DecisionInputs:
     phone_ok: bool  # not inside a phone-use suppression window
     own_ok: bool  # not inside an own-item-return suppression window
     in_cashier: bool
-    near_shelf: bool
+    near_shelf: bool  # at a drawn shelf, or no shelf drawn on this camera
     sensitivity: float
     conf_t: Optional[float]  # temporal confirmation threshold (None = eco profile / no temporal model)
     t_mean: float = 0.0  # SustainedScore mean
     t_checks: int = 0  # temporal checks in that mean
     t_dual: bool = False  # t_shop / t_mean are the mean of two temporal models
+    height_frac: float = 0.0  # person box height / frame height
+    inserted: bool = False  # a hand came to rest inside pocket / jacket / bag moments ago (InsertionTracker)
+    item_gone: bool = False  # ... and the item seen in that hand before is no longer visible
+    alarm_ok: bool = True  # no alarm about this insertion yet (InsertionTracker.known)
+    arrived: bool = False  # the hand came to rest inside on this very look, and it is a pocket or bag for sure
+    note_ok: bool = True  # ... and no note either
+    bag_now: bool = False  # a hand is at the bag, whatever the waiting times say
+    only_approach: bool = False  # the hands could be watched and none was inside a pocket / jacket / bag lately
+    hand_there: bool = False  # a hand was inside a pocket / jacket / bag for part of the last seconds
+    learned: float = 0.0  # VerdictMemory shift already taken off the scores above (- = less evidence needed)
+    closeup: bool = False  # chest-up webcam view: only the insertion event may alert
+    hips_seen: bool = True  # a face or a seated desk shot has no hips: that close-up is not a pocket
+    covered: float = 0.0  # largest share of the person's box that lies inside another person's box
+    empty_hands: bool = False  # the hands were watched during the last seconds and held nothing (HandWatch)
 
     def as_trace(self) -> Dict[str, Any]:
         return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -113,6 +160,38 @@ def visual_thresholds(sensitivity: float) -> Tuple[float, float]:
 
 def effective_mm_threshold(mm_thr: float) -> float:
     return min(0.86, mm_thr + 0.02)
+
+
+# A note that rests on the crop model alone, although the hands were empty: this much more than its usual average.
+# 34 clips of the owner's desk camera: 14 false notes without the hand check, nearly all of them empty hands passing a
+# pocket, and 4 with it; the same 7 of the 9 thefts are reported. The average was 0.11 to 0.67 at the false notes it holds
+# back and 0.74 at the one theft whose item could not be seen in the hand.
+EMPTY_HANDS_EXTRA = 0.27
+
+
+def crop_model_sure(inp: DecisionInputs, empty_hands: bool) -> bool:
+    """May the crop model speak alone? It takes the movement of the arm for a theft, with or without an item in the hand."""
+    return not empty_hands or inp.shop_ema >= visual_thresholds(inp.sensitivity)[1] + EMPTY_HANDS_EXTRA
+
+
+def hands_matter(inp: DecisionInputs) -> bool:
+    """Could such a note go out now? Only then the hands are worth a closer look."""
+    return inp.bag_alert or ((inp.arrived or inp.hand_there) and inp.shop_ema >= visual_thresholds(inp.sensitivity)[1])
+
+
+def harmless(inp: DecisionInputs, hands: str) -> bool:
+    """The hands were read look by look and nobody took anything, so the movement alone is no reason to speak. `hands`
+    (`hand_state.Hands.say`): "own" item out of the own pocket or bag, "empty", anything else: no telling.
+
+    Who takes something out of the own pocket or bag and puts it back moves exactly like a thief: then no cue counts,
+    except video evidence that lasts long enough for a phone alarm. Empty hands only silence what never sees an item (crop
+    model, pose). A small item in a closed hand is easily overlooked, so a video model that leans to theft or an item that
+    was seen and vanished still counts."""
+    if sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual):
+        return False
+    if hands == "own":
+        return True
+    return hands == "empty" and not inp.item_gone and (inp.conf_t is None or inp.t_shop < inp.conf_t - 0.10)
 
 
 def placing_block(inp: DecisionInputs) -> bool:
@@ -136,12 +215,21 @@ def mm_confirmed(inp: DecisionInputs) -> bool:
     return bool(strong_video or corroborated)
 
 
+def zone_ok(inp: DecisionInputs) -> bool:
+    """A drawn shelf ranks people, it does not silence the rest of the picture.
+
+    Away from the shelf a cue still has to be confirmed by the temporal video model. (Before, one shelf drawn too
+    small switched theft detection off for everybody else.) Without that model (eco) only people at the shelf count.
+    """
+    return not inp.in_cashier and (inp.near_shelf or inp.conf_t is not None)
+
+
 def select_trigger(inp: DecisionInputs, shop_crop: _StreakState) -> str:
     """First-stage trigger name, or '' for no alert. Updates the crop streak state like the live engine."""
     shop_thr, ema_thr = visual_thresholds(inp.sensitivity)
     visual_hit = False
     visual_sustained = False
-    if inp.own_ok and inp.phone_ok and not inp.in_cashier and inp.near_shelf:
+    if inp.own_ok and inp.phone_ok and zone_ok(inp):
         if inp.run_shop_now:
             visual_hit = shop_crop.update(inp.s_score, inp.n_score, threshold=shop_thr, required_consecutive=3)
         visual_sustained = bool(
@@ -150,7 +238,7 @@ def select_trigger(inp: DecisionInputs, shop_crop: _StreakState) -> str:
             and inp.shop_ema >= ema_thr
             and inp.n_score < 0.25
         )
-    gate = inp.cooldown_ok and inp.phone_ok and not inp.in_cashier and inp.near_shelf and not inp.skel_hard_neg and not placing_block(inp)
+    gate = inp.cooldown_ok and inp.phone_ok and zone_ok(inp) and not inp.skel_hard_neg and not placing_block(inp)
     if not gate:
         return ""
     if inp.rule_alert:
@@ -162,6 +250,127 @@ def select_trigger(inp: DecisionInputs, shop_crop: _StreakState) -> str:
     if mm_confirmed(inp) and inp.own_ok:
         return "multimodal"
     return ""
+
+
+def mm_leaning(inp: DecisionInputs) -> bool:
+    """Multimodal ensemble and temporal model both lean to theft, just below their own thresholds: panel only."""
+    if inp.mm_p is None or inp.conf_t is None:
+        return False
+    return inp.mm_p >= effective_mm_threshold(inp.mm_thr) and inp.t_shop >= inp.conf_t - 0.10 and inp.t_place < 0.30
+
+
+def covered_share(box: Any, others: Any) -> float:
+    """Largest share of `box` that lies inside one of the `others` (0 = nobody else in that part of the picture)."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    area = max(1.0, (x2 - x1) * (y2 - y1))
+    best = 0.0
+    for o in others:
+        w = min(x2, float(o[2])) - max(x1, float(o[0]))
+        h = min(y2, float(o[3])) - max(y1, float(o[1]))
+        if w > 0.0 and h > 0.0:
+            best = max(best, w * h / area)
+    return best
+
+
+def act_going_on(inp: DecisionInputs, top_ema: float) -> bool:
+    """Is what was reported still happening? `top_ema`: highest crop score average since that alert.
+
+    These levels lie below the ones that raise an alert, so a score trembling around its limit is not a new act."""
+    _, ema_thr = visual_thresholds(inp.sensitivity)
+    if inp.bag_now or inp.shop_ema >= max(ema_thr, 0.6 * top_ema):
+        return True
+    return bool(
+        inp.mm_p is not None
+        and inp.conf_t is not None
+        and inp.mm_p >= effective_mm_threshold(inp.mm_thr) - 0.15
+        and inp.t_shop >= inp.conf_t - 0.20
+    )
+
+
+@dataclass
+class ActWatch:
+    """Tells the next act of a person from the one that was already reported."""
+
+    last: float = float("-inf")  # last alert of this person, note or alarm
+    over: bool = True  # the act behind it has ended
+    _top_ema: float = 0.0
+    _calm_since: Optional[float] = None
+
+    def reported(self, now: float) -> None:
+        self.last, self.over, self._top_ema, self._calm_since = float(now), False, 0.0, None
+
+    def update(self, inp: DecisionInputs) -> None:
+        if inp.now < self.last:  # clock went back: new video or camera reconnect
+            self.last, self.over = float("-inf"), True
+        self._top_ema = max(self._top_ema, inp.shop_ema)
+        if act_going_on(inp, self._top_ema):
+            self._calm_since = None
+        elif self._calm_since is None or inp.now < self._calm_since:
+            self._calm_since = inp.now
+        elif inp.now - self._calm_since >= REARM_CALM_SEC:
+            self.over = True
+
+    def again(self, now: float) -> bool:
+        """Whatever shows up now is a new act."""
+        return self.over and now - self.last >= REARM_GAP_SEC
+
+    def ready(self, now: float, since: float, wait: float) -> bool:
+        """May an alert whose last one was at `since` go out again?"""
+        return now - since >= wait or self.again(now)
+
+
+@dataclass
+class PersistentCue:
+    """First-stage cues of one person over the last PERSIST_WINDOW_SEC seconds."""
+
+    cues: Deque[Tuple[float, str]] = field(default_factory=deque)
+    last_fired: float = float("-inf")
+    last_covered: float = float("-inf")  # the peak and mean crop scores still contain pictures from back then ...
+    last_empty: float = float("-inf")  # ... and those of the hands when they held nothing
+
+    def update(self, inp: DecisionInputs, trigger: str, again: bool = False) -> str:
+        """`trigger` is this frame's unconfirmed first-stage cue; returns the note's trigger once it has lasted.
+
+        `again`: the act of the last alert is over (`ActWatch`), so this is a new one."""
+        if inp.now < max(self.last_fired, self.last_covered, self.last_empty) or (self.cues and inp.now < self.cues[-1][0]):
+            self.cues.clear()  # clock went back: new video or camera reconnect
+            self.last_fired = self.last_covered = self.last_empty = float("-inf")
+        if inp.covered >= PERSIST_VISUAL_MAX_COVERED:
+            self.last_covered = inp.now
+        if inp.empty_hands:
+            self.last_empty = inp.now
+        found = self._lasting(inp, trigger)
+        if not found or (inp.now - self.last_fired < PERSIST_COOLDOWN_SEC and not again):
+            return ""
+        self.last_fired = inp.now
+        return found
+
+    def _lasting(self, inp: DecisionInputs, trigger: str) -> str:
+        q = self.cues
+        while q and q[0][0] <= inp.now - PERSIST_WINDOW_SEC:
+            q.popleft()
+        if inp.conf_t is None or not inp.near_shelf or inp.t_place >= PLACING_CONFIRM_MAX:
+            return ""
+        alone = crop_model_sure(inp, inp.now - self.last_empty < PERSIST_WINDOW_SEC)
+        if not trigger:
+            gate = inp.cooldown_ok and inp.phone_ok and inp.own_ok and zone_ok(inp) and not inp.skel_hard_neg
+            return "multimodal_lean" if gate and mm_leaning(inp) else ""
+        kind = "visual" if trigger.startswith("visual") else trigger
+        q.append((inp.now, kind))
+        same = [t for t, k in q if k == kind]
+        if kind == "visual":
+            shop_thr, ema_thr = visual_thresholds(inp.sensitivity)
+            strong = (
+                inp.hand_there
+                and inp.s_peak >= shop_thr + 0.20
+                and inp.shop_ema >= ema_thr + 0.13
+                and inp.height_frac >= PERSIST_VISUAL_MIN_HEIGHT
+                and inp.now - self.last_covered >= PERSIST_WINDOW_SEC
+            )
+            return "visual_persistent" if strong and alone and len(same) >= PERSIST_VISUAL_CUES else ""
+        if kind == "bag_rule" and alone and len(same) >= PERSIST_BAG_CUES and same[-1] - same[0] >= PERSIST_MIN_SPAN_SEC:
+            return "bag_persistent"
+        return ""
 
 
 @dataclass
@@ -219,9 +428,79 @@ def phone_escalation(inp: DecisionInputs, last_alarm: float) -> bool:
         sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual)
         and inp.now - last_alarm >= ESCALATION_COOLDOWN_SEC
         and inp.phone_ok
-        and not inp.in_cashier
-        and inp.near_shelf
+        and zone_ok(inp)
     )
+
+
+INSERT_TRIGGER = "pocket_insert"
+INSERT_MIN_MM = 0.82
+INSERT_LEAN_TRIGGER = "pocket_insert_lean"
+
+
+def insertion_confirmed(inp: DecisionInputs) -> bool:
+    """The hand is in the pocket now: alert at once when the item vanished with it or a video model leans to theft."""
+    # `alarm_ok`, not `cooldown_ok`: a note from a few seconds earlier must not silence the moment itself.
+    if not (inp.inserted and inp.alarm_ok and inp.phone_ok and zone_ok(inp)) or inp.t_place >= PLACING_CONFIRM_MAX:
+        return False
+    # A face or a seated desk shot fills this camera and has no hips. A standing close-up still can be a pocket.
+    if inp.closeup and not inp.hips_seen:
+        return False
+    if inp.item_gone and inp.learned < 0.15:
+        return True
+    if inp.conf_t is None:
+        return False
+    # Nobody saw an item vanish: both models must lean to theft. DCSASS: true insertion 0.56 / 0.83 to 0.66 / 0.92
+    # (013), false ones 0.58 / 0.75 to 0.59 / 0.81 (036). A false phone alarm costs twice: with one alarm a minute per
+    # camera it also held back the real one 35 s later.
+    return inp.t_shop >= inp.conf_t - 0.10 and (inp.mm_p is None or inp.mm_p >= INSERT_MIN_MM)
+
+
+def insertion_suspected(inp: DecisionInputs) -> bool:
+    """The hand is in the pocket and one model sees a theft: a note, not an alarm.
+
+    Crop model at the very moment: in our recordings its average is 0.47 to 0.60 when a theft is acted out in front of the
+    camera (where the video models say 0.02 to 0.14) and at most 0.36 in 26 insertions of ordinary shoppers.
+    Temporal model: without the second condition of `insertion_confirmed` about every other one is wrong, nearly all of
+    them on one crowded camera where the models score ordinary shoppers at 0.5 to 0.7 (VERIFICATION_REPORT.md).
+
+    A phone that was in use just before holds back the temporal model only: the owner tries the program with a phone.
+    """
+    if not (inp.inserted and inp.note_ok and zone_ok(inp)) or inp.t_place >= PLACING_CONFIRM_MAX:
+        return False
+    if inp.closeup and not inp.hips_seen:
+        return False
+    if inp.arrived and not inp.closeup and inp.shop_ema >= visual_thresholds(inp.sensitivity)[1] and crop_model_sure(inp, inp.empty_hands):
+        return True
+    return inp.phone_ok and inp.conf_t is not None and inp.cooldown_ok and inp.t_shop >= inp.conf_t - 0.10
+
+
+def held_back(inp: DecisionInputs, trigger: str) -> bool:
+    """Bringing an item near the pocket is not a theft: while both hands are in clear view and none of them has been
+    inside a pocket, jacket or bag lately (`InsertionTracker.hands_free`), motion cues stay silent."""
+    return inp.only_approach and trigger not in ("", "exit_without_checkout", INSERT_TRIGGER, INSERT_LEAN_TRIGGER)
+
+
+SAME_MOVEMENT = 0.195  # `VerdictMemory.shift` this high: the movement staff called wrong, once more
+
+
+def level_after_verdicts(inp: DecisionInputs, trigger: str, level: str, learned: float) -> Optional[str]:
+    """The level an alert keeps once staff verdicts count (`learned`: `VerdictMemory.shift`); None = nobody is told.
+
+    Judged by the movement at the moment of the alert. The last answer of the video model before it may show what the
+    person did seconds earlier: with that one, a theft right after a movement called wrong went unseen. Only the very same
+    movement is silent; an alarm about a similar one becomes a note unless its evidence is strong enough."""
+    if trigger == "exit_without_checkout":
+        return level  # the way through the store raised it, not a movement
+    if learned >= SAME_MOVEMENT:
+        return None
+    if level != "alarm" or learned <= 0.0:
+        return level
+    low = replace(
+        inp, learned=learned, t_shop=inp.t_shop - learned, t_mean=inp.t_mean - learned,
+        mm_p=None if inp.mm_p is None else inp.mm_p - learned,
+    )
+    sure = insertion_confirmed(low) if trigger == INSERT_TRIGGER else sustained_evidence(low.t_mean, low.t_checks, low.conf_t, low.t_dual)
+    return level if sure else "suspect"
 
 
 def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) -> str:
@@ -231,7 +510,7 @@ def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) ->
     Leaving a drawn exit zone without checkout stays an alarm: it is a separate rule on zones the store drew.
     Without a temporal model (eco profile) only bag / multimodal cues ring, as before.
     """
-    if trigger == "exit_without_checkout":
+    if trigger in ("exit_without_checkout", INSERT_TRIGGER):
         return "alarm"
     if conf_t is None:
         return "alarm" if trigger.startswith("bag_rule") or trigger == "multimodal" else "suspect"
@@ -254,14 +533,35 @@ class CameraPacer:
     alarm_gap_sec: float = CAMERA_ALARM_GAP_SEC
     times: Dict[str, Tuple[float, float]] = field(default_factory=dict)
 
-    def pace(self, camera: str, level: str, now: float) -> Optional[str]:
+    def pace(self, camera: str, level: str, now: float, merge_sec: Optional[float] = None) -> Optional[str]:
+        """`merge_sec`: shorter than usual when this is known to be another act than the last alert."""
         last_any, last_alarm = self.times.get(camera, (float("-inf"), float("-inf")))
         if level == "alarm" and 0.0 <= now - last_alarm < self.alarm_gap_sec:
             level = "suspect"
-        if level != "alarm" and 0.0 <= now - last_any < self.alert_merge_sec:
+        if level != "alarm" and 0.0 <= now - last_any < (self.alert_merge_sec if merge_sec is None else merge_sec):
             return None
         self.times[camera] = (now, now if level == "alarm" else last_alarm)
         return level
 
     def clear(self) -> None:
         self.times.clear()
+
+
+@dataclass
+class NoteBudget:
+    """Uncertain notes of one camera that may go to Telegram: many at once, but not all day long.
+
+    Every catch is to reach the phone. The most crowded store recording, however, raises about five notes a minute, and
+    a phone that never stops ringing gets switched off. Alarms are not counted here."""
+
+    burst: int = 30
+    refill_sec: float = 120.0
+    left: Dict[str, Tuple[float, float]] = field(default_factory=dict)  # camera -> (notes left, at this time)
+
+    def take(self, camera: str, now: float) -> int:
+        """Notes left after this one; -1 = used up, this one stays on the panel."""
+        left, since = self.left.get(camera, (float(self.burst), now))
+        left = min(float(self.burst), left + max(0.0, now - since) / self.refill_sec)
+        sent = left >= 1.0
+        self.left[camera] = (left - 1.0 if sent else left, now)
+        return int(left - 1.0) if sent else -1

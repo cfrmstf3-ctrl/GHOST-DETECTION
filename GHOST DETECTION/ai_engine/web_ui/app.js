@@ -22,7 +22,8 @@ const S = {
   vlabTimer: null,
   lastHandover: '',
   lastLicKey: '',
-  heatmapOn: false,
+  cfg: {},
+  closed: false,
 };
 
 const $ = id => document.getElementById(id);
@@ -39,8 +40,24 @@ function toast(msg) {
   t._tm = setTimeout(() => { t.style.display = 'none'; }, 3400);
 }
 
+/* A notice over the whole window. `later`: seconds after which it may be put aside; without it the notice stays. */
+function showCover({ title, text, note = '', button = '', onClick = null, later = 0 }) {
+  $('coverTitle').textContent = title;
+  $('coverText').textContent = text;
+  $('coverNote').textContent = note;
+  $('coverBtn').textContent = button;
+  $('coverBtn').style.display = button ? 'inline-flex' : 'none';
+  $('coverBtn').onclick = onClick;
+  $('coverSkip').style.display = 'none';
+  $('coverSkip').onclick = () => { $('cover').style.display = 'none'; };
+  $('cover').style.display = 'grid';
+  if (button) $('coverBtn').focus();
+  if (later) setTimeout(() => { $('coverSkip').style.display = 'inline-flex'; }, later * 1000);
+}
+
 async function api(url, opts = {}) {
-  const r = await fetch(url, opts);
+  let r;
+  try { r = await fetch(url, opts); } catch (e) { return { ok: false, status: 0, data: { error: 'Program yanıt vermiyor.' } }; }
   const ct = r.headers.get('content-type') || '';
   if (ct.includes('application/json')) {
     const j = await r.json();
@@ -50,23 +67,25 @@ async function api(url, opts = {}) {
 }
 
 /* ==================== ACCESSIBILITY & NAVIGATION ==================== */
-if (localStorage.getItem('ghost_large_text') === '1') {
-  document.documentElement.classList.add('large-text');
-  $('btnLargeText').setAttribute('aria-pressed', 'true');
+function setToggle(el, on) {
+  el.textContent = on ? 'Açık' : 'Kapalı';
+  el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  el.classList.toggle('btn-primary', on);
 }
-$('btnLargeText').onclick = () => {
-  const on = document.documentElement.classList.toggle('large-text');
+function setLargeText(on) {
+  document.documentElement.classList.toggle('large-text', on);
   localStorage.setItem('ghost_large_text', on ? '1' : '0');
-  $('btnLargeText').setAttribute('aria-pressed', on ? 'true' : 'false');
-  toast(on ? 'Büyük yazı modu açıldı.' : 'Standart yazı boyutu etkin.');
-};
+  setToggle($('btnLargeText'), on);
+}
+setLargeText(localStorage.getItem('ghost_large_text') === '1');
+$('btnLargeText').onclick = () => setLargeText(!document.documentElement.classList.contains('large-text'));
 
 const TITLES = {
   live: 'Canlı izleme',
   incidents: 'Olaylar',
   health: 'Sistem durumu',
   reports: 'Raporlar',
-  mobile: 'Telegram & Ayarlar',
+  settings: 'Ayarlar',
   admin: 'Yönetim',
 };
 
@@ -77,7 +96,7 @@ function switchSection(sec) {
   if (sec === 'incidents') loadIncidents();
   if (sec === 'health') { loadHealth(); runDiagnostics(); }
   if (sec === 'reports') { loadPerformanceReport(); loadCalibrationProposal(); }
-  if (sec === 'mobile') { loadMobilePanel(); loadBasicConfig(); }
+  if (sec === 'settings') loadSettings();
   if (sec === 'admin') refreshAdminSession();
 }
 
@@ -87,49 +106,208 @@ document.querySelectorAll('.nav-btn').forEach(b => {
 
 document.addEventListener('keydown', e => {
   if (e.altKey && e.key >= '1' && e.key <= '6') {
-    const order = ['live', 'incidents', 'health', 'reports', 'mobile', 'admin'];
+    const order = ['live', 'incidents', 'health', 'reports', 'settings', 'admin'];
     switchSection(order[Number(e.key) - 1]);
   }
 });
 
 /* ==================== LIVE FEED & POLYGON ROI DRAWING ==================== */
 function renderCamButtons() {
-  const box = $('camButtons');
-  box.innerHTML = '';
-  if (!S.cameras.length) return;
-  const allBtn = document.createElement('button');
-  allBtn.className = 'btn btn-sm' + (!S.activeCam ? ' btn-primary' : '');
-  allBtn.textContent = S.cameras.length > 1 ? `Tümü (${S.cameras.length})` : S.cameras[0].name;
-  allBtn.onclick = () => selectCamera('');
-  box.appendChild(allBtn);
-
-  if (S.cameras.length > 1) {
-    S.cameras.forEach(c => {
-      const b = document.createElement('button');
-      b.className = 'btn btn-sm' + (S.activeCam === c.name ? ' btn-primary' : '');
-      b.innerHTML = `${c.connected ? '[AKTİF] ' : '[PASİF] '}${esc(c.name)}`;
-      b.onclick = () => selectCamera(c.name);
-      box.appendChild(b);
-    });
-  }
+  // One camera needs no picker at all.
+  $('camButtons').style.display = S.cameras.length > 1 ? 'flex' : 'none';
+  if (S.cameras.length < 2) return;
+  const btn = (name, text, off) => `<button class="btn btn-sm${S.activeCam === name ? ' btn-primary' : ''}" data-cam="${esc(name)}">${esc(text)}${off ? ' (bağlı değil)' : ''}</button>`;
+  $('camButtons').innerHTML = btn('', `Tümü (${S.cameras.length})`) + S.cameras.map(c => btn(c.name, c.name, !c.connected)).join('');
+  $('camButtons').querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => selectCamera(b.dataset.cam); });
 }
 
 function selectCamera(name) {
+  if (S.drawKind) stopDraw();
   S.activeCam = name;
-  $('liveImg').src = name ? `/video_feed?camera=${encodeURIComponent(name)}&_t=${Date.now()}` : `/video_feed?_t=${Date.now()}`;
   renderCamButtons();
+  showLiveView();
 }
 
+/* One camera: a single enlarged stream. Several cameras: a grid of tiles; a click enlarges one. */
+function showLiveView() {
+  const grid = S.cameras.length > 1 && !S.activeCam;
+  $('camGrid').style.display = grid ? 'grid' : 'none';
+  $('gridTools').style.display = grid ? 'flex' : 'none';
+  $('singleView').style.display = grid ? 'none' : 'block';
+  resetZoom();
+  // Browsers allow ~6 open connections per server: only the enlarged camera holds a stream open.
+  if (grid) { $('liveImg').removeAttribute('src'); buildGrid(); } else {
+    const cam = S.activeCam || S.cameras[0]?.name || '';
+    $('liveImg').src = `/video_feed?${cam ? `camera=${encodeURIComponent(cam)}&` : ''}_t=${Date.now()}`;
+  }
+  renderLiveSettings();
+}
+
+function buildGrid() {
+  const n = S.cameras.length;
+  const pick = localStorage.getItem('ghost_grid_cols') || 'auto';
+  $('gridCols').value = pick;
+  $('camGrid').style.setProperty('--cols', pick === 'auto' ? (n <= 4 ? 2 : (n <= 9 ? 3 : 4)) : pick);
+  $('camGrid').innerHTML = S.cameras.map((c, i) => `
+    <button class="cam-tile${c.connected ? '' : ' offline'}" data-i="${i}" aria-label="${esc(c.name)} kamerasını büyüt">
+      <img alt="" draggable="false"><span class="pill cam-name"></span>
+    </button>`).join('');
+  $('camGrid').querySelectorAll('.cam-tile').forEach(t => { t.onclick = () => selectCamera(S.cameras[Number(t.dataset.i)].name); });
+  labelTiles();
+}
+
+function labelTiles() {
+  $('camGrid').querySelectorAll('.cam-tile').forEach(t => {
+    const c = S.cameras[Number(t.dataset.i)];
+    if (!c) return;
+    t.classList.toggle('offline', !c.connected);
+    t.querySelector('.cam-name').textContent = c.connected ? `${c.name} • ${c.person_count || 0} kişi` : `${c.name} • bağlantı yok`;
+  });
+}
+
+let gridTurn = 0;
+async function refreshGrid() {
+  const tiles = [...$('camGrid').querySelectorAll('.cam-tile')];
+  const visible = !document.hidden && $('camGrid').style.display !== 'none' && $('sec-live').classList.contains('active');
+  if (visible && tiles.length) {
+    // Up to 4 parallel requests, so alerts and settings never wait behind the pictures.
+    const batch = tiles.length <= 4 ? tiles : [0, 1, 2, 3].map(k => tiles[(gridTurn + k) % tiles.length]);
+    gridTurn = (gridTurn + batch.length) % tiles.length;
+    await Promise.all(batch.map(async t => {
+      const c = S.cameras[Number(t.dataset.i)];
+      if (!c) return;
+      try {
+        const r = await fetch(`/camera_tile.jpg?camera=${encodeURIComponent(c.name)}&since=${t.dataset.seq || -1}`);
+        if (r.status !== 200) return;
+        t.dataset.seq = r.headers.get('X-Frame-Seq') || -1;
+        const img = t.querySelector('img'), old = img.src;
+        img.src = URL.createObjectURL(await r.blob());
+        if (old) URL.revokeObjectURL(old);
+      } catch (e) { /* the engine is restarting; the next turn retries */ }
+    }));
+  }
+  setTimeout(refreshGrid, visible ? 120 : 600);
+}
+
+/* ---------- Zoom & pan of the enlarged camera ---------- */
+const Z = { k: 1, x: 0, y: 0, drag: null };
+function applyZoom() {
+  const b = $('zoomBox');
+  Z.x = Math.min(0, Math.max(b.offsetWidth * (1 - Z.k), Z.x));
+  Z.y = Math.min(0, Math.max(b.offsetHeight * (1 - Z.k), Z.y));
+  b.style.transform = Z.k === 1 ? '' : `translate(${Z.x}px, ${Z.y}px) scale(${Z.k})`;
+  $('zoomLabel').textContent = `%${Math.round(Z.k * 100)}`;
+  $('liveStage').classList.toggle('zoomed', Z.k > 1);
+}
+function resetZoom() { Z.k = 1; Z.x = 0; Z.y = 0; applyZoom(); }
+function zoomAt(k, clientX, clientY) {
+  const r = $('zoomBox').getBoundingClientRect();
+  const px = (clientX - r.left) / r.width, py = (clientY - r.top) / r.height;
+  const next = Math.min(6, Math.max(1, k));
+  Z.x -= px * $('zoomBox').offsetWidth * (next - Z.k);
+  Z.y -= py * $('zoomBox').offsetHeight * (next - Z.k);
+  Z.k = next;
+  applyZoom();
+}
+function zoomCenter(f) {
+  const r = $('liveStage').getBoundingClientRect();
+  zoomAt(Z.k * f, r.left + r.width / 2, r.top + r.height / 2);
+}
+function fitStage() {
+  const i = $('liveImg');
+  if (i.naturalWidth && i.naturalHeight) $('liveStage').style.setProperty('--ar', (i.naturalWidth / i.naturalHeight).toFixed(5));
+}
+$('liveImg').addEventListener('load', fitStage);
+$('liveStage').addEventListener('wheel', e => { e.preventDefault(); zoomAt(Z.k * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY); }, { passive: false });
+$('liveStage').addEventListener('pointerdown', e => {
+  if (S.drawKind || Z.k <= 1) return;
+  Z.drag = [e.clientX - Z.x, e.clientY - Z.y];
+  $('liveStage').setPointerCapture(e.pointerId);
+  $('liveStage').classList.add('panning');
+});
+$('liveStage').addEventListener('pointermove', e => { if (Z.drag) { Z.x = e.clientX - Z.drag[0]; Z.y = e.clientY - Z.drag[1]; applyZoom(); } });
+['pointerup', 'pointercancel'].forEach(n => $('liveStage').addEventListener(n, () => { Z.drag = null; $('liveStage').classList.remove('panning'); }));
+$('btnZoomIn').onclick = () => zoomCenter(1.4);
+$('btnZoomOut').onclick = () => zoomCenter(1 / 1.4);
+$('btnZoomReset').onclick = resetZoom;
+// The page itself goes full screen, not the picture alone: alert messages would stay hidden behind the picture.
+$('btnFullscreen').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+document.addEventListener('fullscreenchange', () => {
+  document.documentElement.classList.toggle('stage-full', document.fullscreenElement === document.documentElement);
+  resetZoom();
+});
+window.addEventListener('resize', applyZoom);
+$('gridCols').onchange = () => { localStorage.setItem('ghost_grid_cols', $('gridCols').value); buildGrid(); };
+showLiveView();
+refreshGrid();
+
+const ZONE_NAMES = { shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış', exclude: 'İzlenmeyecek alan', aisle: 'Koridor', restricted: 'Yasak alan', loitering: 'Bekleme alanı', privacy: 'Gizlilik maskesi' };
+function postJson(url, body) { return api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+function liveCam() { return S.activeCam || (S.cameras.length === 1 ? S.cameras[0].name : ''); }
+
+async function renderLiveSettings() {
+  const cam = liveCam();
+  $('mirrorRow').style.display = cam ? 'flex' : 'none';
+  setToggle($('btnMirror'), Boolean(S.cameras.find(c => c.name === cam)?.mirror));
+  if ($('liveSettings').style.display === 'none') return;
+  if (!cam) { $('zoneList').innerHTML = '<div class="card-sub">Bölge çizmek veya silmek için önce bir kameraya tıklayın.</div>'; return; }
+  const [sh, zn] = await Promise.all([api('/shelf'), api('/zones')]);
+  if (cam !== liveCam()) return;
+  const zones = zn.data?.cameras?.[cam] || {};
+  const kinds = [];
+  if ((sh.data?.cameras?.[cam] || []).length) kinds.push('shelf');
+  Object.keys(zones).forEach(k => { if ((zones[k] || []).length) kinds.push(k); });
+  $('zoneList').innerHTML = kinds.length
+    ? kinds.map(k => `<div class="set-row"><span>${esc(ZONE_NAMES[k] || k)} çizimi</span><button class="btn btn-ghost btn-sm" data-del="${esc(k)}">Sil</button></div>`).join('')
+      + (kinds.length > 1 ? '<div class="set-row"><span></span><button class="btn btn-ghost btn-sm" data-del="*">Tüm çizimleri sil</button></div>' : '')
+    : '<div class="card-sub">Bu kamerada çizim yok; görüntünün tamamı izleniyor.</div>';
+  $('zoneList').querySelectorAll('[data-del]').forEach(b => {
+    b.onclick = async () => {
+      const del = b.dataset.del === '*' ? kinds : [b.dataset.del];
+      if (del.includes('privacy') && !confirm('Gizlilik maskesi silinince o alan görüntüde açık görünür. Silinsin mi?')) return;
+      let ok = true;
+      for (const k of del) ok = (await clearZone(cam, k)) && ok;
+      toast(ok ? 'Çizim silindi.' : 'Çizim silinemedi. Sayfayı yenileyip tekrar deneyin.');
+      renderLiveSettings();
+    };
+  });
+}
+
+async function clearZone(cam, kind) {
+  const r = kind === 'shelf' ? await postJson('/shelf/clear', { camera_name: cam }) : await postJson('/zones', { camera_name: cam, kind, polygons: [] });
+  return Boolean(r.ok && r.data?.ok);
+}
+
+$('btnLiveSettings').onclick = () => {
+  const open = $('liveSettings').style.display === 'none';
+  $('liveSettings').style.display = open ? 'block' : 'none';
+  $('btnLiveSettings').setAttribute('aria-expanded', open ? 'true' : 'false');
+  renderLiveSettings();
+  if (open) $('liveSettings').scrollIntoView({ block: 'nearest' });
+};
+
+$('btnMirror').onclick = async () => {
+  const cam = S.cameras.find(c => c.name === liveCam());
+  if (!cam) return;
+  const r = await postJson('/cameras/mirror', { camera_name: cam.name, mirror: !cam.mirror });
+  if (!r.ok || !r.data?.ok) { toast('Ayna ayarı kaydedilemedi.'); return; }
+  cam.mirror = r.data.mirror;
+  renderLiveSettings();
+};
+
 function startDraw(kind) {
+  if (!liveCam()) { toast('Önce bölge çizeceğiniz kameraya tıklayın.'); return; }
+  fitStage();
+  resetZoom();
   S.drawKind = kind;
   S.drawPts = [];
   const cv = $('roiCanvas');
   cv.style.display = 'block';
-  cv.width = $('liveStage').clientWidth;
-  cv.height = $('liveStage').clientHeight;
-  $('btnSaveRoi').style.display = 'inline-flex';
-  $('btnCancelRoi').style.display = 'inline-flex';
-  $('roiHint').style.display = 'block';
+  cv.width = $('zoomBox').offsetWidth;
+  cv.height = $('zoomBox').offsetHeight;
+  $('drawBar').style.display = 'flex';
+  $('liveStage').scrollIntoView({ block: 'nearest' });
+  $('roiHint').textContent = `${ZONE_NAMES[kind]}: köşelere tıklayın (en az 3 nokta).${kind === 'shelf' ? ' Rafların tamamını kaplayın.' : ''}`;
   redrawRoi();
 }
 
@@ -137,9 +315,7 @@ function stopDraw() {
   S.drawKind = null;
   S.drawPts = [];
   $('roiCanvas').style.display = 'none';
-  $('btnSaveRoi').style.display = 'none';
-  $('btnCancelRoi').style.display = 'none';
-  $('roiHint').style.display = 'none';
+  $('drawBar').style.display = 'none';
 }
 
 function redrawRoi() {
@@ -170,48 +346,25 @@ $('roiCanvas').onclick = e => {
   S.drawPts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
   redrawRoi();
 };
-$('btnDrawShelf').onclick = () => startDraw('shelf');
-$('btnDrawCashier').onclick = () => startDraw('cashier');
-$('btnDrawExclude').onclick = () => startDraw('exclude');
-$('btnDrawExit').onclick = () => startDraw('exit');
+$('btnStartDraw').onclick = () => startDraw($('drawKindSel').value);
+$('btnUndoRoi').onclick = () => { S.drawPts.pop(); redrawRoi(); };
 $('btnCancelRoi').onclick = stopDraw;
 
 $('btnSaveRoi').onclick = async () => {
   if (S.drawPts.length < 3) { toast('En az 3 köşe noktası işaretleyin.'); return; }
-  const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
-  if (S.drawKind === 'shelf') {
-    await api('/shelf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, points: S.drawPts }) });
-  } else {
-    await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: S.drawKind, polygons: [S.drawPts] }) });
-  }
-  toast(`${cam} için bölge kaydedildi.`);
+  const cam = liveCam();
+  const r = S.drawKind === 'shelf'
+    ? await postJson('/shelf', { camera_name: cam, points: S.drawPts, append: true })
+    : await postJson('/zones', { camera_name: cam, kind: S.drawKind, polygons: [S.drawPts], append: true });
+  if (!r.ok || !r.data?.ok) { toast('Bölge kaydedilemedi.'); return; }
+  toast(`${ZONE_NAMES[S.drawKind]} bölgesi kaydedildi.`);
   stopDraw();
-};
-
-$('btnClearShelf').onclick = async () => {
-  const cam = S.activeCam || (S.cameras[0]?.name || 'Kamera 1');
-  await api('/shelf/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam }) });
-  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'exclude', polygons: [] }) });
-  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'cashier', polygons: [] }) });
-  await api('/zones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ camera_name: cam, kind: 'exit', polygons: [] }) });
-  toast(`${cam} bölge çizimleri temizlendi.`);
-};
-
-$('liveSensitivity').onchange = async () => {
-  await api('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sensitivity_tier: $('liveSensitivity').value }) });
-  toast('Hassasiyet seviyesi güncellendi.');
-};
-
-$('btnToggleHeatmap').onclick = async () => {
-  S.heatmapOn = !S.heatmapOn;
-  await api('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ heatmap_enabled: S.heatmapOn }) });
-  $('btnToggleHeatmap').classList.toggle('btn-primary', S.heatmapOn);
-  toast(S.heatmapOn ? 'Isı haritası açıldı.' : 'Isı haritası kapatıldı.');
+  renderLiveSettings();
 };
 
 $('btnQuickTest').onclick = async () => {
   const r = await api('/test-alert', { method: 'POST' });
-  if (r.ok) toast('Test uyarısı oluşturuldu ve bağlı telefonlara gönderildi.');
+  toast(r.ok ? 'Örnek uyarı oluşturuldu; Telegram bağlıysa oraya da gider.' : 'Örnek uyarı oluşturulamadı.');
 };
 
 /* ==================== ALERTS & INCIDENT INSPECTOR ==================== */
@@ -223,31 +376,35 @@ function renderLiveAlerts() {
   $('nbPending').textContent = pend;
 
   if (!S.alerts.length) {
-    box.innerHTML = '<div style="color:var(--muted);padding:14px">Uyarı yok. İzleme sürüyor.</div>';
+    box.innerHTML = '<div class="card-sub">Uyarı yok. İzleme sürüyor.</div>';
     return;
   }
-  box.innerHTML = S.alerts.slice(0, 15).map(a => `
+  box.innerHTML = S.alerts.slice(0, 6).map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}" onclick="openIncident('${esc(a.id)}')">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <b>${esc(a.camera_name || 'Kamera')} • %${esc(a.confidence)}</b>
-        ${levelPill(a)}
-        <span style="font-size:0.78rem;color:var(--muted)">${esc(a.timestamp)}</span>
-      </div>
-      <div style="font-size:0.84rem;color:var(--text-soft);margin:4px 0">${esc(a.reason)}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-        ${a.claimed_by ? `<span class="pill pill-green">${esc(a.claimed_by)}</span>` : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>`}
-        <button class="btn btn-success btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">Onayla</button>
-        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">Yanlış</button>
-      </div>
+      <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(String(a.timestamp || '').split(' ').pop().slice(0, 5))}</span></div>
+      <div class="card-sub">${esc(a.camera_name || 'Kamera')}${a.status && a.status !== 'pending' ? ` • ${statusText(a.status)}` : ''}</div>
+      ${!a.status || a.status === 'pending' ? `
+      <div class="alert-actions">
+        <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">Doğru</button>
+        <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">Yanlış</button>
+      </div>` : ''}
     </div>
   `).join('');
 }
 
-// 'alarm' = several cues agree (phone push); 'suspect' = single cue, panel only.
+const statusText = s => ({ caught: 'Doğrulandı', confirmed: 'Doğrulandı', false_alarm: 'Yanlış alarm', keep_evidence: 'Saklandı' }[s] || 'Bekliyor');
+
+// 'alarm' goes to the phone, 'suspect' stays on the panel.
+function alertTitle(a) {
+  const type = a.event_type || 'theft';
+  if (type === 'fall' || /bay[ıi]lma/i.test(a.reason || '')) return 'Düşme / bayılma';
+  if (type === 'camera_tamper' || /^KAMERA SABOTAJ/.test(a.reason || '')) return 'Kamera sabotajı';
+  if (type !== 'theft') return a.reason || 'Uyarı';
+  return a.level === 'suspect' ? 'Şüpheli hareket' : 'Ürün gizlendi';
+}
+
 function levelPill(a) {
-  return a.level === 'suspect'
-    ? '<span class="pill pill-amber">Şüpheli hareket</span>'
-    : '<span class="pill pill-red">Hırsızlık alarmı</span>';
+  return `<span class="pill ${a.level === 'suspect' ? 'pill-amber' : 'pill-red'}">${esc(alertTitle(a))}</span>`;
 }
 
 function openIncident(alertId) {
@@ -269,13 +426,9 @@ async function loadIncidents() {
     return;
   }
   box.innerHTML = S.alerts.map(a => `
-    <div class="alert-item ${esc(a.status || 'pending')} ${S.selectedAlertId === a.id ? 'selected' : ''}" onclick="renderInspector('${esc(a.id)}')">
-      <div style="display:flex;justify-content:space-between;gap:8px">
-        <b>${esc(a.case_id || a.id)} • ${esc(a.camera_name)}</b>
-        <span class="pill ${a.status === 'caught' || a.status === 'confirmed' ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red')}">${esc(a.status)}</span>
-      </div>
-      <div style="font-size:0.82rem;color:var(--muted);margin-top:3px">${esc(a.timestamp)} • Güven %${esc(a.confidence)}</div>
-      ${a.claimed_by ? `<div style="font-size:0.8rem;color:var(--cyan);margin-top:3px">İlgilenen: ${esc(a.claimed_by)}</div>` : ''}
+    <div class="alert-item ${esc(a.status || 'pending')} ${S.selectedAlertId === a.id ? 'selected' : ''}" data-id="${esc(a.id)}" onclick="renderInspector('${esc(a.id)}')">
+      <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(a.timestamp)}</span></div>
+      <div class="card-sub">${esc(a.camera_name)} • ${statusText(a.status)}${a.claimed_by ? ` • ${esc(a.claimed_by)} ilgileniyor` : ''}</div>
     </div>
   `).join('');
   if (S.selectedAlertId) renderInspector(S.selectedAlertId);
@@ -284,57 +437,68 @@ async function loadIncidents() {
 
 function renderInspector(alertId) {
   S.selectedAlertId = alertId;
+  document.querySelectorAll('#incidentsList .alert-item').forEach(el => el.classList.toggle('selected', el.dataset.id === alertId));
   const a = S.alerts.find(x => x.id === alertId);
   if (!a) return;
+  // The player is rebuilt only for another clip: a refresh of the list must not stop a playing video.
+  const key = `${a.id}|${a.video_status === 'recording' ? 'recording' : 'done'}`;
+  if (S.inspectorKey !== key || !$('insVideo')) {
+    S.inspectorKey = key;
+    $('inspectorBody').innerHTML = '<div class="video-stage" id="insVideo"></div><div id="insMeta"></div>';
+    renderEventVideo(a);
+  }
   const tl = Array.isArray(a.signal_timeline) && a.signal_timeline.length ? a.signal_timeline : [
-    { signal: 'Uyarı Kararı', score: a.confidence || 0, detail: a.reason || '' }
+    { signal: 'Uyarı kararı', score: a.confidence || 0, detail: a.reason || '' }
   ];
-  const reasonOpts = S.faReasons.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
-  $('inspectorBody').innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+  const id = esc(a.id), url = encodeURIComponent(a.id);
+  const zip = a.case_id ? `/api/cases/${encodeURIComponent(a.case_id)}/export.zip` : `/alerts/${url}/export.zip`;
+  $('insMeta').innerHTML = `
+    <div class="ins-head">
       <div>
-        <div style="font-size:1.05rem;font-weight:800">${esc(a.case_id || a.id)} — ${esc(a.camera_name)}</div>
-        <div style="font-size:0.84rem;color:var(--muted)">${esc(a.timestamp)} • Güven: %${esc(a.confidence)} • Video: ${esc(a.video_status || 'hazır')}</div>
+        <h2 class="card-title">${esc(alertTitle(a))}</h2>
+        <div class="card-sub">${esc(a.camera_name)} • ${esc(a.timestamp)} • Güven %${esc(a.confidence)} • ${statusText(a.status)}</div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn btn-primary btn-sm" href="${a.case_id ? `/api/cases/${encodeURIComponent(a.case_id)}/export.zip` : `/alerts/${encodeURIComponent(a.id)}/export.zip`}">Resmi Kanıt &amp; Tutanak ZIP</a>${a.case_id ? `<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Polis Tutanağı (PDF)</a>` : ''}</div>
-    </div>
-
-    <div class="grid-2" style="margin-bottom:14px">
-      <div class="video-stage">
-        <video controls preload="metadata" src="/clips/${encodeURIComponent(a.id)}.mp4" poster="/media/alert/${encodeURIComponent(a.id)}/body.jpg"></video>
-      </div>
-      <div class="video-stage">
-        <img src="/media/alert/${encodeURIComponent(a.id)}/body.jpg" alt="Odak fotoğrafı">
+      <div class="alert-actions">
+        <button class="btn btn-success btn-sm" onclick="sendFeedback('${id}','confirmed')">Doğru</button>
+        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${id}','false_alarm',document.getElementById('insFaReason').value)">Yanlış</button>
       </div>
     </div>
-
-    <div style="font-weight:800;margin-bottom:8px">Sinyal Zaman Çizelgesi (Bu Uyarı Neden Oluştu?)</div>
-    ${tl.map(s => `
-      <div class="timeline-step">
-        <div style="flex:1">
-          <div style="display:flex;justify-content:space-between;font-weight:700">
-            <span>${esc(s.signal)}</span>
-            <span style="color:var(--cyan)">${esc(s.score)}%</span>
+    <details class="ins-more">
+      <summary>Ayrıntılar ve tutanak</summary>
+      ${tl.map(s => `
+        <div class="timeline-step">
+          <div style="flex:1">
+            <div class="alert-line"><b>${esc(s.signal)}</b><span>%${esc(s.score)}</span></div>
+            <div class="card-sub">${esc(s.detail)}</div>
+            <div class="timeline-bar"><div style="width:${Math.min(100, Math.max(4, Number(s.score) || 0))}%"></div></div>
           </div>
-          <div style="font-size:0.83rem;color:var(--muted)">${esc(s.detail)}</div>
-          <div class="timeline-bar"><div style="width:${Math.min(100, Math.max(4, Number(s.score) || 0))}%"></div></div>
-        </div>
+        </div>`).join('')}
+      <div class="field" style="margin-top:12px">
+        <label for="insFaReason">Yanlış alarm nedeni</label>
+        <select id="insFaReason">${S.faReasons.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>
       </div>
-    `).join('')}
-
-    <div class="card" style="background:#0c1428;margin-top:14px">
-      <div style="font-weight:800;margin-bottom:8px">Personel Kararı ve Kayıt</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-        <button class="btn btn-primary btn-sm" onclick="claimAlert('${esc(a.id)}')">Ben İlgileniyorum</button>
-        <button class="btn btn-success btn-sm" onclick="sendFeedback('${esc(a.id)}','confirmed')">Olay Doğrulandı (Kanıtı Koru)</button>
-        <button class="btn btn-ghost btn-sm" onclick="sendFeedback('${esc(a.id)}','keep_evidence')">Kanıtı Sakla</button>
+      <div class="alert-actions">
+        <button class="btn btn-sm" onclick="claimAlert('${id}')">Ben ilgileniyorum</button>
+        <button class="btn btn-sm" onclick="sendFeedback('${id}','keep_evidence')">Kanıtı sakla</button>
+        <a class="btn btn-sm" href="${zip}">Kanıt ve tutanak (ZIP)</a>
+        ${a.case_id ? `<a class="btn btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Tutanak (PDF)</a>` : ''}
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <select id="insFaReason" style="flex:1">${reasonOpts}</select>
-        <button class="btn btn-danger btn-sm" onclick="sendFeedback('${esc(a.id)}','false_alarm',document.getElementById('insFaReason').value)">Yanlış Alarm İşaretle</button>
-      </div>
-    </div>
+    </details>
   `;
+}
+
+function renderEventVideo(a) {
+  const box = $('insVideo'), url = encodeURIComponent(a.id);
+  if (a.video_status === 'recording') {
+    box.innerHTML = `<img src="/media/alert/${url}/body.jpg" alt="Olay anı"><div class="video-note">Video hazırlanıyor…</div>`;
+    clearTimeout(S.videoTimer);
+    S.videoTimer = setTimeout(() => { if (S.selectedAlertId === a.id && $('sec-incidents').classList.contains('active')) loadIncidents(); }, 3000);
+    return;
+  }
+  box.innerHTML = `<video controls playsinline preload="metadata" src="/clips/${url}.mp4" poster="/media/alert/${url}/body.jpg"></video>`;
+  box.querySelector('video').onerror = () => {
+    box.innerHTML = `<img src="/media/alert/${url}/body.jpg" alt="Olay anı"><div class="video-note">Bu olayın videosu yok veya silinmiş.</div>`;
+  };
 }
 
 async function claimAlert(id) {
@@ -348,7 +512,7 @@ async function sendFeedback(id, verdict, reason = '') {
     body: JSON.stringify({ verdict, reason }),
   });
   if (r.ok) {
-    toast(verdict === 'false_alarm' ? 'Yanlış alarm kaydedildi (kalibrasyon önerisine eklendi).' : 'Vaka kararı kaydedildi.');
+    toast(r.data?.learned?.text || 'Karar kaydedildi.');
     loadIncidents();
   }
 }
@@ -367,7 +531,7 @@ async function loadHealth() {
   $('healthKpis').innerHTML = `
     <div class="kpi"><div class="kpi-label">Genel Durum</div><div class="kpi-val" style="color:${h.overall_status === 'ok' ? 'var(--green)' : (h.overall_status === 'warn' ? 'var(--amber)' : 'var(--red)')}">${h.overall_status === 'ok' ? 'Sağlıklı' : (h.overall_status === 'warn' ? 'Uyarı Var' : 'Sorun Var')}</div><div class="kpi-hint">Sürüm v${esc(h.version)} • Çalışma: ${Math.floor((h.uptime_sec || 0) / 60)} dk</div></div>
     <div class="kpi"><div class="kpi-label">Kameralar</div><div class="kpi-val">${h.cameras_online}/${h.cameras_total}</div><div class="kpi-hint">Canlı akış bağlı</div></div>
-    <div class="kpi"><div class="kpi-label">Yapay Zeka Hızı</div><div class="kpi-val">${h.model.preview_fps} FPS</div><div class="kpi-hint">Analiz: ${h.model.analyze_fps} FPS • ${h.model.latency_ms} ms</div></div>
+    <div class="kpi"><div class="kpi-label">Yapay Zeka Hızı</div><div class="kpi-val">${h.model.preview_fps} FPS</div><div class="kpi-hint">Saniyede ${h.model.analyze_fps} bakış • ${h.model.latency_ms} ms • ${h.model.graphics_chip ? 'ekran kartında' : 'işlemcide'}</div></div>
     <div class="kpi"><div class="kpi-label">Boş Disk Alanı</div><div class="kpi-val" style="color:${h.disk.ok ? 'var(--green)' : 'var(--red)'}">${h.disk.free_gb} GB</div><div class="kpi-hint">Kullanım %${h.disk.used_pct} / ${h.disk.total_gb} GB</div></div>
   `;
 
@@ -490,146 +654,167 @@ async function rollbackCalib(revId) {
 }
 $('btnRollbackCalib').onclick = () => rollbackCalib(null);
 
-/* ==================== TELEGRAM COMMAND CENTER & SETTINGS ==================== */
-async function loadMobilePanel() {
-  const [stRes, cfgRes] = await Promise.all([api('/api/telegram/status'), api('/config')]);
-  const st = stRes.ok ? (stRes.data || {}) : {};
-  const cfg = cfgRes.ok ? (cfgRes.data || {}) : {};
-
-  if ($('tgPanelChatId') && cfg.telegram_chat_id && !$('tgPanelChatId').value) {
-    $('tgPanelChatId').value = cfg.telegram_chat_id;
-  }
-  const pill = $('tgPanelPill');
-  const topPill = $('tgStatusPill');
-  const remMin = Math.max(1, Math.ceil((st.mute_remaining_sec || 0) / 60));
-
-  if (st.configured && st.muted) {
-    if (pill) { pill.className = 'pill pill-amber'; pill.textContent = `Sessizde (${remMin} dk kaldı)`; }
-    if (topPill) { topPill.className = 'pill pill-amber'; topPill.textContent = `Telegram: sessizde (${remMin} dk)`; }
-    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'inline-flex';
-  } else if (st.configured) {
-    if (pill) { pill.className = 'pill pill-green'; pill.textContent = 'Telegram bağlı ve aktif'; }
-    if (topPill) { topPill.className = 'pill pill-green'; topPill.textContent = 'Telegram bağlı'; }
-    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'none';
-  } else {
-    if (pill) { pill.className = 'pill pill-amber'; pill.textContent = 'Henüz bağlanmadı'; }
-    if (topPill) { topPill.className = 'pill pill-amber'; topPill.textContent = 'Telegram: bağlı değil'; }
-    if ($('btnTgUnmute')) $('btnTgUnmute').style.display = 'none';
-  }
+/* ==================== SETTINGS ==================== */
+/* Every control with data-cfg="<setting>" shows that setting and saves it the moment it changes. */
+function showConfig(cfg) {
+  S.cfg = cfg;
+  document.querySelectorAll('[data-cfg]').forEach(el => {
+    const value = cfg[el.dataset.cfg];
+    if (el.tagName === 'BUTTON') setToggle(el, Boolean(value));
+    else el.value = value ?? '';
+  });
+  $('rowHours').style.display = cfg.after_hours_alert_enabled ? 'flex' : 'none';
+  $('storeNamePill').textContent = cfg.store_name || 'Mağaza 1';
+  if (!$('tgPanelChatId').value) $('tgPanelChatId').value = cfg.telegram_chat_id || '';
 }
 
-if ($('btnPanelDiscoverChat')) {
-  $('btnPanelDiscoverChat').onclick = async () => {
-    const tok = ($('tgPanelToken')?.value || '').trim();
-    const msgEl = $('tgPanelMsg');
-    if (msgEl) msgEl.innerHTML = '<span style="color:var(--cyan)">Telegram sohbetleri taranıyor…</span>';
-    const r = await api('/api/telegram/discover-chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ telegram_bot_token: tok }),
-    });
-    const d = r.data || {};
-    if (!d.ok) {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(d.error || 'Sohbet bulunamadı.')}</span>`;
-      return;
-    }
-    if (d.chat_id && $('tgPanelChatId')) $('tgPanelChatId').value = d.chat_id;
-    const box = $('tgPanelChatChoices');
-    if (box && (d.chats || []).length > 1) {
-      box.style.display = 'flex';
-      box.innerHTML = d.chats.map(c =>
-        `<button type="button" class="btn btn-sm btn-ghost" data-pick-cid="${esc(c.chat_id)}">${esc(c.title)} (${esc(c.chat_id)})</button>`
-      ).join('');
-      box.querySelectorAll('[data-pick-cid]').forEach(btn => {
-        btn.onclick = () => { $('tgPanelChatId').value = btn.dataset.pickCid; toast('Chat ID seçildi.'); };
-      });
-    } else if (box) {
-      box.style.display = 'none';
-    }
-    if (msgEl) msgEl.innerHTML = `<span style="color:var(--green)">Bulundu: @${esc(d.bot_username || 'bot')} • Chat ID: ${esc(d.chat_id)}</span>`;
-  };
+async function saveSetting(key, value) {
+  const r = await postJson('/config', { [key]: value });
+  const saved = Boolean(r.ok && r.data?.config);
+  showConfig(saved ? r.data.config : S.cfg);
+  toast(saved ? 'Kaydedildi.' : (r.data?.error || 'Kaydedilemedi.'));
 }
 
-if ($('btnPanelSaveTestTg')) {
-  $('btnPanelSaveTestTg').onclick = async () => {
-    const tok = ($('tgPanelToken')?.value || '').trim();
-    const cid = ($('tgPanelChatId')?.value || '').trim();
-    const msgEl = $('tgPanelMsg');
-    if (!cid) { toast('Önce Chat ID girin veya Otomatik Bul butonuna basın.'); return; }
-    const sv = await api('/api/telegram/save', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        telegram_bot_token: tok,
-        telegram_chat_id: cid,
-        kvkk_blur_faces: $('cfgKvkkBlur') ? $('cfgKvkkBlur').checked : true,
-      }),
-    });
-    if (!sv.ok || !sv.data?.ok) {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(sv.data?.error || 'Kaydedilemedi.')}</span>`;
-      return;
-    }
-    const ts = await api('/api/telegram/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    if (ts.ok && ts.data?.ok) {
-      if (msgEl) msgEl.innerHTML = '<span style="color:var(--green)">Telegram kaydedildi ve test bildirimi gönderildi!</span>';
-      toast('Telegram testi başarılı!');
-      loadMobilePanel();
-    } else {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--red)">${esc(ts.data?.error || 'Test bildirimi gönderilemedi.')}</span>`;
-    }
-  };
-}
+document.querySelectorAll('[data-cfg]').forEach(el => {
+  const key = el.dataset.cfg;
+  if (el.tagName === 'BUTTON') el.onclick = () => saveSetting(key, !S.cfg[key]);
+  else el.onchange = () => saveSetting(key, el.value.trim());
+});
 
-if ($('btnTgMute30')) {
-  $('btnTgMute30').onclick = async () => {
-    const r = await api('/api/telegram/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes: 30 }) });
-    if (r.ok) { toast('Telegram bildirimleri 30 dakika susturuldu.'); loadMobilePanel(); }
-  };
-}
-if ($('btnTgUnmute')) {
-  $('btnTgUnmute').onclick = async () => {
-    const r = await api('/api/telegram/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes: 0 }) });
-    if (r.ok) { toast('Telegram bildirimleri yeniden açıldı.'); loadMobilePanel(); }
-  };
-}
-
-async function loadBasicConfig() {
+async function loadSettings() {
+  loadTelegram();
+  loadDefenderOffer();
+  renderCameraRows();
   const r = await api('/config');
-  if (!r.ok) return;
-  const c = r.data;
-  $('cfgProfile').value = c.performance_profile || 'balanced';
-  $('cfgRetention').value = c.retention_hours || 48;
-  if ($('cfgKvkkBlur')) $('cfgKvkkBlur').checked = c.kvkk_blur_faces !== false;
-  if ($('cfgTamperAlert')) $('cfgTamperAlert').checked = c.tamper_alert_enabled !== false;
-  if ($('cfgAutoLowLight')) $('cfgAutoLowLight').checked = c.auto_low_light !== false;
-  $('cfgFaceCrops').checked = !!c.save_face_crops;
-  $('cfgVlmCheck').checked = !!c.vlm_check_enabled;
-  $('liveSensitivity').value = c.sensitivity_tier || 'medium';
-  $('storeNamePill').textContent = c.store_name || 'Mağaza 1';
+  if (r.ok) showConfig(r.data);
 }
+
+/* ---------- Cameras ---------- */
+function renderCameraRows() {
+  const html = S.cameras.map(c => `
+    <div class="set-row">
+      <span>${esc(c.name)} <span class="card-sub">${c.connected ? 'Bağlı.' : 'Görüntü gelmiyor.'}</span></span>
+      <span class="set-ctl">
+        ${c.connected ? '' : `<button class="btn btn-sm" data-retry="${esc(c.name)}">Yeniden bağlan</button>`}
+        ${S.cameras.length > 1 ? `<button class="btn btn-ghost btn-sm" data-remove="${esc(c.name)}">Kaldır</button>` : ''}
+      </span>
+    </div>`).join('') || '<div class="card-sub">Henüz kamera yok.</div>';
+  if (html === S.camRows) return;  // called with every status message
+  S.camRows = html;
+  $('setCams').innerHTML = html;
+}
+
+$('setCams').onclick = async e => {
+  const { retry, remove } = e.target.dataset;
+  if (retry) { await postJson('/cameras/retry', { camera_name: retry }); toast('Kameraya yeniden bağlanılıyor…'); }
+  if (!remove || !confirm(`${remove} kaldırılsın mı? Bu kamera artık izlenmez.`)) return;
+  const r = await postJson('/cameras/remove', { camera_name: remove });
+  toast(r.data?.ok ? 'Kamera kaldırıldı.' : (r.data?.error || 'Kaldırılamadı.'));
+};
+
+$('btnFindCams').onclick = async () => {
+  const btn = $('btnFindCams');
+  btn.disabled = true;
+  btn.textContent = 'Aranıyor…';
+  const r = await postJson('/cameras/scan', { connect: true });
+  btn.disabled = false;
+  btn.textContent = 'Kamera ara';
+  const locked = (r.data?.unreachable || []).length;
+  if (!r.ok) toast(r.data?.error || 'Arama yapılamadı.');
+  else if (r.data.added) toast(`${r.data.added} kamera eklendi.`);
+  else if (locked) toast(`${locked} ağ kamerası bulundu ama şifre istiyor. Şifresini kurulum sihirbazında girin.`);
+  else toast('Yeni kamera bulunamadı.');
+};
 
 $('btnCfgAddCam').onclick = async () => {
   const src = $('cfgNewCamSrc').value.trim();
-  const nm = $('cfgNewCamName').value.trim();
-  if (!src) return;
-  toast('Kamera test ediliyor (maks. 3 sn)…');
-  const r = await api('/cameras/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: src, camera_name: nm, save_if_ok: true }) });
-  if (r.ok && r.data.ok) { $('cfgNewCamSrc').value = ''; toast('Kamera eklendi.'); }
-  else toast(r.data?.error || 'Görüntü gelmedi.');
+  if (!src) { toast('Kameranın adresini yazın.'); return; }
+  toast('Kamera deneniyor…');
+  const r = await postJson('/cameras/probe', { source: src, camera_name: $('cfgNewCamName').value.trim(), save_if_ok: true });
+  if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Görüntü gelmedi.'); return; }
+  $('cfgNewCamSrc').value = $('cfgNewCamName').value = '';
+  toast('Kamera eklendi.');
 };
 
-$('btnSaveBasicCfg').onclick = async () => {
-  const r = await api('/config', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      performance_profile: $('cfgProfile').value,
-      retention_hours: Number($('cfgRetention').value) || 48,
-      kvkk_blur_faces: $('cfgKvkkBlur') ? $('cfgKvkkBlur').checked : true,
-      tamper_alert_enabled: $('cfgTamperAlert') ? $('cfgTamperAlert').checked : true,
-      auto_low_light: $('cfgAutoLowLight') ? $('cfgAutoLowLight').checked : true,
-      save_face_crops: $('cfgFaceCrops').checked,
-      vlm_check_enabled: $('cfgVlmCheck').checked,
-    }),
+/* ---------- Telegram ---------- */
+async function loadTelegram() {
+  const r = await api('/api/telegram/status');
+  const st = r.ok ? (r.data || {}) : {};
+  const left = Math.max(1, Math.ceil((st.mute_remaining_sec || 0) / 60));
+  const fine = Boolean(st.configured && !st.muted);
+  $('tgPanelPill').className = `pill ${fine ? 'pill-green' : 'pill-amber'}`;
+  $('tgPanelPill').textContent = fine ? 'Bağlı' : (st.configured ? `Sessizde, ${left} dk kaldı` : 'Bağlı değil');
+  $('btnTgMute30').style.display = fine ? 'inline-flex' : 'none';
+  $('btnTgUnmute').style.display = st.configured && st.muted ? 'inline-flex' : 'none';
+  $('tgStatusPill').style.display = fine ? 'none' : 'inline-flex';  // only a problem is worth a place in the header
+  $('tgStatusPill').textContent = st.configured ? `Telegram: sessizde (${left} dk)` : 'Telegram bağlı değil';
+}
+
+function tgMessage(text, color) {
+  $('tgPanelMsg').textContent = text;
+  $('tgPanelMsg').style.color = `var(--${color})`;
+}
+
+$('btnPanelDiscoverChat').onclick = async () => {
+  tgMessage('Sohbetler aranıyor…', 'text-soft');
+  const r = await postJson('/api/telegram/discover-chat', { telegram_bot_token: $('tgPanelToken').value.trim() });
+  const d = r.data || {};
+  if (!d.ok) { tgMessage(d.error || 'Sohbet bulunamadı.', 'red'); return; }
+  $('tgPanelChatId').value = d.chat_id || '';
+  const box = $('tgPanelChatChoices'), many = (d.chats || []).length > 1;
+  box.style.display = many ? 'flex' : 'none';
+  box.innerHTML = many ? d.chats.map(c => `<button type="button" class="btn btn-sm btn-ghost" data-pick-cid="${esc(c.chat_id)}">${esc(c.title)}</button>`).join('') : '';
+  box.querySelectorAll('[data-pick-cid]').forEach(b => { b.onclick = () => { $('tgPanelChatId').value = b.dataset.pickCid; }; });
+  tgMessage(`Bulundu: @${d.bot_username || 'bot'}. Şimdi "Kaydet ve dene"ye basın.`, 'green');
+};
+
+$('btnPanelSaveTestTg').onclick = async () => {
+  const chat = $('tgPanelChatId').value.trim();
+  if (!chat) { tgMessage('Önce sohbet numarasını girin veya "Otomatik bul"a basın.', 'red'); return; }
+  const sv = await postJson('/api/telegram/save', { telegram_bot_token: $('tgPanelToken').value.trim(), telegram_chat_id: chat });
+  if (!sv.ok || !sv.data?.ok) { tgMessage(sv.data?.error || 'Kaydedilemedi.', 'red'); return; }
+  $('tgPanelToken').value = '';
+  const ts = await postJson('/api/telegram/test', {});
+  if (ts.ok && ts.data?.ok) tgMessage('Kaydedildi, deneme mesajı gönderildi.', 'green');
+  else tgMessage(ts.data?.error || 'Kaydedildi ama deneme mesajı gönderilemedi.', 'red');
+  loadTelegram();
+};
+
+async function muteTelegram(minutes) {
+  const r = await postJson('/api/telegram/mute', { minutes });
+  if (r.ok) toast(minutes ? `Telegram bildirimleri ${minutes} dakika susturuldu.` : 'Telegram bildirimleri yeniden açıldı.');
+  loadTelegram();
+}
+$('btnTgMute30').onclick = () => muteTelegram(30);
+$('btnTgUnmute').onclick = () => muteTelegram(0);
+
+/* ---------- Account and program ---------- */
+async function loadDefenderOffer() {
+  const r = await api('/api/billing/defender-offer');
+  const offer = (r.ok && r.data) || {};
+  const link = String(offer.checkout_url || offer.website_url || offer.repo_url || '');
+  const show = Boolean(offer.eligible && offer.coupon_code);
+  $('rowDefender').style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  $('defCode').textContent = offer.coupon_code;
+  $('defLink').style.display = link.startsWith('http') ? 'inline-flex' : 'none';
+  $('defLink').href = link;
+}
+$('btnCopyDefCoupon').onclick = async () => {
+  try { await navigator.clipboard.writeText($('defCode').textContent); toast('Kupon kopyalandı.'); } catch (e) { toast('Kopyalanamadı; kuponu elle seçin.'); }
+};
+
+$('btnCloseApp').onclick = async () => {
+  if (!confirm('Program kapatılsın mı? Kapalıyken kameralar izlenmez ve uyarı gelmez.')) return;
+  const r = await postJson('/api/app/close', {});
+  if (!r.ok || !r.data?.ok) { toast(r.data?.error || 'Program kapatılamadı.'); return; }
+  S.closed = true;
+  $('liveImg').removeAttribute('src');  // lets go of the open picture stream
+  showCover({
+    title: 'Program kapatıldı',
+    text: 'Kameralar artık izlenmiyor ve uyarı gelmez.',
+    note: 'Yeniden açmak için masaüstündeki veya Başlat menüsündeki Ghost Detection simgesine tıklayın. Bilgisayar yeniden açılınca program kendiliğinden çalışır.',
   });
-  if (r.ok) toast('Ayarlar kaydedildi.');
 };
 
 /* ==================== ADMIN PANEL AUTH & SUB-TABS ==================== */
@@ -649,6 +834,8 @@ async function refreshAdminSession() {
     $('authBadge').className = 'pill';
     $('authBadge').innerHTML = '<span class="dot"></span>Yerel Konsol';
   }
+  $('rowSession').style.display = S.session ? 'flex' : 'none';
+  $('sessionName').textContent = S.session ? `${S.session.display_name} olarak açık.` : '';
   if (isAdmin) {
     $('adminWelcome').textContent = `Hoş geldiniz, ${S.session.display_name} (${S.session.username})`;
     loadVideoLabSamples();
@@ -704,7 +891,7 @@ $('btnPwChange').onclick = async () => {
   refreshAdminSession();
 };
 
-$('btnAdminLogout').onclick = async () => {
+$('btnAdminLogout').onclick = $('btnSessionLogout').onclick = async () => {
   await api('/api/auth/logout', { method: 'POST' });
   toast('Oturum kapatıldı.');
   refreshAdminSession();
@@ -1092,6 +1279,7 @@ function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws/alerts`);
   ws.onopen = () => {
+    if (S.closed) { location.reload(); return; }  // the program was closed from this page and runs again
     $('enginePill').className = 'pill pill-green';
     $('enginePill').innerHTML = '<span class="dot"></span>Motor çalışıyor';
     $('globalBanner').style.display = 'none';
@@ -1109,16 +1297,15 @@ function connectWS() {
       renderLiveAlerts();
       if (msg.data.level !== 'suspect') toast(`${msg.data.camera_name}: ${msg.data.reason}`);
     } else if (msg.type === 'devices') {
-      loadMobilePanel();
-    } else if (msg.type === 'claim' || msg.type === 'feedback') {
-      loadIncidents();
-      renderLiveAlerts();
+      loadTelegram();
+    } else if (msg.type === 'claim' || msg.type === 'feedback' || msg.type === 'video_ready') {
+      loadIncidents().then(renderLiveAlerts);
     }
   };
   ws.onclose = () => {
     $('enginePill').className = 'pill pill-red';
     $('enginePill').innerHTML = '<span class="dot"></span>Motor bağlantısı yok';
-    $('globalBanner').style.display = 'block';
+    $('globalBanner').style.display = S.closed ? 'none' : 'block';
     $('globalBanner').innerHTML = '<div class="banner banner-error"><span>Yapay zeka motoru bağlantısı kesildi; otomatik yeniden bağlanılıyor…</span><button class="btn btn-sm" onclick="connectWS()">Yeniden Dene</button></div>';
     setTimeout(connectWS, 2500);
   };
@@ -1126,7 +1313,10 @@ function connectWS() {
 
 function updateStats(st) {
   if (st.version) $('sbVersion').textContent = `Sürüm ${st.version}`;
-  $('fpsPill').textContent = `Önizleme ${st.fps ?? 0} fps, analiz ${st.analyze_fps ?? 0} fps`;
+  $('fpsPill').textContent = st.too_slow
+    ? 'Bilgisayar yetişemiyor, hırsızlık kaçabilir. Açık oyunu ya da ağır programı kapatın.'
+    : `Görüntü ${Math.round(st.fps ?? 0)} kare/sn, yapay zekâ saniyede ${Math.round(st.analyze_fps ?? 0)} kez bakıyor`;
+  $('fpsPill').style.color = st.too_slow ? 'var(--amber)' : '';
   if ($('lowLightPill')) {
     $('lowLightPill').style.display = st.low_light_active ? 'inline-flex' : 'none';
   }
@@ -1140,6 +1330,15 @@ function updateStats(st) {
     const nextKey = st.camera_statuses.map(c => c.name + c.connected).join('|');
     S.cameras = st.camera_statuses;
     if (prevKey !== nextKey) renderCamButtons();
+    const names = S.cameras.map(c => c.name).join('|');
+    if (names !== S.camNames) {
+      S.camNames = names;
+      if (S.activeCam && !S.cameras.some(c => c.name === S.activeCam)) S.activeCam = '';
+      renderCamButtons();
+      showLiveView();
+    } else labelTiles();
+    if ($('sec-settings').classList.contains('active')) renderCameraRows();
+    fitStage();
   }
 }
 
@@ -1148,6 +1347,8 @@ async function loadLicenseBanner() {
   const box = $('licenseBanner');
   if (!r.ok || !box) return;
   const d = r.data;
+  const until = d.expires_ymd === '20991231' ? 'süresiz' : `${fmtYmd(d.expires_ymd)} tarihine kadar`;
+  $('licState').textContent = d.active && d.expires_ymd ? `${d.edition || 'Etkin'}, ${until}${d.max_cameras ? `, en fazla ${d.max_cameras} kamera` : ''}.` : (d.active ? 'Etkin.' : 'Etkin lisans yok.');
   let html = '';
   if (!d.active && d.reason === 'expired') {
     html = `<div class="banner banner-error"><span>Lisans süresi ${fmtYmd(d.expires_ymd)} tarihinde doldu. Analiz durduruldu. Yeni lisans anahtarını kurulum sihirbazından girin.</span><a class="btn btn-sm" href="/setup">Lisans gir</a></div>`;
@@ -1163,7 +1364,6 @@ function fmtYmd(v) { v = String(v || ''); return v.length === 8 ? `${v.slice(6, 
 
 loadLicenseBanner();
 setInterval(loadLicenseBanner, 10 * 60 * 1000);
-loadBasicConfig();
-loadMobilePanel();
+loadSettings();
 refreshAdminSession();
 connectWS();

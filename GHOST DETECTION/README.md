@@ -9,10 +9,10 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
 ## Neler Yeni? (v2.3.0)
 
 1. **İnteraktif Telegram Komuta Merkezi & KVKK Yüz Maskeleme (0 TL, Port Açmadan):**
-   - Mağaza ekibi ek APK kurmadan doğrudan **Telegram** üzerinden fotoğraf + 10 sn yeşil odaklı MP4 klip alır.
+   - Mağaza ekibi ek APK kurmadan doğrudan **Telegram** üzerinden olayın kısa, yeşil odaklı videosunu alır.
    - Her uyarının altında 3 canlı buton bulunur: **👁️ Ben İlgileniyorum**, **🚨 Hırsızlık Doğrulandı** (kanıtı kilitler) ve **❌ Yanlış Alarm** (yerel AI kalibrasyonunu günceller).
    - Grup komutları: `/durum`, `/ozet`, `/sustur 30`, `/ac`.
-   - **KVKK Yüz Bulanıklaştırma (`kvkk_blur_faces`):** YOLO26n-Pose kafa noktalarıyla Telegram'a giden foto/videoda yüzler otomatik bulanıklaşır; orijinal net kayıt yalnızca yerel mağaza bilgisayarında saklanır.
+   - **KVKK Yüz Bulanıklaştırma (`kvkk_blur_faces`):** YOLO26n-Pose kafa noktalarıyla Telegram'a giden videoda yüzler otomatik bulanıklaşır; orijinal net kayıt yalnızca yerel mağaza bilgisayarında saklanır.
    - **60 FPS Motor + Milimetrik Çift El Zoom + Kamera Sabotaj & Gece Görüşü Koruması** + tek tıkla SHA-256 doğrulamalı **Resmi Polis/Tutanak ZIP Paketi** (`RESMI_VAKA_TUTANAGI.html`).
 2. **Yönetici Paneli, Canlı Video Hırsızlık Test Laboratuvarı ve Müşteri Lisans Üretici:**
    - **Rol Tabanlı Yetkilendirme (RBAC) & İşlem Kaydı (Audit Log):** `admin` (Yönetici) ve `staff` (Mağaza Personeli) rolleri; PBKDF2-HMAC-SHA256 parola koruması ve SQLite işlem günlüğü (`rbac_audit.db`).
@@ -28,6 +28,7 @@ Tek mağaza bilgisayarında (eski SSE2 işlemcili PC'ler dahil) sistem Python ku
    - `detector.py` içinden `camera_adapter.py`, `detector_models.py`, `evidence_pipeline.py` ayrıştırıldı.
    - `server.py` 1.329 satırdan ~315 satıra indirilerek `server_state.py` ve `ai_engine/routers/` (`health_router.py`, `setup_router.py`, `incidents_router.py`, `admin_router.py`) altına bölündü.
    - Sürüm numarası tek kaynaktan (`VERSION` → `ai_engine/version.py`) okunur ve otomatik testle tüm bileşenlerde doğrulandığı kanıtlanır.
+5. **Kendi eşyasına ve boş ele uyarı yok (`hand_state.py`):** Program iki elin ne tuttuğunu izler. Kendi cebinden ya da çantasından çıkardığı eşyayı aynı yere geri koyduğunu gördüğü kişi için uyarı vermez; ellerini boş gördüğü kişi için de yalnız hareketine bakarak uyarı vermez. Raftan ya da masadan alınıp cebe veya çantaya giren eşya eskisi gibi haber verilir. Şüphede uyarı verilir.
 
 ---
 
@@ -91,7 +92,7 @@ Tüm ayrıntılar, veri kümesi koşulları, KVKK doğrulamaları ve test kapsam
 
 > **Geçersiz ölçüm uyarısı (2026-12-12):** `kisa_klipler` klasöründeki 92 hırsızlık videosu, gece eğitiminde kullanılan `Shoplifting - MNNIT` setindeki videolarla birebir aynıdır (dosya özetleriyle doğrulandı). Bu nedenle %92 değeri mevcut modellerin görmediği videolarda elde edilmiş bir sonuç değildir ve müşteri sunumlarında kullanılmamalıdır. Bağımsız ölçüm için yalnızca eğitimde hiç kullanılmamış kamera görüntüleri kullanılmalıdır.
 
-- **Ölçülen CPU Hızı (`OpenVINO FP16`):** Tek ağ `320px` **15,9–18,9 ms** (Önizleme **41,3 FPS**, Analiz **20,7 FPS**); sevk edilen 50 epoch YOLO26n `shoplifting_model` FP16 IR boyutu **`5,1 MB`**, `320px` **`3,4 ms`**, `480px` kırpıntı gecikmesi **`6,0 ms`**.
+- **Ölçülen CPU Hızı (`OpenVINO FP16`):** Tek ağ `320px` **19–26 ms** (saniyede 35 görüntü veren test kamerasında önizleme **34,3**; program kamera başına saniyede 5 kez bakar, sınır kaldırılınca **17,1** bakış yapabildi); sevk edilen 50 epoch YOLO26n `shoplifting_model` FP16 IR boyutu **`5,1 MB`**, `320px` **`3,4 ms`**, `480px` kırpıntı gecikmesi **`6,0 ms`**.
 - **Hukuki Kanıt & PDF Raporlar:** Olaylar ekranından tek tıkla **SHA-256 dijital delil özetli Polis Tutanağı (PDF)** (`GET /api/cases/{case_id}/report`) ve Raporlar ekranından **Günlük Yönetici Raporu (PDF)** (`GET /api/reports/daily/print`) alınabilir.
 - **Kanıt Klibi:** Varsayılan **10 sn** (`clip_pre_seconds=5` + `clip_post_seconds=5`, `8 FPS`) RAM halka tamponundan yazılır.
 - **KVKK ve Veri Yolu:** Tüm ayarlar, veritabanları, günlükler ve kanıtlar kurulum klasörü dışında `%ProgramData%\Ghost Detection\` altında tutulur. Yüz kırpması varsayılan **KAPALI**dır.

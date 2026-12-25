@@ -54,11 +54,25 @@ class ServerRuntimeState:
         self.data_dirs: Dict[str, Path] = {}
         self.api_token: str = ""
         self.uvicorn_server: Any = None
+        self.exit_code: int = 0
         self.active_port: int = 8080
         self.hw_profile_cache: Optional[Dict[str, Any]] = None
         self.logger: Any = None
         self.license_state: Dict[str, Any] = {}
         self.autostart_enabled: bool = True
+        self.next_picture = asyncio.Event()  # set when the next live picture is ready; every picture gets a new one
+
+    def new_picture_sync(self) -> None:
+        """The engine has a new live picture: wake the open streams."""
+        if self.loop_ref is not None:
+            try:
+                self.loop_ref.call_soon_threadsafe(self._wake_streams)
+            except RuntimeError:  # the server is closing
+                pass
+
+    def _wake_streams(self) -> None:
+        ready, self.next_picture = self.next_picture, asyncio.Event()
+        ready.set()
 
     def check_admin_token(self, provided: Optional[str]) -> bool:
         if not self.api_token or not provided:
@@ -163,13 +177,11 @@ class ServerRuntimeState:
             auto_low_light=bool(saved.get("auto_low_light", True)),
             telegram_bot_token=str(saved.get("telegram_bot_token", "")),
             telegram_chat_id=str(saved.get("telegram_chat_id", "")),
-            ad_telegram_footer=(
-                str(saved.get("ad_telegram_footer", "") or "")
-                if bool(saved.get("ads_enabled", True)) and str(saved.get("license_tier", "") or "").upper() in ("", "TRIAL", "FREE")
-                else ""
-            ),
+            notify_suspects=bool(saved.get("notify_suspects", True)),
+            ad_telegram_footer=str(saved.get("ad_telegram_footer", "") or ""),
             alerts_dir=alerts_dir,
             extra_cameras=str(saved.get("extra_cameras", "")),
+            mirror_cameras=str(saved.get("mirror_cameras", "") or ""),
             performance_profile=str(saved.get("performance_profile", "balanced")),
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),
             overlay_style=str(saved.get("overlay_style", "sade") or "sade"),

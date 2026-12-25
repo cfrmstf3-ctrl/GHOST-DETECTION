@@ -1,4 +1,4 @@
-Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
+﻿Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 ==================================================================
 
 1. Tek Tıkla Kurulum (Windows Arka Plan Servisi — Sistem Python Gerekmez)
@@ -11,22 +11,25 @@ Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
     otomatik başlar, çökme durumunda 5 saniyede kendi kendini yeniden başlatır).
   * Windows Defender Firewall üzerinden YALNIZCA yerel ağ (LAN) için 8080 portu
     açılır; dışarıdan doğrudan erişim kapalı kalır.
-- Kurulum bitiminde tarayıcı otomatik olarak şu adresi açar:
-    http://localhost:8080/setup
+- Kurulum bitince tarayıcıda program açılır (http://localhost:8080). İlk kurulumda
+  önce kurulum sihirbazı gelir; güncellemede doğrudan canlı izleme ekranı açılır.
 
-2. 5 Adımlı Tarayıcı Kurulum Sihirbazı (Yaklaşık 5–10 Dakika)
-  Adım 1 — Mağaza ve Lisans: Mağaza adı, sektör (Market/Eczane/Kozmetik vb.) ve
-           HWID tabanlı çevrimdışı lisans/deneme aktivasyonu.
-  Adım 2 — Otomatik Kamera / NVR Keşfi: "Ağdaki Kameraları Tara" ile ONVIF ve
-           RTSP (554/8554) cihazları (Hikvision, Dahua, Uniview, XMeye) bulunur;
-           tek kullanıcı adı/şifre ile tüm kanallar önizlemeli listelenir.
-  Adım 3 — Kamera Seçimi ve Bölge Çizimi (ROI / Maske): Yalnızca ürün reyonları
-           seçilir; kasiyer arkası, personel odası ve sokak alanları maskelenir.
-  Adım 4 — Çalışan Telefonlarını Eşleştirme (QR Kod): Ekrandaki QR kod telefonlara
-           okutulur (kayıt/şifre yok). Yerel Wi-Fi (0 TL) + isteğe bağlı Cloudflare
-           Tunnel (4G/5G) ve Firebase kilitli ekran Push bildirimi tek QR ile bağlanır.
-  Adım 5 — Canlı Doğrulama Testi: Bir çalışan reyon önünde test hareketi yapar,
-           10 sn yeşil odak daireli video telefona düşünce kurulum tamamlanır.
+2. Kurulum Sihirbazı (yalnızca ilk kurulumda; sonra Ayarlar > Kurulum sihirbazı)
+  Adım 1 — Mağaza ve lisans: Mağaza adı ve lisans anahtarı ya da deneme süresi.
+  Adım 2 — Yönetici şifresi: İlk şifre yalnızca bu bilgisayarda gösterilir.
+  Adım 3 — Kameralar: USB kameralar ve ağdaki kameralar/NVR'ler (Hikvision, Dahua,
+           Uniview, XMeye) bulunur ve önizlemeyle listelenir.
+  Adım 4 — Bölgeler (isteğe bağlı): Raf ve kasa alanları çizilir.
+  Adım 5 — Personel telefonları: Uyarı videoları Telegram ile gönderilir.
+
+  Ayarlar, kapatma ve açma
+  * Ayarlar sayfasında kameralar, uyarılar, Telegram, Google hesabı, mağaza adı,
+    lisans, görüntü ve kayıt seçenekleri vardır. Değişiklik hemen kaydedilir.
+  * Programı kapatmak için: Ayarlar > Hesap ve program > Programı kapat. Kapalıyken
+    izleme yapılmaz. Masaüstündeki simge programı yeniden başlatır; bilgisayar
+    yeniden açıldığında program da kendiliğinden başlar.
+  * Alttaki reklam alanı kapatılamaz. "Programı çalıştırmak için reklam engelleyiciyi
+    kapatın" yazısı çıkarsa tarayıcının reklam engelleyicisini bu sayfa için kapatın.
 
 3. 7/24 Akıllı İzleme ve Mağaza İçi Müdahale
 - Uyku / Uyanma: Reyonda hareket yoksa yapay zekâ bekleme modunda kalır (düşük CPU).

@@ -99,6 +99,11 @@ Source: "..\ai_engine\camera_discovery.py"; DestDir: "{app}\ai_engine"; Flags: i
 Source: "..\ai_engine\detector.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\server.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fast_backend.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\gpu_twin.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_item.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\last_look.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_view.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fusion_engine.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\pipeline_utils.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\overlay_renderer.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -136,6 +141,10 @@ Source: "..\ai_engine\temporal_action_model_int8_emb.onnx"; DestDir: "{app}\ai_e
 Source: "..\ai_engine\temporal_action_model_int8.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\temporal_action_model_v3_int8.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\multimodal_ensemble.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_state.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_state.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hand_look.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\shoplifting_model_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -153,6 +162,9 @@ Filename: "sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; Statu
 Filename: "sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\core_engine.exe\"""" start= auto DisplayName= ""Ghost Detection Pro AI Service"""; Flags: runhidden; StatusMsg: "Arka plan Windows servisi kaydediliyor..."
 Filename: "sc.exe"; Parameters: "description {#MyServiceName} ""Ghost Detection Pro yerel yapay zeka magaza guvenlik servisi."""; Flags: runhidden
+; Signed-in users may start the service (RP for IU; the rest are the defaults of Windows): the desktop icon opens the program
+; again after "Programi kapat". Stopping it stays with administrators and the program itself.
+Filename: "sc.exe"; Parameters: "sdset {#MyServiceName} D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)"; Flags: runhidden
 ; 2) Configure automatic crash recovery (restart in 5 seconds)
 Filename: "sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/15000"; Flags: runhidden
 ; 3) Allow LAN-only port 8080 through Windows Defender Firewall (store phones only, WAN blocked!)
@@ -160,8 +172,8 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ghos
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ghost Detection Pro LAN (8080)"" dir=in action=allow protocol=TCP localport=8080 remoteip=LocalSubnet profile=private,domain"; Flags: runhidden; StatusMsg: "Yerel ag (LAN) guvenlik duvari kurali ekleniyor..."
 ; 4) Start service immediately
 Filename: "sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden; StatusMsg: "Yapay zeka servisi baslatiliyor..."
-; 5) Open 5-step browser Setup Wizard automatically at http://localhost:8080/setup
-Filename: "{app}\updater_service.exe"; Parameters: "--open-setup"; Description: "Kurulum Sihirbazini Tarayicida Ac (http://localhost:8080/setup)"; Flags: nowait postinstall skipifsilent
+; 5) Open the program: it shows the Setup Wizard by itself until the setup was completed once
+Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; Description: "Ghost Detection Pro uygulamasini ac"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopGhostSvc"

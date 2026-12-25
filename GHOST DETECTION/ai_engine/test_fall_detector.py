@@ -67,3 +67,35 @@ def test_person_cut_off_by_frame_bottom_is_not_a_fall() -> None:
             alerts += det.update(1, wide_at_edge, FRAME, t)["alert"]
             t += 0.1
         assert (alerts == 0) == guarded
+
+
+def _skeleton(shoulder, hip, hip_conf: float = 0.9):
+    kps = np.zeros((17, 2), dtype=np.float32)
+    conf = np.zeros(17, dtype=np.float32)
+    kps[0], kps[5], kps[6], kps[11], kps[12] = shoulder, shoulder, shoulder, hip, hip
+    conf[[0, 5, 6]] = 0.9
+    conf[[11, 12]] = hip_conf
+    return kps, conf
+
+
+def _store_alerts(box, kps, conf) -> int:
+    det = FallDetector(
+        require_head_drop=True, max_bottom_rise=0.25, min_torso_tilt=50.0, ignore_bottom_edge=True,
+        require_standing_baseline=True, require_visible_torso=True, max_head_height=0.40,
+    )
+    t, alerts = 0.0, 0
+    for _ in range(20):
+        det.update(1, STANDING, FRAME, t, *_skeleton((330, 150), (330, 260)))
+        t += 0.1
+    for _ in range(60):
+        alerts += det.update(1, box, FRAME, t, kps, conf)["alert"]
+        t += 0.1
+    return alerts
+
+
+def test_store_profile_alerts_on_a_lying_person_only() -> None:
+    assert _store_alerts(ON_FLOOR, *_skeleton((230, 370), (340, 375))) == 1
+    # Only head and shoulders visible (sitting at a desk, behind a counter): hips unknown is not lying.
+    assert _store_alerts((240, 280, 420, 400), *_skeleton((330, 330), (0, 0), hip_conf=0.0)) == 0
+    # Crouching at a low shelf, leaning far forward: the head stays well above the floor.
+    assert _store_alerts((230, 240, 420, 400), *_skeleton((250, 260), (380, 290))) == 0

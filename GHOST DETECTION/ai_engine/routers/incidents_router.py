@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timezone
 import hashlib
 import html as _html
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -15,6 +17,7 @@ from pydantic import BaseModel
 
 from health_monitor import build_store_camera_performance_report
 from incident_manager import FALSE_ALARM_REASONS
+from ops_runtime import ensure_browser_mp4
 from server_state import state
 from system_setup import get_hardware_id
 
@@ -75,7 +78,7 @@ async def api_export_alert_zip(alert_id: str, request: Request):
     store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
     zbytes = state.detector.incidents.build_alert_zip(alert_id, state.detector.alerts_history, store_name=store_name)
     if not zbytes:
-        return JSONResponse({"ok": False, "error": "Olay bulunamadi"}, status_code=404)
+        return JSONResponse({"ok": False, "error": "Olay bulunamadı"}, status_code=404)
     state.audit(request, "alert.export_zip", target=alert_id, summary="Resmi kanit ve tutanak ZIP indirildi")
     return Response(
         content=zbytes,
@@ -110,7 +113,7 @@ async def alert_feedback(alert_id: str, payload: FeedbackPayload, request: Reque
         return {"ok": False, "error": "Detector not initialized"}
     res = state.detector.record_alert_feedback(alert_id, payload.verdict, false_alarm_reason=payload.reason)
     if res is None:
-        return {"ok": False, "error": "Alert bulunamadi veya gecersiz verdict"}
+        return {"ok": False, "error": "Uyarı bulunamadı veya karar geçersiz"}
     await state.broadcast_all(
         {
             "type": "feedback",
@@ -127,7 +130,7 @@ async def alert_feedback(alert_id: str, payload: FeedbackPayload, request: Reque
     )
     auto = state.auto_calibrate()
     proposal = state.calibration_advisor.build_proposal() if state.calibration_advisor else {}
-    return {"ok": True, "auto_calibration": auto, "feedback": res, "calibration": state.detector.calibrator.summary(), "calibration_proposal": proposal}
+    return {"ok": True, "auto_calibration": auto, "feedback": res, "learned": res.get("learned") or {}, "calibration": state.detector.calibrator.summary(), "calibration_proposal": proposal}
 
 
 @router.get("/api/cases")
@@ -147,7 +150,7 @@ async def api_export_case_zip(case_id: str, request: Request):
     store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
     zbytes = state.detector.incidents.build_case_zip(case_id, state.detector.alerts_history, store_name=store_name)
     if not zbytes:
-        return JSONResponse({"ok": False, "error": "Vaka bulunamadi"}, status_code=404)
+        return JSONResponse({"ok": False, "error": "Vaka bulunamadı"}, status_code=404)
     state.audit(request, "case.export_zip", target=case_id, summary="Vaka kanit ZIP indirildi")
     return Response(
         content=zbytes,
@@ -302,12 +305,36 @@ async def api_daily_report_print(request: Request, date: Optional[str] = Query(d
         store_name=store_name,
         missed_store=state.missed_store,
     )
-    cam_rows = []
+    day = str(daily.get("date") or datetime.now().strftime("%d.%m.%Y"))
+    day_alerts = [a for a in (state.detector.alerts_history or []) if str(a.get("timestamp", "")).startswith(day)]
+    day_missed = [
+        m for m in (state.missed_store.list_events() if state.missed_store is not None else [])
+        if str(m.get("occurred_at", "")).startswith(day) or str(m.get("utc", "")).startswith(day)
+    ]
+    by_day: dict = {}
+    for a in day_alerts:
+        name = str(a.get("camera_name") or "Kamera 1")
+        row = by_day.setdefault(name, {"alerts": 0, "confirmed": 0, "false_alarms": 0, "missed": 0, "downtime_sec": 0.0})
+        row["alerts"] += 1
+        st = str(a.get("status") or "pending").lower()
+        if st in ("caught", "confirmed", "keep_evidence"):
+            row["confirmed"] += 1
+        elif st == "false_alarm":
+            row["false_alarms"] += 1
+    for m in day_missed:
+        name = str(m.get("camera_name") or "Kamera 1")
+        row = by_day.setdefault(name, {"alerts": 0, "confirmed": 0, "false_alarms": 0, "missed": 0, "downtime_sec": 0.0})
+        row["missed"] += 1
     for c in perf.get("cameras") or []:
+        name = str(c.get("camera_name") or "Kamera 1")
+        row = by_day.setdefault(name, {"alerts": 0, "confirmed": 0, "false_alarms": 0, "missed": 0, "downtime_sec": 0.0})
+        row["downtime_sec"] = float(c.get("downtime_sec") or 0.0)
+    cam_rows = []
+    for name, c in by_day.items():
         cam_rows.append(
-            f"<tr><td>{_html.escape(str(c.get('camera_name','')))}</td>"
-            f"<td>{int(c.get('alerts',0))}</td><td>{int(c.get('confirmed',0))}</td>"
-            f"<td>{int(c.get('false_alarms',0))}</td><td>{int(c.get('missed',0))}</td>"
+            f"<tr><td>{_html.escape(name)}</td>"
+            f"<td>{int(c.get('alerts', 0))}</td><td>{int(c.get('confirmed',0))}</td>"
+            f"<td>{int(c.get('false_alarms',0))}</td><td>{int(c.get('missed', 0))}</td>"
             f"<td>{round(float(c.get('downtime_sec',0)),1)} sn</td></tr>"
         )
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
@@ -337,12 +364,12 @@ async def api_daily_report_print(request: Request, date: Optional[str] = Query(d
     <div style="text-align:right;font-size:12px"><strong>Tarih:</strong> {_html.escape(str(daily.get('date', now_str)))}<br><strong>Oluşturma:</strong> {_html.escape(now_str)}</div>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="v">{int(daily.get('total_alerts',0))}</div><div class="l">Toplam İncelenen Uyarı</div></div>
+    <div class="kpi"><div class="v">{int(daily.get('total_alerts',0))}</div><div class="l">Bugünkü uyarı</div></div>
     <div class="kpi"><div class="v" style="color:#15803d">{int(daily.get('confirmed_cases',0))}</div><div class="l">Önlenen / Doğrulanan Vaka</div></div>
     <div class="kpi"><div class="v" style="color:#b45309">{int(daily.get('false_alarms',0))}</div><div class="l">Yanlış Alarm</div></div>
     <div class="kpi"><div class="v" style="font-size:18px;padding-top:4px">{_html.escape(str(daily.get('peak_window') or '—'))}</div><div class="l">En Yoğun Risk Saati</div></div>
   </div>
-  <p style="background:#f1f5f9;padding:12px 14px;border-radius:8px;font-size:13px"><strong>Özet:</strong> {_html.escape(str(daily.get('summary_text','')))}</p>
+  <p style="background:#f1f5f9;padding:12px 14px;border-radius:8px;font-size:13px"><strong>Özet:</strong> {_html.escape(str(daily.get('headline') or daily.get('summary_text') or ''))}</p>
   <h2 style="font-size:15px;margin:20px 0 8px">Kamera Bazlı Performans Tablosu</h2>
   <table>
     <thead><tr><th>Kamera</th><th>Uyarı</th><th>Doğrulandı</th><th>Yanlış Alarm</th><th>Kaçırılan</th><th>Kesinti</th></tr></thead>
@@ -523,7 +550,10 @@ async def media_alert_video(alert_id: str):
     if not al:
         return JSONResponse({"ok": False}, status_code=404)
     p = Path(str(al.get("video_path", "")))
-    return FileResponse(str(p), media_type="video/mp4") if p.is_file() else JSONResponse({"ok": False, "error": "Video henuz hazir degil"}, status_code=404)
+    if not p.is_file() or (al.get("video_status") == "recording" and time.time() - p.stat().st_mtime < 20.0):
+        return JSONResponse({"ok": False, "error": "Video henuz hazir degil"}, status_code=404)
+    await asyncio.to_thread(ensure_browser_mp4, p)  # clips recorded by older versions are converted on first view
+    return FileResponse(str(p), media_type="video/mp4", headers={"Cache-Control": "no-cache"})
 
 
 @router.post("/test-alert")

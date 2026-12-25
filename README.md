@@ -98,7 +98,7 @@ flowchart LR
     STGCN --> FUSE
     R21D --> FUSE
     FUSE -->|"Tek Sinyal"| PANEL["Panel Şüpheli Kartı (suspect)"]
-    FUSE -->|"Çoklu Mutabakat"| ALARM["Telegram İnteraktif Foto + 10 sn KVKK Maskeli MP4 + Resmi Tutanak ZIP"]
+    FUSE -->|"Çoklu Mutabakat"| ALARM["Telegram: butonlu kısa video · Panel: 10 sn kayıt + Resmi Tutanak ZIP"]
 ```
 
 | Katman | Model Dosyası | Boyut | CPU Gecikmesi | Görevi |
@@ -106,7 +106,7 @@ flowchart LR
 | **1. Kişi & Poz (NMS-Free)** | `yolo26n-pose_openvino_model/` | `~6 MB` | `~13,6 ms` (`320px`) | 17 eklem, çift el milimetrik zoom (`90 FPS` tavan), raf çizmeden tam sahne takibi, düşme/bayılma ve ısı haritası |
 | **2. Mağaza Görsel Tespit** | `shoplifting_model_openvino_model/` (FP16) & `shoplifting_model.onnx` | `~5–21 MB` | `~8–16 ms` (`320px`) | 50 epoch 68.657 perakende görüntüsüyle eğitilmiş ürün gizleme tespiti |
 | **3. İskelet & 3D Video** | `skeleton_stgcn_action.onnx` + `temporal_action_model_int8.onnx` + `temporal_action_model_v3_int8.onnx` | `298 KB` + `2 × 30 MB` | `<0,8 ms` + arka plan | 24 kare el-cep hareketi + 16 kare 3D video akışında *gizleme vs rafa geri koyma* ayrımı |
-| **4. Karar & Kalibrasyon** | `multimodal_ensemble.joblib` + `store_calibrator.py` | `9,1 MB` | arka plan | Sıcaklık ölçekli 4-modalite karar başlığı, iki kademeli `alarm`/`suspect` ve mağazaya özel eşik uyumu |
+| **4. Karar & Kalibrasyon** | `multimodal_ensemble.joblib` (çalışırken aynı ağaçların hızlı `.npz` kopyası) + `store_calibrator.py` | `2 × 9 MB` | arka plan | Sıcaklık ölçekli 4-modalite karar başlığı, iki kademeli `alarm`/`suspect` ve mağazaya özel eşik uyumu |
 
 ---
 
@@ -115,14 +115,14 @@ flowchart LR
 - **Windows Arka Plan Servisi (`GhostDetectionService`):** Oturum açılmadan otomatik başlar, çökme durumunda 5 sn içinde kendini kurtarır, yalnızca yerel ağa (LAN `8080`) güvenlik duvarı izni açar.
 - **5 Adımlı Web Kurulum Sihirbazı (`/setup`):** Mağaza/lisans aktivasyonu → Yönetici şifresi → ONVIF/RTSP (Hikvision, Dahua, Uniview, XMeye) & USB otomatik kamera keşfi → İsteğe bağlı bölge çizimi (çizmeden tüm alan otomatik izlenir) → **"Chat ID'yi Otomatik Bul"** ile 20 saniyede Telegram bağlantısı.
 - **0 TL İnteraktif Telegram Komuta Merkezi (`telegram_bot.py`):**
-  - Ek APK kurmadan her alarm fotoğrafı ve 10 sn MP4 videosu altında 3 canlı buton: **👁️ Ben İlgileniyorum**, **🚨 Hırsızlık Doğrulandı** (kanıtı kilitler), **❌ Yanlış Alarm** (yerel AI kalibrasyonunu günceller).
+  - Ek APK kurmadan yakalanan her olayın kısa videosu altında 3 canlı buton: **👁️ Ben İlgileniyorum**, **🚨 Hırsızlık Doğrulandı** (kanıtı kilitler), **❌ Yanlış Alarm** (yerel AI kalibrasyonunu günceller).
   - Port açmadan çalışan grup komutları: `/durum`, `/ozet`, `/sustur 30`, `/ac`.
 - **Tek Tık Resmi Polis / Tutanak Kanıt ZIP Paketi:**
   - `GET /alerts/{id}/export.zip` ve `GET /api/cases/{case_id}/export.zip`: 10 sn MP4 + odak fotoğrafı + tam kare + `SHA256_BUTUNLUK_IMZALARI.txt` + yazdırılabilir Türkçe **`RESMI_VAKA_TUTANAGI.html`** (imza blokları ve SHA-256 tablosuyla).
 - **Kamera Sabotaj / Körleme Koruması + Otomatik Gece Görüşü:**
   - Lens karartma, sprey/bez kapatma ve kablo kopmalarında anlık Telegram sabotaj uyarısı; karanlık/ters ışıklı reyonlarda otomatik adaptif parlaklık (gamma LUT + CLAHE).
 - **%100 KVKK Uyumu & Otomatik Yüz Bulanıklaştırma (`kvkk_blur_faces`):**
-  - Telegram'a giden foto/videolarda `YOLO26n-Pose` kafa noktalarıyla müşteri yüzleri 0 ek CPU maliyetiyle bulanıklaşır; orijinal net kanıt yalnızca yerel `%ProgramData%\Ghost Detection\` klasöründe saklanır.
+  - Telegram'a giden videolarda `YOLO26n-Pose` kafa noktalarıyla müşteri yüzleri 0 ek CPU maliyetiyle bulanıklaşır; orijinal net kanıt yalnızca yerel `%ProgramData%\Ghost Detection\` klasöründe saklanır.
 - **Güvenlik, Ödeme & Ghost Defender %50 Çapraz Paket:**
   - Ed25519 HWID lisanslama, PBKDF2-SHA256 RBAC (`admin`/`staff`), Firebase Google giriş, iyzico (TL) / Stripe (USD) abonelik ve aynı e-posta ile **[Ghost Defender](https://github.com/cfrmstf3-ctrl/GHOST-DEFENDER) %50 indirim** köprüsü.
 
@@ -132,9 +132,11 @@ flowchart LR
 
 | Profil | Hedef Donanım | Aktif Beyinler | Ölçülen CPU Performansı |
 | --- | --- | --- | --- |
-| **`eco` (Eski PC)** | 2–4 çekirdek eski CPU (SSE2 dahil), 4 GB RAM | YOLO26n-Pose (`320px`, 13.6 ms) + Yörünge/Çanta/Çıkış Kuralı + 50-ep YOLO26n (`320px`) + ST-GCN | Önizleme **60 FPS**, Analiz **25+ FPS**, ~13,6 ms/kare |
+| **`eco` (Eski PC)** | 2–4 çekirdek eski CPU (SSE2 dahil), 4 GB RAM | YOLO26n-Pose (`320px`, 13.6 ms) + Yörünge/Çanta/Çıkış Kuralı + 50-ep YOLO26n (`320px`) + ST-GCN | Önizleme **60 FPS**, ~13,6 ms/kare |
 | **`balanced` (Önerilen)** | 4+ çekirdek Intel/AMD CPU, 8 GB RAM | Tüm 4 beyin (`50-ep YOLO 480px` + arka plan `R(2+1)D INT8` + `Multimodal` + `zone_zoom`) | Canlı akışta 0 ms bloklama, ~1–4 kamera akıcı |
 | **`pro` (Yüksek Hassasiyet)** | 6–8+ çekirdek modern CPU / GPU, 16 GB RAM | Tüm 4 beyin + her kare `zone_zoom` + 2-yönlü TTA | 4–8+ kamera yüksek çözünürlüklü analiz |
+
+> Canlı görüntü en çok kameranın verdiği hızda akar (çoğu webcam 30 FPS). Yapay zekâ kamera başına saniyede 5 kez bakar (kurallar bu hızla ölçüldü); Intel ekran kartı daha hızlıysa ağlar onda çalışır. Kişi sayısına göre ölçülen hızlar: `GHOST DETECTION/VERIFICATION_REPORT.md`.
 
 ---
 

@@ -713,7 +713,7 @@ def run_training(datasets_filter: Optional[List[str]] = None, reuse_stgcn: bool 
         print(f"ST-GCN ONNX kaydedildi: {stgcn_onnx} ({stgcn_onnx.stat().st_size/1024:.0f} KB)", flush=True)
 
     # 2) Build compact non-overfitting 4-modality inputs with domain-invariant interaction features
-    from multimodal_head import append_interaction_features
+    from multimodal_head import FlatEnsemble, append_interaction_features
 
     emb_norm = embs / np.maximum(1e-6, np.linalg.norm(embs, axis=1, keepdims=True))
     tab_all = np.stack(
@@ -804,22 +804,20 @@ def run_training(datasets_filter: Optional[List[str]] = None, reuse_stgcn: bool 
     }
 
     bundle_path = ENGINE_DIR / "multimodal_ensemble.joblib"
-    joblib.dump(
-        {
-            "models": prod_models,
-            "weights": ens_weights,
-            "sc_e": sc_e_full,
-            "pca": pca_full,
-            "pca_weight": pca_weight,
-            "sc_t": sc_t_full,
-            "tab_features": list(TAB_FEATURE_NAMES),
-            "has_interactions": True,
-            "temperature": temp_info["temperature"],
-            "threshold": prod_thr,
-        },
-        str(bundle_path),
-        compress=3,
-    )
+    bundle = {
+        "models": prod_models,
+        "weights": ens_weights,
+        "sc_e": sc_e_full,
+        "pca": pca_full,
+        "pca_weight": pca_weight,
+        "sc_t": sc_t_full,
+        "tab_features": list(TAB_FEATURE_NAMES),
+        "has_interactions": True,
+        "temperature": temp_info["temperature"],
+        "threshold": prod_thr,
+    }
+    joblib.dump(bundle, str(bundle_path), compress=3)
+    FlatEnsemble.from_bundle(bundle).save(bundle_path.with_suffix(".npz"), bundle_path)
 
     meta_out = {
         "in_dim": int(512 + len(TAB_FEATURE_NAMES) + 1),

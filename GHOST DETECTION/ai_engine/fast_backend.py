@@ -15,12 +15,14 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
+from gpu_twin import graphics
 from native_accel import nms_boxes_fast
 from pipeline_utils import merge_tta_boxes
 
@@ -40,6 +42,7 @@ E2E_DET_COLS = 6
 E2E_POSE_COLS = 6 + 17 * 3
 # Upper bound on boxes kept per frame (crowds). YOLO26's end-to-end head emits at most 300 rows.
 MAX_PEOPLE = 300
+SAME_PERSON_IOU = 0.85  # two person boxes covering each other this much are one person
 
 
 def _is_e2e_output(raw: np.ndarray, task: str) -> bool:
@@ -300,6 +303,7 @@ class NativeYOLOModel:
         self._ov_compiled = None
         self._ov_req = None
         self._ov_lock = threading.Lock()
+        self._cache_dir = ""
         self._ort_session = None
         self._ort_input_name = ""
         self.input_h = int(target_imgsz) if target_imgsz else 320
@@ -320,7 +324,6 @@ class NativeYOLOModel:
             self.task = "detect"
 
         cores = inference_threads()
-        ov_device = os.environ.get("GHOST_OV_DEVICE", "CPU").strip().upper() or "CPU"
         ov_cfg: Dict[str, str] = {
             "PERFORMANCE_HINT": "LATENCY",
             "NUM_STREAMS": "1",
@@ -333,7 +336,7 @@ class NativeYOLOModel:
                 local_app = os.environ.get("PROGRAMDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
                 cache_base = str(Path(local_app) / "ghost_detection_ov_cache")
             Path(cache_base).mkdir(parents=True, exist_ok=True)
-            ov_cfg["CACHE_DIR"] = cache_base
+            ov_cfg["CACHE_DIR"] = self._cache_dir = cache_base
         except OSError:
             pass
 
@@ -354,21 +357,10 @@ class NativeYOLOModel:
             import openvino as ov
 
             core = ov.Core()
-            if self.artifact_path.is_dir():
-                xml_files = sorted(self.artifact_path.glob("*.xml"))
-                if not xml_files:
-                    raise FileNotFoundError(f"OpenVINO XML bulunamadi: {self.artifact_path}")
-                self.names = _parse_metadata_names(self.artifact_path / "metadata.yaml")
-                model = core.read_model(str(xml_files[0]))
-                self._reshape_input(model)
-            else:
-                # Dynamic ONNX loaded directly into OpenVINO and reshaped to target_imgsz!
-                ov_dir = _openvino_dir(self.artifact_path)
-                if ov_dir is not None:
-                    self.names = _parse_metadata_names(ov_dir[0] / "metadata.yaml")
-                model = core.read_model(str(self.artifact_path))
-                self._reshape_input(model)
-
+            ov_dir = (self.artifact_path, "") if self.artifact_path.is_dir() else _openvino_dir(self.artifact_path)
+            if ov_dir is not None:
+                self.names = _parse_metadata_names(ov_dir[0] / "metadata.yaml")
+            model = self._read_model(core)
             in_shape = model.inputs[0].partial_shape
             if len(in_shape) == 4 and in_shape[2].is_static and in_shape[3].is_static:
                 self.input_h = int(in_shape[2].get_length())
@@ -381,10 +373,7 @@ class NativeYOLOModel:
                     self.task = "pose"
                 elif len(o_sh) == 3 and o_sh[2].is_static and int(o_sh[2].get_length()) == E2E_POSE_COLS:
                     self.task = "pose"
-            try:
-                self._ov_compiled = core.compile_model(model, ov_device, ov_cfg)
-            except Exception:
-                self._ov_compiled = core.compile_model(model, "CPU", ov_cfg)
+            self._ov_compiled = core.compile_model(model, "CPU", ov_cfg)
             self._ov_req = self._ov_compiled.create_infer_request()
             # One silent warmup inference eliminates first-frame latency spike on live cameras
             try:
@@ -474,6 +463,18 @@ class NativeYOLOModel:
             else:
                 self.names = dict(DEFAULT_COCO_NAMES)
 
+    def _read_model(self, core: Any) -> Any:
+        """The OpenVINO IR, or a dynamic ONNX, at the input size of this network."""
+        path = self.artifact_path
+        if path.is_dir():
+            xml_files = sorted(path.glob("*.xml"))
+            if not xml_files:
+                raise FileNotFoundError(f"OpenVINO XML bulunamadi: {path}")
+            path = xml_files[0]
+        model = core.read_model(str(path))
+        self._reshape_input(model)
+        return model
+
     def _reshape_input(self, model: Any) -> None:
         if self.target_hw is not None:
             shape = [1, 3, self.target_hw[0], self.target_hw[1]]
@@ -497,12 +498,23 @@ class NativeYOLOModel:
 
     def _forward(self, blob: np.ndarray) -> List[np.ndarray]:
         if self._ov_compiled is not None and self._ov_req is not None:
+            twin = None
+            if graphics.on:
+                key = (str(self.artifact_path), self.target_hw or self.target_imgsz)
+                twin = graphics.twin(key, f"{self.artifact_path.stem} {self.input_w}", self._read_model, self._cache_dir)
+                outs = twin.answer(blob) if twin is not None else None
+                if outs is not None:
+                    return outs
+            t0 = time.perf_counter()
             with self._ov_lock:
                 self._ov_req.infer({0: blob})
-                return [
+                outs = [
                     np.asarray(self._ov_req.get_output_tensor(i).data).copy()
                     for i in range(len(self._ov_compiled.outputs))
                 ]
+            if twin is not None:
+                twin.processor_did(blob, outs, (time.perf_counter() - t0) * 1000.0)
+            return outs
         if self._ort_session is not None:
             outs = self._ort_session.run(None, {self._ort_input_name: blob})
             return [np.asarray(o) for o in outs]
@@ -663,6 +675,10 @@ class NativeYOLOModel:
         if det.shape[0] == 0:
             return NativeResult(_BoxesResult(np.zeros((0, 4)), np.zeros((0,)), np.zeros((0,))), self.names, (orig_h, orig_w))
         det = det[np.argsort(-det[:, 4], kind="stable")][:MAX_PEOPLE]
+        if self.task == "pose" and len(det) > 1:
+            # Now and then the NMS-free head reports one person twice (user's clip: 0.64 and 0.45, IoU 0.99). The second
+            # box counted as somebody standing in front of the first and silenced the crop-model note for 3 s.
+            det = det[nms_boxes_fast(det[:, :4], det[:, 4], iou_thr=SAME_PERSON_IOU)]
         boxes = det[:, :4].astype(np.float32).copy()
         boxes[:, [0, 2]] = np.clip((boxes[:, [0, 2]] - pad_x) / ratio, 0, orig_w)
         boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - pad_y) / ratio, 0, orig_h)

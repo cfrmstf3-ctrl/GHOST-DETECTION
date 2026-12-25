@@ -2,8 +2,8 @@
 
 - `discover_local_cameras()`: finds connected USB/webcam devices (Windows DirectShow/MSMF, Linux V4L2)
   in parallel with strict timeouts.
-- `probe_source()`: tests a user-pasted camera address (index, /dev/videoX, rtsp://..., or video file)
-  without interrupting existing running streams.
+- `probe_source()`: tests a user-pasted camera address (index, /dev/videoX, rtsp://..., or video file).
+- A camera the engine is already reading is never opened again: its reader answers for it.
 """
 
 from __future__ import annotations
@@ -14,9 +14,53 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
+import numpy as np
+
+# Cameras the engine has open: source -> its reader (camera_adapter.py). DirectShow keeps one object per camera and
+# process, so opening such a camera again and closing it stops the running one as well: the light goes off, the picture
+# stands still, and the reader may never return from the driver.
+_running: Dict[str, Any] = {}
+
+
+def next_picture(cap: cv2.VideoCapture) -> Tuple[bool, Optional[np.ndarray]]:
+    """`VideoCapture.read()` that tells the truth.
+
+    A DirectShow camera that delivers nothing (often so after the computer has slept) keeps `read()` waiting for a second.
+    Then it reports success and hands over whatever was in that piece of memory: pictures from hours ago. `retrieve()` says
+    that there was none."""
+    if not cap.grab():
+        return False, None
+    ok, frame = cap.retrieve()
+    return (True, frame) if ok and frame is not None else (False, None)
+
+
+def camera_started(reader: Any) -> None:
+    _running[reader.source] = reader
+
+
+def camera_stopped(reader: Any) -> None:
+    if _running.get(reader.source) is reader:
+        del _running[reader.source]
+
+
+def _picture_of_running(reader: Any, timeout_sec: float) -> Any:
+    """Current picture of a camera the engine is reading; None if it delivers none within the time."""
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        frame = reader.read() if reader.connected else None
+        if frame is not None or time.monotonic() >= deadline:
+            return frame
+        time.sleep(0.05)
+
+
+def _backends_beside_running() -> List[int]:
+    """Every backend numbers the cameras in its own order. While one is running, only the backend it runs on can tell
+    the others apart from it."""
+    used = [r.backend_api for r in list(_running.values()) if r.source.isdigit() and r.connected]
+    return used[:1] or local_camera_backends()
 
 
 def local_camera_backends() -> List[int]:
@@ -46,9 +90,11 @@ def _open_ffmpeg_with_timeout(src: str, timeout_sec: float) -> Any:
 
 
 def _probe_dshow_index(idx: int, timeout_sec: float = 1.5) -> bool:
+    reader = _running.get(str(idx))
+    if reader is not None:
+        return _picture_of_running(reader, timeout_sec) is not None
     t0 = time.perf_counter()
-    apis = [getattr(cv2, "CAP_DSHOW", 700), getattr(cv2, "CAP_MSMF", 1400), getattr(cv2, "CAP_ANY", 0)]
-    for api in apis:
+    for api in _backends_beside_running():
         cap = None
         try:
             cap = cv2.VideoCapture(idx, api)
@@ -144,13 +190,14 @@ def discover_local_cameras(max_index: int = 10, timeout_sec: float = 1.2) -> Lis
 
 
 def probe_source(source: str, timeout_sec: float = 3.0) -> Dict[str, Any]:
-    """Test a single source (webcam index, rtsp://..., or video file) strictly within `timeout_sec`.
-
-    Never modifies or disturbs active camera streams.
-    """
+    """Test a single source (webcam index, rtsp://..., or video file) strictly within `timeout_sec`."""
     src = str(source or "").strip()
     if not src:
         return {"ok": False, "error": "Goruntu gelmedi"}
+    reader = _running.get(src)
+    if reader is not None:
+        frame = _picture_of_running(reader, timeout_sec)
+        return {"ok": False, "error": "Goruntu gelmedi"} if frame is None else _encode_probe_ok(frame, src)
 
     result: Dict[str, Any] = {"ok": False, "error": "Goruntu gelmedi"}
 
@@ -160,17 +207,20 @@ def probe_source(source: str, timeout_sec: float = 3.0) -> Dict[str, Any]:
         try:
             if src.isdigit():
                 idx = int(src)
-                for api in (getattr(cv2, "CAP_DSHOW", 700), getattr(cv2, "CAP_MSMF", 1400), getattr(cv2, "CAP_ANY", 0)):
+                for api in _backends_beside_running():
                     if (time.perf_counter() - t0) >= timeout_sec:
                         break
                     cap = cv2.VideoCapture(idx, api)
                     if cap and cap.isOpened():
                         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                        ok, frame = cap.read()
-                        if ok and frame is not None and frame.size > 0:
-                            result.clear()
-                            result.update(_encode_probe_ok(frame, src))
-                            return
+                        until = time.perf_counter() + 2.5
+                        while time.perf_counter() < min(until, t0 + timeout_sec):
+                            ok, frame = next_picture(cap)
+                            if ok and frame.size > 0:
+                                result.clear()
+                                result.update(_encode_probe_ok(frame, src))
+                                return
+                            time.sleep(0.05)
                     if cap is not None:
                         cap.release()
                         cap = None

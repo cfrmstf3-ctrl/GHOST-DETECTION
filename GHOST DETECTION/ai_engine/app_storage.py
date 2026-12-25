@@ -24,7 +24,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from version import APP_VERSION, CONFIG_SCHEMA_VERSION
 
@@ -262,11 +262,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cameras_discovered": False,
     "source": "0",
     "camera_name": "Kamera 1",
+    "mirror_cameras": "",               # aynalanan kamera adlari, satir satir
     "model_path": "yolo26n-pose.pt",
     "mode": "pose",
     "sensitivity": 0.65,
     "sound_enabled": True,
     "save_face_crops": False,  # KVKK default: OFF
+    "graphics_boost": True,  # the networks may use the built-in Intel graphics chip (gpu_twin.py)
     "kvkk_blur_faces": True,   # KVKK default: ON — blur customer faces in Telegram/external alerts; keep original on local PC
     "tamper_alert_enabled": True,  # Alert when camera is covered, blacked out, or signal drops
     "auto_low_light": True,        # Adaptive gamma+CLAHE lift only when scene luminance is genuinely dark
@@ -331,14 +333,18 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
-    "ads_enabled": True,
+    "notify_suspects": True,  # Telegram gets every catch; False = only the alarms, the rest stays on the panel
+    "ads_enabled": True,                # the advertisement bar of the panel: every installation, also with a paid licence
     "ad_feed_url": "",
     "ad_iframe_url": "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html",
-    "ad_telegram_footer": "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin.",
+    "ad_telegram_footer": "",           # optional line under every Telegram alert
     "google_account_email": "",
     "google_account_name": "",
     "google_account_uid": "",
 }
+
+# Default of earlier versions, stored in their settings files; paid licences show advertisements too.
+_OLD_AD_FOOTER = "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin."
 
 _SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token")
 
@@ -425,6 +431,8 @@ class ConfigStore:
             elif k in _SECRET_FIELDS and f"{k}_dpapi" not in raw:
                 # Plaintext non-credential legacy value (e.g. "0")
                 cfg[k] = v
+        if cfg["ad_telegram_footer"] == _OLD_AD_FOOTER:
+            cfg["ad_telegram_footer"] = ""
         cfg["version"] = APP_VERSION
         cfg = self._sanitize_camera_config(cfg)
         return cfg
@@ -496,102 +504,90 @@ class ConfigStore:
 # ---------------------------------------------------------------------------
 # Optional Telegram Notifier (Body JPEG ONLY — NEVER Face JPEG, Non-Blocking)
 # ---------------------------------------------------------------------------
+TELEGRAM_RETRY_SEC = (3.0, 12.0)  # waits before the second and third try
+
+
 def send_telegram_alert_async(
     bot_token: str,
     chat_id: str,
     event: Dict[str, Any],
-    body_image_path: Optional[Path] = None,
+    video_path: Optional[Path] = None,
     logger: Optional[logging.Logger] = None,
     ad_footer: str = "",
     reply_markup: str = "",
-) -> None:
+    hint: str = "",
+) -> Optional[threading.Thread]:
+    """One message per alert: the evidence video with its buttons. Only without a usable clip is it a text message.
+
+    A lost connection or "too many messages" (alerts in quick succession) is tried again; a refusal is not."""
     tok = str(bot_token or "").strip()
     cid = str(chat_id or "").strip()
     if not tok or not cid:
-        return
+        return None
 
+    sure = str(event.get("level", "alarm")) != "suspect"
     caption = (
-        f"🚨 Ghost Detection v{APP_VERSION} Alarm\n"
+        f"{'🚨' if sure else '🟡'} Ghost Detection v{APP_VERSION} {'Alarm' if sure else 'Şüpheli hareket (kesin değil)'}\n"
         f"Saat: {event.get('timestamp', '')}\n"
         f"Kamera: {event.get('camera_name', '')}\n"
         f"Güven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
     )
+    if hint:
+        caption += f"\n\nℹ️ {hint}"
     if str(ad_footer or "").strip():
         caption += f"\n\n{str(ad_footer).strip()[:160]}"
 
-    def _worker() -> None:
-        try:
-            import requests
+    def _send_video(requests: Any) -> Any:
+        form: Dict[str, Any] = {"chat_id": cid, "caption": caption, "supports_streaming": "true"}
+        if reply_markup:
+            form["reply_markup"] = reply_markup
+        with video_path.open("rb") as fh:
+            return requests.post(
+                f"https://api.telegram.org/bot{tok}/sendVideo", data=form,
+                files={"video": (video_path.name, fh, "video/mp4")}, timeout=30.0,
+            )
 
-            if body_image_path is not None and body_image_path.is_file():
-                url = f"https://api.telegram.org/bot{tok}/sendPhoto"
-                form_data: Dict[str, Any] = {"chat_id": cid, "caption": caption}
-                if reply_markup:
-                    form_data["reply_markup"] = reply_markup
-                with body_image_path.open("rb") as fh:
-                    resp = requests.post(
-                        url,
-                        data=form_data,
-                        files={"photo": (body_image_path.name, fh, "image/jpeg")},
-                        timeout=6.0,
-                    )
-            else:
-                url = f"https://api.telegram.org/bot{tok}/sendMessage"
-                payload: Dict[str, Any] = {"chat_id": cid, "text": caption}
-                if reply_markup:
-                    payload["reply_markup"] = reply_markup
-                resp = requests.post(url, json=payload, timeout=6.0)
-            if resp.status_code >= 400 and logger is not None:
-                logger.warning("Telegram bildirimi reddedildi (HTTP %s)", resp.status_code)
-        except (OSError, ValueError, ImportError) as exc:
+    def _send_text(requests: Any) -> Any:
+        payload: Dict[str, Any] = {"chat_id": cid, "text": caption + "\n\n(Video gönderilemedi; panelden izleyin.)"}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", json=payload, timeout=8.0)
+
+    def _delivered(send: Callable[[Any], Any], requests: Any) -> bool:
+        for wait in (*TELEGRAM_RETRY_SEC, None):
+            try:
+                resp = send(requests)
+                if resp.status_code < 400:
+                    return True
+                problem = f"HTTP {resp.status_code}"
+                if resp.status_code == 429:
+                    asked = (resp.json().get("parameters") or {}).get("retry_after", 0)
+                    wait = None if wait is None else min(60.0, max(wait, float(asked)))
+                elif resp.status_code < 500:
+                    wait = None  # refused: the same message would be refused again
+            except (OSError, ValueError) as exc:
+                problem = redact_secrets(str(exc))
             if logger is not None:
-                logger.warning("Telegram bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
-
-    threading.Thread(target=_worker, daemon=True).start()
-
-
-def send_telegram_video_async(
-    bot_token: str,
-    chat_id: str,
-    event: Dict[str, Any],
-    video_path: Path,
-    logger: Optional[logging.Logger] = None,
-    reply_markup: str = "",
-) -> None:
-    """Send the finished 10-second evidence MP4 clip to Telegram asynchronously."""
-    tok = str(bot_token or "").strip()
-    cid = str(chat_id or "").strip()
-    if not tok or not cid or not video_path.is_file():
-        return
-
-    caption = (
-        f"🎬 Ghost Detection v{APP_VERSION} Olay Klibi\n"
-        f"Saat: {event.get('timestamp', '')} | Kamera: {event.get('camera_name', '')}\n"
-        f"Güven: %{event.get('confidence', 0)} | {event.get('reason', '')}"
-    )
+                logger.warning("Telegram bildirimi gonderilemedi (%s)%s", problem, "" if wait is None else f", {wait:.0f} sn sonra yeniden")
+            if wait is None:
+                return False
+            time.sleep(wait)
+        return False
 
     def _worker() -> None:
         try:
             import requests
-
-            url = f"https://api.telegram.org/bot{tok}/sendVideo"
-            form_data: Dict[str, Any] = {"chat_id": cid, "caption": caption, "supports_streaming": "true"}
-            if reply_markup:
-                form_data["reply_markup"] = reply_markup
-            with video_path.open("rb") as fh:
-                resp = requests.post(
-                    url,
-                    data=form_data,
-                    files={"video": (video_path.name, fh, "video/mp4")},
-                    timeout=20.0,
-                )
-            if resp.status_code >= 400 and logger is not None:
-                logger.warning("Telegram video klibi reddedildi (HTTP %s)", resp.status_code)
-        except (OSError, ValueError, ImportError) as exc:
+        except ImportError as exc:
             if logger is not None:
-                logger.warning("Telegram video klibi gonderilemedi: %s", redact_secrets(str(exc)))
+                logger.warning("Telegram bildirimi gonderilemedi: %s", exc)
+            return
+        if video_path is not None and video_path.is_file() and _delivered(_send_video, requests):
+            return
+        _delivered(_send_text, requests)
 
-    threading.Thread(target=_worker, daemon=True).start()
+    th = threading.Thread(target=_worker, daemon=True)
+    th.start()
+    return th
 
 
 def send_telegram_tamper_async(

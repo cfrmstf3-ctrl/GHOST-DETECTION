@@ -157,7 +157,8 @@
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
             <button class="btn btn-primary btn-sm" id="btnShelfSave">Bölgeyi kaydet</button>
             <button class="btn btn-ghost btn-sm" id="btnShelfUndo">Son noktayı sil</button>
-            <button class="btn btn-ghost btn-sm" id="btnShelfReset">Temizle</button>
+            <button class="btn btn-danger btn-sm" id="btnShelfReset">Bu bölgeyi sil</button>
+            <button class="btn btn-ghost btn-sm" id="btnShelfClearAll">Tüm çizimleri sil</button>
             <button class="btn btn-ghost btn-sm" id="btnShelfRefresh">Görüntüyü yenile</button>
             <span class="card-sub" id="shelfPtsInfo">0 nokta</span>
           </div>
@@ -176,7 +177,7 @@
       <div class="card-head">
         <div>
           <h2 class="card-title">Telegram Bildirim &amp; Komuta Merkezi</h2>
-          <div class="card-sub">Anlık fotoğraf, 10 sn MP4 klip ve etkileşimli butonlar (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) tamamen ücretsiz Telegram üzerinden çalışır. Port açmanız gerekmez.</div>
+          <div class="card-sub">Her alarmda olayın videosu ve etkileşimli butonlar (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) tamamen ücretsiz Telegram üzerinden çalışır. Port açmanız gerekmez.</div>
         </div>
         <span class="pill" id="wTgBadge">Bağlantı bekleniyor</span>
       </div>
@@ -204,7 +205,7 @@
 
         <label style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);cursor:pointer">
           <input type="checkbox" id="wKvkkBlur" checked style="width:18px;height:18px">
-          <span style="font-size:0.9rem"><b>KVKK Yüz Bulanıklaştırma (Önerilen):</b> Telegram'a gönderilen fotoğraf ve 10 sn kliplerde müşteri yüzlerini otomatik bulanıklaştır. Orijinal net kanıt yalnızca bu mağaza bilgisayarında saklanır.</span>
+          <span style="font-size:0.9rem"><b>KVKK Yüz Bulanıklaştırma (Önerilen):</b> Telegram'a gönderilen videolarda müşteri yüzlerini otomatik bulanıklaştır. Orijinal net kanıt yalnızca bu mağaza bilgisayarında saklanır.</span>
         </label>
 
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -486,15 +487,13 @@
     /* ---------- Step 4: shelf zones ---------- */
     let shelfCams = [], shelfSaved = {}, zonesSaved = {}, shelfCur = '', shelfPts = [], zoneKind = 'exclude';
     const ZONE_LABEL = { exclude: 'Yasak/Personel', shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış' };
-    function savedPoly(cam, kind) {
-      if (kind === 'shelf') {
-        const v = shelfSaved[cam];
-        if (Array.isArray(v) && Array.isArray(v[0])) return v.map(p => [p[0], p[1]]);
-        if (Array.isArray(v) && v.length === 4) return [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]];
-        return [];
-      }
-      const polys = ((zonesSaved[cam] || {})[kind]) || [];
-      return polys.length ? polys[0].map(p => [p[0], p[1]]) : [];
+    // Every saved polygon of one kind (a camera can have several shelf runs).
+    function savedPolys(cam, kind) {
+      if (kind !== 'shelf') return ((zonesSaved[cam] || {})[kind]) || [];
+      const v = shelfSaved[cam];
+      if (!Array.isArray(v) || !v.length) return [];
+      if (!Array.isArray(v[0])) return v.length === 4 ? [[[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]]] : [];
+      return Array.isArray(v[0][0]) ? v : [v];
     }
     document.querySelectorAll('[data-zone-kind]').forEach(b => {
       b.onclick = () => {
@@ -502,7 +501,7 @@
         document.querySelectorAll('[data-zone-kind]').forEach(x => {
           x.classList.toggle('selected', x === b); x.setAttribute('aria-checked', x === b ? 'true' : 'false');
         });
-        shelfPts = savedPoly(shelfCur, zoneKind);
+        shelfPts = [];
         drawShelf();
       };
     });
@@ -519,20 +518,20 @@
       $('shelfCamList').innerHTML = shelfCams.length ? shelfCams.map(n => `
         <button type="button" class="sector-card ${n === shelfCur ? 'selected' : ''}" data-cam="${esc(n)}" style="width:100%;margin-bottom:6px">
           <div style="font-weight:600">${esc(n)}</div>
-          <div class="card-sub">${['exclude', 'shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPoly(n, k).length ? 'var' : 'yok'}`).join(' · ')}</div>
+          <div class="card-sub">${['exclude', 'shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPolys(n, k).length ? 'var' : 'yok'}`).join(' · ')}</div>
         </button>`).join('') : '<div class="card-sub">Bağlı kamera yok.</div>';
       $('shelfCamList').querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => selectShelfCam(b.dataset.cam); });
     }
     function selectShelfCam(name) {
       shelfCur = name;
-      shelfPts = savedPoly(name, zoneKind);
+      shelfPts = [];
       renderShelfList();
       refreshShelfImage();
     }
     function refreshShelfImage() {
       if (!shelfCur) return;
       $('shelfImg').onload = drawShelf;
-      $('shelfImg').src = `/snapshot.jpg?camera=${encodeURIComponent(shelfCur)}&t=${Date.now()}`;
+      $('shelfImg').src = `/snapshot.jpg?clean=1&camera=${encodeURIComponent(shelfCur)}&t=${Date.now()}`;
     }
     function drawShelf() {
       const cv = $('shelfCanvas'), st = $('shelfStage'), img = $('shelfImg');
@@ -541,8 +540,21 @@
       cv.width = st.clientWidth; cv.height = st.clientHeight;
       const ctx = cv.getContext('2d');
       ctx.clearRect(0, 0, cv.width, cv.height);
-      if (!shelfPts.length) { $('shelfPtsInfo').textContent = '0 nokta'; return; }
-      const col = { exclude: [168, 85, 247], shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] }[zoneKind] || [217, 162, 27];
+      const COL = { exclude: [168, 85, 247], shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] };
+      Object.keys(COL).forEach(k => savedPolys(shelfCur, k).forEach(poly => {
+        if (k === zoneKind && shelfPts.length) return; // being redrawn: saving replaces it
+        ctx.strokeStyle = `rgba(${COL[k]},${k === zoneKind ? 1 : 0.55})`; ctx.fillStyle = `rgba(${COL[k]},0.12)`; ctx.lineWidth = 2;
+        ctx.beginPath();
+        poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * cv.width, y * cv.height) : ctx.moveTo(x * cv.width, y * cv.height)));
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = '12px "Segoe UI", sans-serif';
+        ctx.fillText(ZONE_LABEL[k], poly[0][0] * cv.width + 6, Math.max(14, poly[0][1] * cv.height - 6));
+      }));
+      const has = savedPolys(shelfCur, zoneKind).length;
+      $('btnShelfReset').disabled = !has && !shelfPts.length;
+      $('btnShelfClearAll').disabled = !Object.keys(COL).some(k => savedPolys(shelfCur, k).length);
+      if (!shelfPts.length) { $('shelfPtsInfo').textContent = has ? 'Kayıtlı çizim var. Yeniden çizmek için köşelere tıklayın.' : 'Çizim yok. Köşelere tıklayın.'; return; }
+      const col = COL[zoneKind];
       ctx.strokeStyle = `rgb(${col})`; ctx.fillStyle = `rgba(${col},0.18)`; ctx.lineWidth = 2;
       ctx.beginPath();
       shelfPts.forEach(([x, y], i) => { const px = x * cv.width, py = y * cv.height; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
@@ -560,7 +572,24 @@
     });
     window.addEventListener('resize', () => { if ($('step4').style.display !== 'none') drawShelf(); });
     $('btnShelfUndo').onclick = () => { shelfPts.pop(); drawShelf(); };
-    $('btnShelfReset').onclick = () => { shelfPts = []; drawShelf(); };
+    async function deleteZones(kinds) {
+      for (const k of kinds) {
+        const r = k === 'shelf'
+          ? await postJson('/shelf/clear', { camera_name: shelfCur })
+          : await postJson('/zones', { camera_name: shelfCur, kind: k, polygons: [] });
+        if (!r.data.ok) { banner('step4Msg', 'error', r.data.error || 'Çizim silinemedi.'); return; }
+        if (k === 'shelf') shelfSaved = r.data.shelves || {}; else zonesSaved = r.data.zones || {};
+      }
+      shelfPts = [];
+      banner('step4Msg', '', '');
+      renderShelfList();
+      drawShelf();
+      toast(`${shelfCur}: çizim silindi.`);
+    }
+    $('btnShelfReset').onclick = () => {
+      if (savedPolys(shelfCur, zoneKind).length) deleteZones([zoneKind]); else { shelfPts = []; drawShelf(); }
+    };
+    $('btnShelfClearAll').onclick = () => deleteZones(['shelf', 'exclude', 'cashier', 'exit'].filter(k => savedPolys(shelfCur, k).length));
     $('btnShelfRefresh').onclick = refreshShelfImage;
     $('btnShelfSave').onclick = async () => {
       if (shelfPts.length < 3) { banner('step4Msg', 'error', 'Bölgenin köşelerine en az 3 nokta koyun.'); return; }
@@ -571,8 +600,9 @@
       banner('step4Msg', '', '');
       if (zoneKind === 'shelf') shelfSaved = r.data.shelves || shelfSaved; else zonesSaved = r.data.zones || zonesSaved;
       toast(`${shelfCur} için ${ZONE_LABEL[zoneKind].toLowerCase()} bölgesi kaydedildi.`);
-      const next = zoneKind === 'shelf' ? shelfCams.find(n => !savedPoly(n, 'shelf').length) : null;
-      next ? selectShelfCam(next) : renderShelfList();
+      shelfPts = [];
+      renderShelfList();
+      drawShelf();
     };
     // Raf/bölge çizimi isteğe bağlıdır; çizmeden devam edilirse tüm kamera görüntüsü otomatik izlenir.
     $('btnStep4Next').onclick = $('btnStep4Skip').onclick = () => {

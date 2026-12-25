@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from gpu_twin import graphics
 from system_setup import get_local_lan_ip
 from version import APP_VERSION
 
@@ -139,6 +140,17 @@ def build_service_health(
             "remedy": "Eski klipleri temizleyin (KVKK Temizlik) veya diskte en az 5 GB yer açın.",
         })
 
+    if st.get("too_slow"):
+        hw = st.get("hardware_telemetry") or {}
+        warnings.append({
+            "severity": "warn",
+            "component": "speed",
+            "title": "Bilgisayar yetişemiyor",
+            "cause": "Yapay zekâ görüntüye yeterince sık bakamıyor, hırsızlık kaçabilir. "
+                     f"İşlemci %{float(hw.get('cpu_pct') or 0):.0f}, bellek %{float(hw.get('ram_pct') or 0):.0f} dolu.",
+            "remedy": "Açık oyunları ve ağır programları kapatın. Sürerse kamera sayısını azaltın.",
+        })
+
     t_st = tunnel_status or {}
     if config.get("cloudflare_tunnel_enabled", True) and not t_st.get("running"):
         warnings.append({
@@ -163,7 +175,8 @@ def build_service_health(
         "uptime_sec": int(max(0.0, time.time() - started_ts)) if started_ts > 0 else 0,
         "model": {
             "loaded": model_loaded,
-            "backend": str(st.get("inference_backend", "")),
+            "backend": str(st.get("infer_backend", "")),
+            "graphics_chip": graphics.in_use(),
             "model_name": str(st.get("model_name", "")),
             "stgcn_backend": str(st.get("stgcn_backend", "")),
             "temporal_backend": str(st.get("temporal_backend", "")),
@@ -199,7 +212,7 @@ def run_step_by_step_diagnostics(
     layers = []
     if model_ok:
         st_m = detector.stats
-        layers.append(f"YOLO ({st_m.get('inference_backend', 'openvino')})")
+        layers.append(f"YOLO ({st_m.get('infer_backend', 'openvino')})")
         if st_m.get("stgcn_loaded"):
             layers.append(f"ST-GCN ({st_m.get('stgcn_backend', 'onnx+graph')})")
         if st_m.get("temporal_loaded"):

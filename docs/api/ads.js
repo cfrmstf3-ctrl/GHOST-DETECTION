@@ -1,7 +1,7 @@
 /**
  * Ghost Detection Pro — Central Remote Ad & Sponsor Feed (Vercel Serverless).
  *
- * All free/trial desktop installations fetch this endpoint (or Firebase Firestore
+ * All desktop installations fetch this endpoint (or Firebase Firestore
  * `ghost-detection-2413b` -> `ads/active`) so you can rotate real sponsors, affiliate
  * banners, or hosted iframe ad-network tags WITHOUT rebuilding the .exe!
  *
@@ -13,7 +13,7 @@
  *   AD_URL             = "https://..."
  *   AD_IMAGE_URL       = "https://..."
  *   AD_IFRAME_URL      = "https://your-domain.vercel.app/ad-frame.html"
- *   AD_TELEGRAM_FOOTER = "Ghost Detection Ucretsiz Surum • PRO: https://..."
+ *   AD_TELEGRAM_FOOTER = "Kisa not"
  */
 export default function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -25,17 +25,16 @@ export default function handler(req, res) {
     updated_at: new Date().toISOString(),
     rotate_seconds: Number(process.env.AD_ROTATE_SECONDS || 45),
     telegram_footer:
-      process.env.AD_TELEGRAM_FOOTER ||
-      "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO & Sınırsız Kamera için yükseltin.",
+      process.env.AD_TELEGRAM_FOOTER || "",
     campaigns: [
       {
         id: process.env.AD_CAMPAIGN_ID || "ghost-pro-launch",
         mode,
         badge: process.env.AD_BADGE || "SPONSOR",
-        title: process.env.AD_TITLE || "Ghost Detection PRO — Reklamsız & Sınırsız Kamera",
+        title: process.env.AD_TITLE || "Ghost Detection PRO — Daha Fazla Kamera",
         text:
           process.env.AD_TEXT ||
-          "Sınırsız IP kamera, 7/24 öncelikli destek ve reklamsız yönetim paneli için hemen PRO’ya geçin.",
+          "Daha fazla IP kamera ve öncelikli destek için PRO’ya geçin.",
         cta: process.env.AD_CTA || "PRO’ya Geç",
         url: process.env.AD_URL || "https://github.com/cfrmstf3-ctrl/GHOST-DETECTION",
         image_url: process.env.AD_IMAGE_URL || "",

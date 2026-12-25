@@ -201,9 +201,10 @@ class EdgeOpsScheduler:
 
         day_cases = [c for c in (cases or []) if str(c.get("created_str", "")).startswith(target_day)]
         headline = (
-            f"Bugün {total} şüpheli hareket incelendi, {confirmed} vaka önlendi"
-            + (f", {false_alarms} yanlış alarm elendi" if false_alarms else "")
-            + (f", en yoğun alarm saati {peak_window}." if total > 0 else ".")
+            f"Bugün {total} uyarı geldi, {confirmed} vaka doğrulandı"
+            + (f", {false_alarms} yanlış alarm" if false_alarms else "")
+            + (f", {pending} tanesi hâlâ bekliyor" if pending else "")
+            + (f", en yoğun saat {peak_window}." if total > 0 else ".")
         )
         return {
             "date": target_day,

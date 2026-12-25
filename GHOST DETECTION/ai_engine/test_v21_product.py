@@ -26,6 +26,9 @@ import time
 
 import numpy as np
 
+# Also when run directly: without this the verdict test below wrote a fake 'confirmed' case into the installed program.
+os.environ.setdefault("GHOST_DATA_DIR", tempfile.mkdtemp(prefix="ghost_test_data_"))
+
 ENGINE_DIR = Path(__file__).resolve().parent
 APP_ROOT = ENGINE_DIR.parent
 sys.path.insert(0, str(ENGINE_DIR))
@@ -98,7 +101,8 @@ def test_persistent_config_and_partial_merge() -> None:
 
 
 def test_kvkk_face_crop_default_off_and_feedback_audit() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    # On a busy PC the clip of the alert may still be written when the test is over
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         alerts_dir = Path(td) / "alerts"
         cfg = DetectorConfig(alerts_dir=str(alerts_dir), save_face_crops=False)
         det = ShopliftingDetector(cfg)
@@ -116,6 +120,7 @@ def test_kvkk_face_crop_default_off_and_feedback_audit() -> None:
             # Verify feedback persists Windows username + UTC timestamp in alerts.db
             fb = det.record_alert_feedback(ev["id"], "confirmed")
             assert fb is not None and fb["feedback_user"] and fb["feedback_utc"].endswith("Z")
+            assert "ProgramData" not in str(det.calibrator.log_path), "tests must not touch the installed program's data"
             conn = sqlite3.connect(str(alerts_dir / "alerts.db"))
             row = conn.execute("SELECT status, feedback_user, feedback_utc FROM alerts WHERE id = ?", (ev["id"],)).fetchone()
             conn.close()
@@ -192,6 +197,11 @@ def test_embedded_runtime_clean_path_and_api_auth() -> None:
             # Tokened requests MUST return 200
             r_al = requests.get(f"{base}/alerts", headers=hdrs, timeout=1.0)
             assert r_al.status_code == 200 and "alerts" in r_al.json()
+
+            # Grid tiles need the token like every camera picture; an unknown camera has no picture
+            tile = f"{base}/camera_tile.jpg?camera=yok"
+            assert requests.get(tile, timeout=1.0).status_code == 401
+            assert requests.get(tile, headers=hdrs, timeout=1.0).status_code == 204
 
             # Partial /config merge must preserve cooldown_seconds (20.0)
             r_cfg = requests.post(

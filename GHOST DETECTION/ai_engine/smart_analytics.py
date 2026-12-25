@@ -410,6 +410,12 @@ def render_dual_hand_zooms(
     for i, (side_key, tag, w_idx, e_idx, fb_x, fb_y) in enumerate(hand_specs):
         proj = _project_palm_center(kps, confs, w_idx, e_idx, min_conf=0.14)
         locked = proj is not None
+        key = (int(track_id), side_key)
+        if locked:
+            _HAND_SEEN[key] = t_now
+        elif not 0.0 <= t_now - _HAND_SEEN.get(key, -1e9) <= HAND_HOLD_SEC:
+            _HAND_SEEN.pop(key, None)
+            continue  # hand not visible: no inset, instead of enlarging a guessed spot of the body
         if proj is not None:
             raw_cx, raw_cy, flen = proj
             # Tight magnification scaled directly to forearm length when available
@@ -456,6 +462,8 @@ def render_dual_hand_zooms(
         cv2.putText(annotated, badge, (px + 6, py + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.36, color, 1, cv2.LINE_AA)
 
 
+_HAND_SEEN: Dict[Tuple[int, str], float] = {}  # (track, side) -> last time that hand was located
+HAND_HOLD_SEC = 1.0  # keep an inset this long when the hand is briefly lost, so it does not flicker
 _ZOOM_TARGET = {"tid": None, "since": 0.0}
 ZOOM_SWITCH_SEC = 1.5  # an equally ranked, larger person takes the hand insets only after this long
 
@@ -550,6 +558,7 @@ class _FallTrackState:
     still_since: float = 0.0
     last_alert_at: float = -1e9
     is_fallen: bool = False
+    lying_seen_at: float = -1e9  # last time shoulders AND hips were visible and the torso was lying
 
 
 def torso_tilt_deg(kps: Optional[np.ndarray], confs: Optional[np.ndarray], min_conf: float = 0.30) -> Optional[float]:
@@ -585,6 +594,10 @@ class FallDetector:
       * `ignore_bottom_edge`: a box cut off by the bottom of the frame (person close to the camera) gets
         wide without falling; such boxes cannot start a fall.
       * `require_standing_baseline`: only a person seen upright before can fall.
+      * `require_visible_torso`: hidden hips are no evidence of lying. Someone sitting at a desk or counter in
+        front of the camera shows only head and shoulders: a wide box, and once "fallen" for the old rule.
+      * `max_head_height`: the head must end up within this share of the standing height above the box bottom;
+        a person crouching at a low shelf keeps the head well above the floor.
     """
 
     def __init__(
@@ -596,6 +609,8 @@ class FallDetector:
         min_torso_tilt: Optional[float] = None,
         ignore_bottom_edge: bool = False,
         require_standing_baseline: bool = False,
+        require_visible_torso: bool = False,
+        max_head_height: Optional[float] = None,
     ) -> None:
         self.still_confirm_sec = float(still_confirm_sec)
         self.cooldown_sec = float(cooldown_sec)
@@ -604,6 +619,8 @@ class FallDetector:
         self.min_torso_tilt = min_torso_tilt
         self.ignore_bottom_edge = bool(ignore_bottom_edge)
         self.require_standing_baseline = bool(require_standing_baseline)
+        self.require_visible_torso = bool(require_visible_torso)
+        self.max_head_height = max_head_height
         self._tracks: Dict[int, _FallTrackState] = {}
 
     def prune(self, active_ids: set) -> None:
@@ -686,7 +703,8 @@ class FallDetector:
                     st.still_anchor = (cx, cy)
                     st.still_since = now
             still_sec = max(0.0, now - st.still_since)
-            if still_sec >= self.still_confirm_sec and self._torso_lying(kps, confs):
+            head_low = self.max_head_height is None or (y2 - head_y) <= self.max_head_height * ref_h
+            if still_sec >= self.still_confirm_sec and head_low and self._torso_lying(st, now, kps, confs):
                 st.is_fallen = True
                 if (now - st.last_alert_at) >= self.cooldown_sec:
                     st.last_alert_at = now
@@ -708,11 +726,18 @@ class FallDetector:
         lowest = max((b for ts, b in st.bottom_hist if now - ts <= 1.6), default=y2)
         return (lowest - float(y2)) > self.max_bottom_rise * ref_h
 
-    def _torso_lying(self, kps: Optional[np.ndarray], confs: Optional[np.ndarray]) -> bool:
+    def _torso_lying(
+        self, st: _FallTrackState, now: float, kps: Optional[np.ndarray], confs: Optional[np.ndarray]
+    ) -> bool:
         if self.min_torso_tilt is None:
             return True
         tilt = torso_tilt_deg(kps, confs)
-        return tilt is None or tilt >= self.min_torso_tilt
+        if tilt is None:  # hidden this frame: rely on what was visible a moment ago
+            return not self.require_visible_torso or (now - st.lying_seen_at) <= 2.0
+        if tilt >= self.min_torso_tilt:
+            st.lying_seen_at = now
+            return True
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -857,8 +882,30 @@ def enhance_low_light_if_needed(
     return lifted, True, mean_luma
 
 
+def same_place(scene: np.ndarray, dark: np.ndarray) -> float:
+    """How well the outlines in a dark picture go with those of the place in the light (both small and grey), -1 to 1.
+
+    With the lamps off some light is always left, and the shelves still show. Behind a hand, a cloth or tape they do not."""
+    text = cv2.dilate(dark, np.ones((5, 5), np.uint8)) >= 40.0  # what a camera writes into its picture shows through any cover
+    if text.all():
+        return 0.0
+
+    def outlines(grey: np.ndarray) -> np.ndarray:
+        grey = np.where(text, grey[~text].mean(), grey).astype(np.float32)
+        edge = cv2.GaussianBlur(grey, (0, 0), 1.0) - cv2.GaussianBlur(grey, (0, 0), 5.0)
+        return np.where(text, 0.0, edge / (np.sqrt(cv2.GaussianBlur(edge * edge, (0, 0), 8.0)) + 0.05))
+
+    a, b = outlines(scene), outlines(dark)
+    return float((a * b).sum() / math.sqrt(float((a * a).sum() * (b * b).sum()) + 1e-9))
+
+
 class CameraHealthGuard:
-    """Detects camera sabotage (lens blackout, spray/cloth cover) and prolonged signal loss."""
+    """Detects camera sabotage (lens blackout, spray/cloth cover) and prolonged signal loss. Lamps switched off are no
+    sabotage, and whatever makes the picture dark is told once, not every few minutes until morning."""
+
+    LAMPS_OFF = 0.45  # `same_place` above this: the place is still there, only dark
+    SCENE_SEC = 8.0  # the place is remembered as an average over so long: a hand on its way to the lens leaves no trace
+    OVER_SEC = 5.0  # good pictures for so long end a blackout
 
     def __init__(
         self,
@@ -883,6 +930,12 @@ class CameraHealthGuard:
                 "last_luma": 128.0,
                 "last_std": 40.0,
                 "last_lap": 100.0,
+                "scene": None,  # the place in the light
+                "scene_ts": 0.0,
+                "dark": None,  # sum of the dark pictures ...
+                "looks": 0,  # ... and how many they are
+                "told": False,  # this blackout is reported, or known to be harmless
+                "good_since": None,
             },
         )
 
@@ -916,14 +969,32 @@ class CameraHealthGuard:
             st["last_ok_ts"] = t
             st["tamper_since"] = 0.0
             st["tamper_kind"] = ""
+            st["dark"], st["looks"] = None, 0
+            if st["good_since"] is None or t < st["good_since"]:
+                st["good_since"] = t
+            if t - st["good_since"] >= self.OVER_SEC:
+                st["told"] = False
+            grey = gray.astype(np.float32)
+            share = 1.0 - math.exp(-max(0.0, t - st["scene_ts"]) / self.SCENE_SEC)
+            st["scene"] = grey if st["scene"] is None else st["scene"] + share * (grey - st["scene"])
+            st["scene_ts"] = t
             return None
 
+        st["good_since"] = None
+        if kind == "blackout" and not st["told"]:
+            # Between black and nearly black every fraction counts: averaged before rounding, and over all looks.
+            whole = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+            grey = cv2.resize(whole.astype(np.float32), (128, 72), interpolation=cv2.INTER_AREA)
+            st["dark"], st["looks"] = grey if st["dark"] is None else st["dark"] + grey, st["looks"] + 1
         if st["tamper_since"] <= 0.0:
             st["tamper_since"] = t
             st["tamper_kind"] = kind
             return None
 
-        if (t - st["tamper_since"]) >= self.sustain_sec and (t - st["last_alert_ts"]) >= self.cooldown_sec:
+        if (t - st["tamper_since"]) >= self.sustain_sec and not st["told"] and (t - st["last_alert_ts"]) >= self.cooldown_sec:
+            st["told"] = True
+            if kind == "blackout" and st["scene"] is not None and same_place(st["scene"], st["dark"] / st["looks"]) >= self.LAMPS_OFF:
+                return None
             st["last_alert_ts"] = t
             return {
                 "camera_name": camera_name,

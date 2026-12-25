@@ -11,8 +11,12 @@ import logging
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 import pytest
+
+# Tests must never write into the data of the program installed on the same PC (%ProgramData%\\Ghost Detection).
+os.environ.setdefault("GHOST_DATA_DIR", tempfile.mkdtemp(prefix="ghost_test_data_"))
 
 ENGINE_DIR = Path(__file__).resolve().parent
 APP_ROOT = ENGINE_DIR.parent
@@ -22,6 +26,9 @@ _RELEASE_ARTIFACTS = (
     "temporal_action_model_int8.onnx",
     "temporal_action_model_v3_int8.onnx",
     "multimodal_ensemble.joblib",
+    "multimodal_ensemble.npz",
+    "hand_state.onnx",
+    "hand_state.npz",
     "ghost_native_core.dll",
     "shoplifting_model_openvino_model/shoplifting_model.xml",
 )
@@ -50,6 +57,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reason = _skip_reason(item.name)
         if reason:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_camera(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Testler, çalıştıkları bilgisayarın kamerasını hiçbir koşulda açamaz (numarayla açılan kaynak yerel kameradır).
+
+    Gerçek kamera araması yalnız `python test_v21_fast_rule.py` ile, yani sürüm kabulünde denenir.
+    """
+    import cv2
+
+    real = cv2.VideoCapture
+    monkeypatch.setattr(
+        cv2, "VideoCapture", lambda source=-1, *args: real() if isinstance(source, int) else real(source, *args)
+    )
 
 
 _exit_status: int | None = None

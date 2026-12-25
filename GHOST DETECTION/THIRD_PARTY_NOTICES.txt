@@ -11,7 +11,8 @@ Ghost Detection Pro v2.1.0 — Third-Party Licenses & Notices
     for offline model training/export only.
   * IMPORTANT LEGAL RISK: No commercial Ultralytics Enterprise License has been purchased.
     Pre-exported OpenVINO/ONNX weights derived from Ultralytics YOLO architectures or
-    trained via Ultralytics tooling may still carry AGPL-3.0 derivative-work obligations
+    trained via Ultralytics tooling (this includes ai_engine\hand_state.onnx, whose first
+    layers are those of YOLOv8n-pose) may still carry AGPL-3.0 derivative-work obligations
     under Ultralytics' license interpretation. Before commercial resale/distribution,
     obtain independent legal review, train/export with a clean Apache-2.0/MIT detector
     backbone, or acquire an official Ultralytics commercial license.

@@ -102,6 +102,7 @@ class Auditor:
             work = cv2.resize(frame, (960, int(h * 960 / w))) if w > 960 else frame
             self.det._analyze_frame(work, tracker=tracker, frame_ts=i / fps, raw_frame=frame)
         cap.release()
+        self.det.finish_recording(i / fps)
         if self.det._async_temporal:
             time.sleep(0.3)  # let in-flight temporal jobs land
         row = {

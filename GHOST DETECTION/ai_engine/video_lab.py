@@ -22,7 +22,7 @@ import numpy as np
 from detector import DetectorConfig, ShopliftingDetector
 from detector_models import PersonTracker
 from overlay_renderer import draw_crowd_person, draw_person_overlay
-from pipeline_utils import LightweightBoxPropagator
+from pipeline_utils import LOOKS_PER_SEC, LightweightBoxPropagator
 from smart_analytics import render_best_dual_hand_zooms
 
 
@@ -165,7 +165,7 @@ class VideoLabJob:
             frame_idx = 0
             alert_flash_until = -1.0
             target_dt = (1.0 / min(60.0, max(8.0, fps))) / self.playback_speed  # playback-speed paced up to 60 FPS
-            analysis_stride = max(1, int(cfg.process_every_n))  # same cadence as the live camera
+            analysis_stride = max(1, int(cfg.process_every_n), int(round(fps / LOOKS_PER_SEC)))  # like the live camera
             preview_stride = max(1, int(round(fps / 60.0)))
 
             while not self._stop.is_set():
@@ -186,13 +186,14 @@ class VideoLabJob:
 
                 prev_alert_cnt = len(self.alerts)
                 should_analyze = (frame_idx == 1) or (analysis_stride <= 1) or (frame_idx % analysis_stride == 0)
+                propagator.note_frame(work_frame, cur_sec)
                 if should_analyze:
                     annotated = det._analyze_frame(work_frame, tracker=tracker, frame_ts=cur_sec, raw_frame=frame)
                 else:
                     annotated = work_frame.copy()
                     fh_p, fw_p = annotated.shape[:2]
                     draw_kps = bool(det.config.draw_skeleton)
-                    carried = propagator.propagate(cur_sec, fw_p, fh_p)
+                    carried = propagator.propagate(cur_sec, fw_p, fh_p, frame=work_frame)
                     for item in carried:
                         bx1, by1, bx2, by2 = item["bbox"]
                         if item.get("group") == "crowd":
@@ -276,6 +277,8 @@ class VideoLabJob:
                 if remain > 0.001:
                     time.sleep(min(0.05, remain))
 
+            if not self._stop.is_set():
+                det.finish_recording(frame_idx / fps)
             with self._lock:
                 self.status = "stopped" if self._stop.is_set() else "completed"
         except (OSError, cv2.error, RuntimeError, ValueError) as exc:

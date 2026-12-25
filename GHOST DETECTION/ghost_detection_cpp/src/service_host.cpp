@@ -31,6 +31,9 @@
 
 static constexpr const wchar_t* kServiceName = L"GhostDetectionService";
 static constexpr int kDefaultPort = 8080;
+// Exit code of the engine after "Programi kapat" in the panel (health_router.py): the service stops with it. The desktop
+// icon (updater_service.exe) or the next start of Windows starts it again.
+static constexpr DWORD kExitClosedByUser = 64;
 
 static SERVICE_STATUS_HANDLE g_svc_handle = nullptr;
 static SERVICE_STATUS g_svc_status = {};
@@ -211,8 +214,8 @@ static void supervisor_loop(int port) {
         }
         HANDLE waits[2] = {g_stop_event, g_child_proc};
         DWORD wr;
-        // Every 30 s: move the engine when a user signs in (USB webcam) or out.
-        while ((wr = WaitForMultipleObjects(2, waits, FALSE, 30000)) == WAIT_TIMEOUT) {
+        // Every 3 s: move the engine when a user signs in (USB webcam) or out.
+        while ((wr = WaitForMultipleObjects(2, waits, FALSE, 3000)) == WAIT_TIMEOUT) {
             if (desired_session() != g_child_session) {
                 svc_log("Oturum degisti; motor uygun oturumda yeniden baslatiliyor.");
                 break;
@@ -226,11 +229,17 @@ static void supervisor_loop(int port) {
             stop_child_gracefully(port);
             continue;
         }
-        // Unexpected exit -> wait 5 seconds and restart automatically
+        DWORD code = 0;
         if (g_child_proc) {
+            GetExitCodeProcess(g_child_proc, &code);
             CloseHandle(g_child_proc);
             g_child_proc = nullptr;
         }
+        if (code == kExitClosedByUser) {
+            svc_log("Program panelden kapatildi.");
+            break;
+        }
+        // Unexpected exit -> wait 5 seconds and restart automatically
         svc_log("AI motoru beklenmedik sekilde kapandi; 5 sn sonra otomatik yeniden baslatilacak.");
         if (WaitForSingleObject(g_stop_event, 5000) == WAIT_OBJECT_0) break;
     }

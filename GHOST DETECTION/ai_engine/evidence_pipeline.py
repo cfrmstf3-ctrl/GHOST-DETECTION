@@ -421,6 +421,11 @@ def create_kvkk_blurred_video(
                 wrote += 1
         finally:
             writer.release()
-        return wrote > 0 and dst_mp4.is_file() and dst_mp4.stat().st_size > 1024
+        if wrote == 0 or not dst_mp4.is_file() or dst_mp4.stat().st_size <= 1024:
+            return False
     finally:
         cap.release()
+    from ops_runtime import ensure_browser_mp4
+
+    ensure_browser_mp4(dst_mp4)  # phones do not play the MPEG-4 Part 2 that OpenCV writes
+    return True

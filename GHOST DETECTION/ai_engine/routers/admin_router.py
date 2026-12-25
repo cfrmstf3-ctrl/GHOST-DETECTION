@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 
 from license_manager import LICENSE_TIERS, verify_signed_license_key
 from server_state import state
+from store_calibrator import VerdictMemory
 from system_setup import get_hardware_id
 import vendor_signing
 
@@ -611,6 +612,7 @@ async def api_admin_restore_backup(request: Request, file: UploadFile = File(...
         state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
         state.detector.shelves = state.detector._load_shelves()
         state.detector.calibrator._calibration = state.detector.calibrator._load_calibration()
+        state.detector.calibrator.memory = VerdictMemory(state.detector.calibrator.memory.path)
     state.rbac.record_audit(
         sess["username"],
         "admin",

@@ -39,6 +39,8 @@ KP_R_HIP = 12
 KP_L_ANKLE = 15
 KP_R_ANKLE = 16
 
+SEEN_CONF = 0.22  # a joint below this is a zero in the sequence, i.e. it sits on the hip centre, not where the body is
+
 
 def _sigmoid(x: float) -> float:
     x = max(-12.0, min(12.0, float(x)))
@@ -124,6 +126,10 @@ class SkeletonGraphTemporalScorer:
         sh_center = 0.5 * (seq[:, KP_L_SHOULDER, :2] + seq[:, KP_R_SHOULDER, :2])
         head_pos = seq[:, KP_NOSE, :2]
         head_valid = seq[:, KP_NOSE, 4] > 0.25
+        # Height of the shoulder line, from the shoulders that are in the picture
+        sh_seen = seq[:, (KP_L_SHOULDER, KP_R_SHOULDER), 4] > SEEN_CONF
+        sh_any = sh_seen.any(axis=1)
+        sh_y = (seq[:, (KP_L_SHOULDER, KP_R_SHOULDER), 1] * sh_seen).sum(axis=1) / np.maximum(1, sh_seen.sum(axis=1))
 
         best_prob = 0.0
         best_detail = dict(empty)
@@ -186,13 +192,15 @@ class SkeletonGraphTemporalScorer:
             dwell_score = max(0.0, min(1.0, 0.55 * dwell_ratio + 0.25 * bent_ratio + 0.20 * tail_drop))
 
             # 4) Hard-Negative Suppressors (the key to low false alarms!)
-            # 4a) Phone usage: wrist raised close to nose/head or steady at upper chest
-            phone_veto = 0.0
-            if np.any(head_valid & w_ok):
-                d_head = np.linalg.norm(w_xy - head_pos, axis=1)
-                near_head = float(np.mean(d_head[head_valid & w_ok] < 0.58))
-                above_sh = float(np.mean(w_xy[w_ok, 1] < (sh_center[w_ok, 1] + 0.05)))
-                phone_veto = max(near_head, 0.75 * above_sh)
+            # 4a) Phone usage: wrist raised close to nose/head or steady at upper chest. Measured over all looks at that
+            # hand: a look without head or shoulders shows no phone call. (Unseen shoulders used to count as hip height,
+            # so somebody standing close to the camera was on the phone after one look with the head in the picture, and
+            # every alert stayed silent until that look had left the window.)
+            looks = float(np.sum(w_ok))
+            d_head = np.linalg.norm(w_xy - head_pos, axis=1)
+            near_head = float(np.sum(head_valid & w_ok & (d_head < 0.58))) / looks
+            above_sh = float(np.sum(sh_any & w_ok & (w_xy[:, 1] < sh_y + 0.05))) / looks if np.any(head_valid & w_ok) else 0.0
+            phone_veto = max(near_head, 0.75 * above_sh)
 
             # 4b) Walking arm-swing: wrist vx oscillates across zero while ankles move fast
             vx_ok = w_vel[w_ok, 0]
@@ -207,8 +215,10 @@ class SkeletonGraphTemporalScorer:
                 walk_veto = min(1.0, 0.65 * (ankle_speed / 1.2) + 0.35 * min(1.0, sign_flips / 6.0))
 
             # 4c) Returning item to shelf (started near pocket/body in early frames, ended far outside!)
+            # Far from the pocket as well: a hand resting at the hip is a whole torso away from the shoulders.
             early_pocket = float(np.mean(dist_pocket[:half][w_ok[:half]] < 0.68)) if np.any(w_ok[:half]) else 0.0
-            late_far = float(np.mean(dist_mid[half:][w_ok[half:]] > 0.95)) if np.any(w_ok[half:]) else 0.0
+            dist_out = np.minimum(dist_mid, dist_pocket)
+            late_far = float(np.mean(dist_out[half:][w_ok[half:]] > 0.95)) if np.any(w_ok[half:]) else 0.0
             return_veto = min(1.0, early_pocket * late_far * 1.4)
 
             # Combine spatio-temporal graph logit

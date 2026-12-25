@@ -22,7 +22,7 @@ Vercel Projenizde (**Settings → Environment Variables**) aşağıdaki anahtarl
 ### Otomatik Ed25519 Lisans İmzalama & E-Posta Teslimatı
 | Değişken | Açıklama |
 | --- | --- |
-| `GHOST_LICENSE_PRIVATE_KEY_HEX` | 64 karakterlik (32 byte) Ed25519 özel anahtarınız (`vendor_tools/license_issuer.py` ile eşleşen). **Asla Git deposuna koymayın!** |
+| `GHOST_LICENSE_PRIVATE_KEY_HEX` | 64 karakterlik (32 byte) Ed25519 özel anahtarınız (`ai_engine/license_manager.py` içindeki `GP2_BILLING_PUBLIC_KEY_HEX` ile eşleşen). **Asla Git deposuna koymayın!** |
 | `RESEND_API_KEY` | Resend API anahtarı (`re_...`) — ödeme sonrası müşteriye otomatik `GP2-` lisans e-postası gönderir |
 | `GHOST_MAIL_FROM` | Gönderen adresi (örn. `Ghost Detection Pro <lisans@alanadiniz.com>`) |
 

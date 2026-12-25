@@ -409,6 +409,7 @@ def test_training_package_has_labelled_clips_without_faces() -> None:
 def test_usb_camera_in_session_zero_requests_desktop_session() -> None:
     import camera_adapter
 
+    before = os.environ.get("GHOST_DATA_DIR")
     with tempfile.TemporaryDirectory() as td:
         os.environ["GHOST_DATA_DIR"] = td
         try:
@@ -417,6 +418,8 @@ def test_usb_camera_in_session_zero_requests_desktop_session() -> None:
             assert flag.is_file()
         finally:
             os.environ.pop("GHOST_DATA_DIR", None)
+            if before is not None:
+                os.environ["GHOST_DATA_DIR"] = before
     cpp = (APP_ROOT / "ghost_detection_cpp" / "src" / "service_host.cpp").read_text(encoding="utf-8")
     assert camera_adapter.DESKTOP_SESSION_FLAG in cpp and "CreateProcessAsUserW" in cpp
     print("TEST_DESKTOP_SESSION_FLAG_OK")

@@ -125,6 +125,22 @@ def _detect_cpu_features() -> Dict[str, Any]:
     }
 
 
+def run_at_full_speed() -> bool:
+    """Ask Windows to keep this program off its slow, power-saving cores, where any program without a window may end up
+    (measured on a Core 5 120U: the person network then takes 55 ms instead of 20). False when that is not possible."""
+    if os.name != "nt":
+        return False
+
+    class PowerThrottling(ctypes.Structure):
+        _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
+
+    wish = PowerThrottling(1, 1, 0)  # execution speed: chosen by the program, not throttled
+    api = ctypes.WinDLL("kernel32")
+    api.GetCurrentProcess.restype = ctypes.c_void_p
+    api.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    return bool(api.SetProcessInformation(api.GetCurrentProcess(), 4, ctypes.byref(wish), ctypes.sizeof(wish)))
+
+
 def _detect_ram_gb() -> float:
     try:
         import psutil

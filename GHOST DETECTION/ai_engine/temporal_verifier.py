@@ -17,8 +17,10 @@ Optimizations:
 from __future__ import annotations
 
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import cv2
 import numpy as np
@@ -75,10 +77,82 @@ def prepare_tube_tensor(
     return buf
 
 
+def _video_threads() -> int:
+    """A bit less than half of the processor: with 12 threads the models were not faster than with 5, but took a third more
+    processor time and left no core for the live view."""
+    cores = os.cpu_count() or 4
+    return max(1, min(cores - 1, max(3, cores // 2 - 1)))
+
+
 def _softmax(logits: np.ndarray) -> np.ndarray:
     x = logits - np.max(logits)
     e = np.exp(x)
     return e / np.maximum(1e-9, np.sum(e))
+
+
+class VideoThreads:
+    """The processor threads of the video models: one step behind everything else, unless an alarm waits for them.
+
+    They compute for seconds on every core. Next to a game the skeleton model got down to 4.0 looks a second meanwhile,
+    too few to see a hand go into a pocket; with these threads one step lower it keeps 7.7. Only the threads that do
+    nothing but compute are touched: the one that asks also holds Python's lock, and the live view would wait for it.
+    Windows only, elsewhere nothing changes.
+    """
+
+    def __init__(self) -> None:
+        self._handles: List[int] = []
+        self._behind = False
+        self._lock = threading.Lock()
+        self._api: Any = None
+        if os.name == "nt":
+            import ctypes
+
+            try:
+                api = ctypes.WinDLL("kernel32")
+                api.OpenThread.restype = ctypes.c_void_p
+                api.GetThreadDescription.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+                api.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                api.CloseHandle.argtypes = api.LocalFree.argtypes = [ctypes.c_void_p]
+                self._api = api
+            except (OSError, AttributeError):  # Windows before 2016 cannot tell the names of threads
+                pass
+
+    def __len__(self) -> int:
+        return len(self._handles)
+
+    def _ids(self) -> Set[int]:
+        import psutil
+
+        return {t.id for t in psutil.Process().threads()} if self._api is not None else set()
+
+    def _name(self, handle: int) -> str:
+        import ctypes
+
+        text = ctypes.c_wchar_p()
+        self._api.GetThreadDescription(handle, ctypes.byref(text))
+        name = text.value or ""
+        self._api.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+        return name
+
+    @contextmanager
+    def collect(self) -> Iterator[None]:
+        """Remember the threads a model session starts while it is created (onnxruntime names them "...intra-op...")."""
+        before = self._ids()
+        yield
+        for tid in self._ids() - before:
+            handle = self._api.OpenThread(0x0820, False, tid)  # may read the name and set the priority
+            if handle and "intra-op" in self._name(handle):
+                self._handles.append(handle)
+            elif handle:
+                self._api.CloseHandle(handle)
+
+    def behind(self, yes: bool) -> None:
+        with self._lock:
+            if yes == self._behind:
+                return
+            self._behind = yes
+            for handle in self._handles:
+                self._api.SetThreadPriority(handle, -1 if yes else 0)
 
 
 class TemporalActionVerifier:
@@ -105,10 +179,12 @@ class TemporalActionVerifier:
         self.onnx_emb_path = self.weights_path.with_name("temporal_action_model_int8_emb.onnx")
         self.onnx_fp32_path = self.weights_path.with_suffix(".onnx")
         self.has_embedding = False
-        self._load()
-        # Second model, fine-tuned on real store CCTV (night_trainer/train_temporal_v3.py). Optional file.
-        self.second_session = None
-        self._load_second(self.weights_path.with_name("temporal_action_model_v3_int8.onnx"))
+        self.threads = VideoThreads()
+        with self.threads.collect():
+            self._load()
+            # Second model, fine-tuned on real store CCTV (night_trainer/train_temporal_v3.py). Optional file.
+            self.second_session = None
+            self._load_second(self.weights_path.with_name("temporal_action_model_v3_int8.onnx"))
 
     def _ensure_dual_output_onnx(self, src_path: Path) -> Path:
         """Expose penultimate 512-dim R(2+1)D-18 embedding (`/Flatten_output_0`) at zero extra cost."""
@@ -143,7 +219,9 @@ class TemporalActionVerifier:
 
             load_path = self._ensure_dual_output_onnx(path) if "int8" in path.name.lower() else path
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+            opts.intra_op_num_threads = _video_threads()
+            # Threads waiting for work must not spin: same scores with 2.2x less CPU time, and 38% faster next to a game.
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             sess = ort.InferenceSession(str(load_path), sess_options=opts, providers=["CPUExecutionProvider"])
             self.ort_session = sess
@@ -165,7 +243,8 @@ class TemporalActionVerifier:
             import onnxruntime as ort
 
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+            opts.intra_op_num_threads = _video_threads()
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
             self.second_session = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
         except Exception:
             self.second_session = None

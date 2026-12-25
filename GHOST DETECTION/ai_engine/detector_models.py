@@ -17,13 +17,15 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import numpy as np
 
 from active_learning import CameraQualityMonitor
-from alert_decision import SustainedScore
+from alert_decision import ActWatch, PersistentCue, SustainedScore
 from behavior_analyzer import PersonBehaviorTrack
-from body_intake_rule import BodyIntakeState, ShopCropRuleState
+from body_intake_rule import BodyIntakeState, InsertionTracker, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
 from decision_engine import CustomerFSM, TemporalVoteTrack
 from fusion_engine import TrackSignalState
 from garment_parser import Stage2ItemState
+from hand_state import Hands
+from last_look import LastLook
 from native_accel import OneEuroPoseFilter, greedy_track_assign
 from pipeline_utils import FramePreprocessor, LightweightBoxPropagator
 from safety_monitor import SafetyEventMonitor
@@ -101,8 +103,10 @@ class DetectorConfig:
     auto_low_light: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    notify_suspects: bool = True  # Telegram gets every catch, also the ones marked as not certain
     ad_telegram_footer: str = ""
     extra_cameras: str = ""
+    mirror_cameras: str = ""  # camera names shown flipped left-right, one per line
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
     overlay_style: str = "sade"  # "sade" | "detayli" (overlay_renderer.OVERLAY_STYLES)
@@ -119,6 +123,9 @@ class DetectorConfig:
     email_receiver: str = ""
     smtp_server: str = ""
     smtp_port: int = 587
+
+    def mirror_names(self) -> set[str]:
+        return {n.strip() for n in self.mirror_cameras.splitlines() if n.strip()}
 
     @staticmethod
     def _is_live_camera_source(source: str, name: str = "") -> bool:
@@ -180,10 +187,12 @@ class DetectorConfig:
 @dataclass
 class PersonTrackState:
     track_id: int
-    first_seen: float = field(default_factory=time.time)
+    first_seen: float = field(default_factory=time.time)  # on the clock of the analysed pictures
     last_seen: float = field(default_factory=time.time)
     last_alert_time: float = -1e9
+    alert_shown_until: float = -1e9  # keep the alert on screen for a moment, not for one frame
     last_alarm_time: float = -1e9  # last phone alarm (alert_decision.phone_escalation)
+    silenced_at: float = -1e9  # last alert that was dropped because staff had called the same movement wrong
     stage: str = "IDLE"
     shelf_touch_time: float = 0.0
     shelf_touch_frames: int = 0
@@ -202,6 +211,8 @@ class PersonTrackState:
     # Alert waiting for temporal-video confirmation: {"t", "conf", "trigger"} (see detector)
     pending_alert: Optional[Dict[str, Any]] = None
     sustained: SustainedScore = field(default_factory=SustainedScore)
+    persistent: PersistentCue = field(default_factory=PersistentCue)
+    acts: ActWatch = field(default_factory=ActWatch)
     tube_eval_countdown: int = 0
     hand_origin: str = ""
     quiet_frames: int = 0
@@ -216,6 +227,10 @@ class PersonTrackState:
     pose_filter: OneEuroPoseFilter = field(default_factory=OneEuroPoseFilter)
     fsm: CustomerFSM = field(default_factory=CustomerFSM)
     intake: BodyIntakeState = field(default_factory=BodyIntakeState)
+    insertion: InsertionTracker = field(default_factory=InsertionTracker)
+    hands: Hands = field(default_factory=Hands)
+    last_look: LastLook = field(default_factory=LastLook)  # alerts about them that wait until the hands have been read
+    own_shown_until: float = -1e9  # it was their own item: say so on screen for a moment
     shop_crop: ShopCropRuleState = field(default_factory=ShopCropRuleState)
     own_return_suppress_until: float = -1e9
     heavy_tick: int = 0

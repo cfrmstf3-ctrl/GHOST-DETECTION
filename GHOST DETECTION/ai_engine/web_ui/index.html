@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Ghost Detection Pro</title>
   <link rel="icon" type="image/png" href="/web_assets/favicon.png">
-  <link rel="stylesheet" href="/web_assets/style.css">
+  <link rel="stylesheet" href="/web_assets/style.css?v=2.3.3">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">Ana içeriğe geç</a>
@@ -26,14 +26,13 @@
         <button class="nav-btn" data-sec="incidents" accesskey="2"><span>Olaylar</span></button>
         <button class="nav-btn" data-sec="health" accesskey="3"><span>Sistem durumu</span><span class="nav-badge" id="nbHealth" style="display:none">!</span></button>
         <button class="nav-btn" data-sec="reports" accesskey="4"><span>Raporlar</span></button>
-        <button class="nav-btn" data-sec="mobile" accesskey="5"><span>Telegram &amp; Ayarlar</span></button>
+        <button class="nav-btn" data-sec="settings" accesskey="5"><span>Ayarlar</span></button>
         <button class="nav-btn admin-nav" data-sec="admin" accesskey="6"><span>Yönetim</span></button>
       </nav>
 
       <div class="sidebar-footer">
+        <div class="card-sub" id="fpsPill"></div>
         <div class="pill" id="authBadge"><span class="dot"></span>Yerel Konsol</div>
-        <button class="btn btn-ghost btn-sm" id="btnLargeText" aria-pressed="false">Büyük yazı</button>
-        <a class="btn btn-ghost btn-sm" href="/setup">Kurulum sihirbazı</a>
       </div>
     </aside>
 
@@ -43,15 +42,13 @@
         <div class="topbar-left">
           <h1 class="page-title" id="pageTitle">Canlı izleme</h1>
           <span class="pill pill-green" id="enginePill"><span class="dot"></span>Motor hazır</span>
-          <span class="pill pill-cyan" id="fpsPill">Önizleme: — FPS • Analiz: — FPS</span>
-          <span class="pill pill-amber" id="tgStatusPill">Telegram: kontrol ediliyor</span>
+          <span class="pill pill-amber" id="tgStatusPill" style="display:none">Telegram bağlı değil</span>
           <span class="pill pill-cyan" id="lowLightPill" style="display:none">Gece Görüşü Aktif</span>
           <span class="pill pill-red" id="tamperPill" style="display:none">Kamera Sabotajı</span>
         </div>
         <div class="topbar-right">
           <span class="pill" id="storeNamePill">Mağaza 1</span>
-          <button class="btn btn-ghost btn-sm" id="btnGoogleAuth" title="Firebase Google Hesabı ile Giriş Yap">Google ile Giriş</button>
-          <button class="btn btn-ghost btn-sm" id="btnQuickTest">Test uyarısı gönder</button>
+          <button class="btn btn-sm" id="btnGoogleAuth">Google ile giriş</button>
         </div>
       </header>
 
@@ -62,56 +59,76 @@
         <!-- ==================== 1. CANLI İZLEME ==================== -->
         <section class="section active" id="sec-live">
           <div class="live-grid">
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Canlı görüntü</h2>
-                  <div class="card-sub">Analiz bu bilgisayarda yapılır; görüntü buluta gönderilmez.</div>
+            <div class="live-main">
+              <div class="cam-toolbar" id="camButtons"></div>
+              <div class="cam-grid" id="camGrid" style="display:none"></div>
+
+              <div id="singleView">
+                <div class="live-stage" id="liveStage">
+                  <div class="zoom-box" id="zoomBox">
+                    <img id="liveImg" alt="Canlı güvenlik kamerası görüntüsü" draggable="false">
+                    <canvas id="roiCanvas" style="display:none"></canvas>
+                  </div>
+                  <div class="stage-tools">
+                    <button class="btn btn-sm" id="btnZoomOut" aria-label="Uzaklaştır">−</button>
+                    <button class="btn btn-sm" id="btnZoomReset" title="Görüntüyü sığdır"><span id="zoomLabel" aria-live="polite">%100</span></button>
+                    <button class="btn btn-sm" id="btnZoomIn" aria-label="Yakınlaştır">+</button>
+                    <button class="btn btn-sm" id="btnFullscreen">Tam ekran</button>
+                  </div>
                 </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap" id="camButtons"></div>
               </div>
 
-              <div class="video-stage" id="liveStage">
-                <img id="liveImg" alt="Canlı güvenlik kamerası görüntüsü" src="/video_feed">
-                <canvas id="roiCanvas" style="display:none"></canvas>
+              <div class="draw-bar" id="drawBar" style="display:none">
+                <span id="roiHint">Görüntüde bölgenin köşelerine tıklayın (en az 3 nokta).</span>
+                <button class="btn btn-ghost btn-sm" id="btnUndoRoi">Son noktayı sil</button>
+                <button class="btn btn-ghost btn-sm" id="btnCancelRoi">Vazgeç</button>
+                <button class="btn btn-primary btn-sm" id="btnSaveRoi">Bölgeyi kaydet</button>
               </div>
 
-              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px">
-                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                  <span style="font-size:0.84rem;color:var(--muted);font-weight:700">Bölgeler:</span>
-                  <button class="btn btn-sm" id="btnDrawShelf">Raf bölgesi çiz</button>
-                  <button class="btn btn-sm" id="btnDrawCashier">Kasa bölgesi çiz</button>
-                  <button class="btn btn-sm" id="btnDrawExit" title="Mağaza çıkışı: raftan ürün alıp kasaya uğramadan buraya giden kişi için uyarı verilir">Çıkış bölgesi çiz</button>
-                  <button class="btn btn-sm" id="btnDrawExclude">Hariç bölge çiz</button>
-                  <button class="btn btn-success btn-sm" id="btnSaveRoi" style="display:none">Bölgeyi kaydet</button>
-                  <button class="btn btn-ghost btn-sm" id="btnCancelRoi" style="display:none">İptal</button>
-                  <button class="btn btn-ghost btn-sm" id="btnClearShelf">Temizle</button>
+              <div class="live-foot">
+                <button class="btn btn-sm" id="btnLiveSettings" aria-expanded="false" aria-controls="liveSettings">Görüntü ve bölge ayarları</button>
+              </div>
+              <div class="card" id="liveSettings" style="display:none">
+                <div class="set-row" id="mirrorRow">
+                  <span>Görüntüyü aynala <span class="card-sub">Sağı ve solu değiştirir; bu kamera için kalıcıdır.</span></span>
+                  <button class="btn btn-sm" id="btnMirror" aria-pressed="false">Kapalı</button>
                 </div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                  <label style="font-size:0.84rem;color:var(--muted);font-weight:700">Hassasiyet:</label>
-                  <select id="liveSensitivity" style="width:auto;padding:6px 10px" aria-label="Hassasiyet seviyesi">
-                    <option value="low">Düşük (daha az uyarı)</option>
-                    <option value="medium" selected>Orta (önerilen)</option>
-                    <option value="high">Yüksek (daha çok uyarı)</option>
+                <div class="set-row">
+                  <span>Isı haritası</span>
+                  <button class="btn btn-sm" data-cfg="heatmap_enabled" aria-pressed="false">Kapalı</button>
+                </div>
+                <div class="set-row" id="gridTools" style="display:none">
+                  <label for="gridCols">Izgara sütunu</label>
+                  <select id="gridCols">
+                    <option value="auto">Otomatik</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
                   </select>
-                  <button class="btn btn-sm" id="btnToggleHeatmap">Isı haritası</button>
                 </div>
-              </div>
-              <div id="roiHint" style="font-size:0.82rem;color:var(--cyan);margin-top:6px;display:none">
-                Görüntü üzerinde en az 3 köşe noktasına tıklayın, ardından "Bölgeyi kaydet"e basın. Raf bölgesi çizildiğinde yalnızca rafa uzanan hareketler değerlendirilir.
+                <div class="set-row">
+                  <label for="drawKindSel">Bölge çiz <span class="card-sub">İsteğe bağlı</span></label>
+                  <span class="set-ctl">
+                    <select id="drawKindSel">
+                      <option value="shelf">Raf</option>
+                      <option value="cashier">Kasa</option>
+                      <option value="exit">Çıkış</option>
+                      <option value="exclude">İzlenmeyecek alan</option>
+                    </select>
+                    <button class="btn btn-sm" id="btnStartDraw">Çiz</button>
+                  </span>
+                </div>
+                <div id="zoneList"></div>
               </div>
             </div>
 
-            <!-- Live Alerts Side Panel -->
-            <div class="card">
+            <div class="card live-alerts">
               <div class="card-head">
-                <div>
-                  <h2 class="card-title">Son uyarılar</h2>
-                  <div class="card-sub">Uyarıyı üstlenmek veya incelemek için seçin.</div>
-                </div>
-                <button class="btn btn-ghost btn-sm" onclick="switchSection('incidents')">Tüm olaylar</button>
+                <h2 class="card-title">Son uyarılar</h2>
+                <button class="btn btn-ghost btn-sm" onclick="switchSection('incidents')">Tümü</button>
               </div>
-              <div id="liveAlertsList" style="max-height:560px;overflow-y:auto"></div>
+              <div id="liveAlertsList"></div>
             </div>
           </div>
         </section>
@@ -123,7 +140,6 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Olay listesi</h2>
-                  <div class="card-sub">Kanıt klibini ve karar gerekçesini görmek için bir olay seçin.</div>
                 </div>
                 <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">Yenile</button>
               </div>
@@ -131,12 +147,6 @@
             </div>
 
             <div class="card" id="incidentInspector">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Olay ayrıntısı</h2>
-                  <div class="card-sub">Kanıt videosu, sinyal zaman çizelgesi ve personel kararı burada görünür.</div>
-                </div>
-              </div>
               <div id="inspectorBody" style="color:var(--muted)">Listeden bir olay seçin.</div>
             </div>
           </div>
@@ -232,85 +242,172 @@
           </div>
         </section>
 
-        <!-- ==================== 5. TELEGRAM & AYARLAR ==================== -->
-        <section class="section" id="sec-mobile">
-          <div class="grid-2">
+        <!-- ==================== 5. AYARLAR ==================== -->
+        <!-- Everything with data-cfg="<setting>" is filled from /config and saved the moment it changes. -->
+        <section class="section" id="sec-settings">
+          <div class="set-cols">
             <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Telegram Bildirim &amp; Komuta Merkezi</h2>
-                  <div class="card-sub">Anlık fotoğraf, 10 sn MP4 klip ve canlı ekip butonları (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) — 0 TL, port açmadan.</div>
-                </div>
-                <span class="pill pill-amber" id="tgPanelPill">Kontrol ediliyor…</span>
+              <h2 class="card-title">Kameralar</h2>
+              <div id="setCams"></div>
+              <div class="set-row">
+                <span>Yeni kamera bul <span class="card-sub">USB ve ağ kameraları taranır.</span></span>
+                <button class="btn btn-sm" id="btnFindCams">Kamera ara</button>
               </div>
+              <div class="set-form">
+                <input class="input" id="cfgNewCamSrc" aria-label="Kamera adresi" placeholder="rtsp://kullanici:sifre@192.168.1.20:554/stream1" autocomplete="off">
+                <input class="input" id="cfgNewCamName" aria-label="Kamera adı" placeholder="Adı (örn. Kasa)">
+                <button class="btn btn-sm" id="btnCfgAddCam">Adresle ekle</button>
+              </div>
+            </div>
 
-              <div class="field">
-                <label for="tgPanelToken">Telegram Bot Token (@BotFather)</label>
-                <input class="input" id="tgPanelToken" type="password" placeholder="Kayıtlı tokenı değiştirmek için girin (123456:AAH...)" autocomplete="off" style="font-family:var(--mono);font-size:0.84rem">
+            <div class="card">
+              <h2 class="card-title">Uyarılar</h2>
+              <div class="set-row">
+                <label for="cfgSens">Hassasiyet</label>
+                <select id="cfgSens" data-cfg="sensitivity_tier">
+                  <option value="low">Düşük (daha az uyarı)</option>
+                  <option value="medium">Orta (önerilen)</option>
+                  <option value="high">Yüksek (daha çok uyarı)</option>
+                </select>
               </div>
-              <div class="field">
-                <label for="tgPanelChatId">Telegram Chat ID (Kişi veya Mağaza Grubu)</label>
-                <div style="display:flex;gap:8px">
-                  <input class="input" id="tgPanelChatId" placeholder="-1001234567890" autocomplete="off" style="font-family:var(--mono);font-size:0.84rem;flex:1">
-                  <button class="btn btn-sm" id="btnPanelDiscoverChat">Chat ID Otomatik Bul</button>
-                </div>
+              <div class="set-row">
+                <span>Şüpheli hareketler de Telegram'a gelsin <span class="card-sub">Kapalıyken yalnız 🚨 kesin alarmlar gelir; 🟡 olanlar Olaylar sayfasında kalır.</span></span>
+                <button class="btn btn-sm" data-cfg="notify_suspects"></button>
               </div>
-              <div id="tgPanelChatChoices" style="display:none;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
-
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-                <button class="btn btn-primary btn-sm" id="btnPanelSaveTestTg">Kaydet ve Test Gönder</button>
-                <button class="btn btn-warn btn-sm" id="btnTgMute30">30 Dk Sustur</button>
-                <button class="btn btn-success btn-sm" id="btnTgUnmute" style="display:none">Bildirimi Aç</button>
+              <div class="set-row">
+                <span>Düşme ve bayılma uyarısı</span>
+                <button class="btn btn-sm" data-cfg="fall_detection_enabled"></button>
               </div>
-              <div id="tgPanelMsg" style="font-size:0.84rem;margin-bottom:10px"></div>
-
-              <div style="padding:10px 12px;background:#0c1428;border:1px solid var(--border);border-radius:10px;font-size:0.82rem;color:var(--text-soft)">
-                <b>Telegram Grup Komutları:</b> <code>/durum</code> (canlı kamera &amp; FPS) · <code>/ozet</code> (günlük vaka raporu) · <code>/sustur 30</code> (mal diziminde sessiz) · <code>/ac</code>
+              <div class="set-row">
+                <span>Kamera kapatılırsa veya koparsa uyar</span>
+                <button class="btn btn-sm" data-cfg="tamper_alert_enabled"></button>
+              </div>
+              <div class="set-row">
+                <span>Dükkân kapalıyken hareket olursa uyar</span>
+                <button class="btn btn-sm" data-cfg="after_hours_alert_enabled"></button>
+              </div>
+              <div class="set-row" id="rowHours">
+                <span>Dükkânın açık olduğu saatler</span>
+                <span class="set-ctl">
+                  <input class="input" type="time" data-cfg="opening_time" aria-label="Açılış saati">
+                  <input class="input" type="time" data-cfg="closing_time" aria-label="Kapanış saati">
+                </span>
               </div>
             </div>
 
             <div class="card">
               <div class="card-head">
-                <div>
-                  <h2 class="card-title">Kamera ve sistem ayarları</h2>
-                  <div class="card-sub">Kamera ekleyin, KVKK maskeleme, sabotaj koruması ve gece görüşü ayarlarını yönetin.</div>
+                <h2 class="card-title">Telegram</h2>
+                <span class="pill pill-amber" id="tgPanelPill">Kontrol ediliyor…</span>
+              </div>
+              <div class="field">
+                <label for="tgPanelToken">Bot anahtarı (@BotFather verir)</label>
+                <input class="input" id="tgPanelToken" type="password" placeholder="Değiştirmek için girin" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="tgPanelChatId">Bildirimlerin gideceği sohbet numarası</label>
+                <div class="set-ctl">
+                  <input class="input" id="tgPanelChatId" placeholder="-1001234567890" autocomplete="off">
+                  <button class="btn btn-sm" id="btnPanelDiscoverChat">Otomatik bul</button>
                 </div>
               </div>
-              <div class="field"><label>Kamera adresi (USB numarası, rtsp://... veya dosya yolu)</label><input class="input" id="cfgNewCamSrc" placeholder="rtsp://admin:sifre@192.168.1.20:554/stream1"></div>
-              <div class="field"><label>Kamera adı</label><input class="input" id="cfgNewCamName" placeholder="Örn: Kasa Yanı"></div>
-              <button class="btn btn-primary btn-sm" id="btnCfgAddCam">Test et ve ekle</button>
-              <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
-              <div class="grid-2">
-                <div class="field">
-                  <label>Performans profili</label>
-                  <select id="cfgProfile">
-                    <option value="eco">Ekonomik (eski bilgisayar)</option>
-                    <option value="balanced">Dengeli (önerilen)</option>
-                    <option value="pro">Yüksek (güçlü bilgisayar)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Doğrulanmamış klipleri sil (saat sonra)</label>
-                  <input class="input" type="number" id="cfgRetention" min="24" max="168" value="48">
-                </div>
+              <div id="tgPanelChatChoices" style="display:none;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
+              <div class="set-btns">
+                <button class="btn btn-primary btn-sm" id="btnPanelSaveTestTg">Kaydet ve dene</button>
+                <button class="btn btn-sm" id="btnQuickTest">Örnek uyarı gönder</button>
+                <button class="btn btn-sm" id="btnTgMute30">30 dakika sustur</button>
+                <button class="btn btn-success btn-sm" id="btnTgUnmute" style="display:none">Bildirimi aç</button>
               </div>
-              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
-                <input type="checkbox" id="cfgKvkkBlur" checked> <b>KVKK Yüz Bulanıklaştırma</b> (Telegram foto/klibinde yüzleri maskele, orijinali yerel PC'de tut)
-              </label>
-              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
-                <input type="checkbox" id="cfgTamperAlert" checked> <b>Kamera Sabotaj / Körleme Alarmı</b> (Lens kapatma, sprey, karartma ve kopmada acil uyarı)
-              </label>
-              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
-                <input type="checkbox" id="cfgAutoLowLight" checked> <b>Otomatik Gece / Düşük Işık İyileştirme</b> (Karanlık reyonda otomatik parlaklık ve netlik)
-              </label>
-              <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer">
-                <input type="checkbox" id="cfgFaceCrops"> Yüz yakın çekimini yerel diskte kaydet (KVKK varsayılan: KAPALI)
-              </label>
-              <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:12px;cursor:pointer">
-                <input type="checkbox" id="cfgVlmCheck" style="margin-top:3px">
-                <span>Yapay zekâ ile ikinci kontrol<br><span class="card-sub">Her uyarı, bu bilgisayardaki görüntü-dil modeline (Ollama, qwen2.5vl:7b) sorulur. "Hayır" derse uyarı telefona gitmez, yalnızca panelde kalır. Ekran kartı gerektirir; görüntü bilgisayardan dışarı çıkmaz.</span></span>
-              </label>
-              <button class="btn btn-success" id="btnSaveBasicCfg">Ayarları kaydet</button>
+              <div id="tgPanelMsg"></div>
+              <div class="card-sub">Telegram'dan da yazabilirsiniz: /durum, /ozet, /sustur 30, /ac</div>
+            </div>
+
+            <div class="card col-top">
+              <h2 class="card-title">Hesap ve program</h2>
+              <div class="set-row">
+                <span>Google hesabı <span class="card-sub" id="googleName">Giriş yapılmadı.</span></span>
+                <button class="btn btn-sm" id="btnGoogleAccount">Google ile giriş</button>
+              </div>
+              <div class="set-row" id="rowSession" style="display:none">
+                <span>Yönetici oturumu <span class="card-sub" id="sessionName"></span></span>
+                <button class="btn btn-sm" id="btnSessionLogout">Çıkış yap</button>
+              </div>
+              <div class="set-row">
+                <label for="cfgStoreName">Mağaza adı</label>
+                <input class="input" id="cfgStoreName" data-cfg="store_name" maxlength="64">
+              </div>
+              <div class="set-row">
+                <span>Lisans <span class="card-sub" id="licState"></span></span>
+                <a class="btn btn-sm" href="/setup">Lisans gir</a>
+              </div>
+              <div class="set-row" id="rowDefender" style="display:none">
+                <span>Ghost Defender %50 indirim kuponu <span class="card-sub" id="defCode"></span></span>
+                <span class="set-ctl">
+                  <button class="btn btn-sm" id="btnCopyDefCoupon">Kopyala</button>
+                  <a class="btn btn-sm" id="defLink" target="_blank" rel="noopener">Sayfayı aç</a>
+                </span>
+              </div>
+              <div class="set-row">
+                <span>Büyük yazı</span>
+                <button class="btn btn-sm" id="btnLargeText"></button>
+              </div>
+              <div class="set-row">
+                <span>Kurulum sihirbazı</span>
+                <a class="btn btn-sm" href="/setup">Aç</a>
+              </div>
+              <div class="set-row">
+                <span>Programı kapat <span class="card-sub">İzleme durur, kamera serbest kalır. Masaüstündeki simgeyle yeniden açılır.</span></span>
+                <button class="btn btn-danger btn-sm" id="btnCloseApp">Kapat</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">Görüntü ve kayıt</h2>
+              <div class="set-row">
+                <span>Kişilerin iskeletini göster</span>
+                <button class="btn btn-sm" data-cfg="draw_skeleton"></button>
+              </div>
+              <div class="set-row">
+                <span>Elleri küçük pencerede yakınlaştır</span>
+                <button class="btn btn-sm" data-cfg="focus_zoom_enabled"></button>
+              </div>
+              <div class="set-row">
+                <span>Karanlıkta görüntüyü aydınlat</span>
+                <button class="btn btn-sm" data-cfg="auto_low_light"></button>
+              </div>
+              <div class="set-row">
+                <span>Telegram videosunda yüzleri bulanıklaştır <span class="card-sub">Bu bilgisayardaki kayıt net kalır (KVKK).</span></span>
+                <button class="btn btn-sm" data-cfg="kvkk_blur_faces"></button>
+              </div>
+              <div class="set-row">
+                <label for="cfgRetention">Onaylanmayan videoları sil</label>
+                <select id="cfgRetention" data-cfg="retention_hours">
+                  <option value="24">1 gün sonra</option>
+                  <option value="48">2 gün sonra</option>
+                  <option value="72">3 gün sonra</option>
+                  <option value="168">7 gün sonra</option>
+                </select>
+              </div>
+              <div class="set-row">
+                <label for="cfgProfile">Bilgisayarın gücü</label>
+                <select id="cfgProfile" data-cfg="performance_profile">
+                  <option value="eco">Eski bilgisayar</option>
+                  <option value="balanced">Normal (önerilen)</option>
+                  <option value="pro">Güçlü bilgisayar</option>
+                </select>
+              </div>
+              <div class="set-row">
+                <span>Ekran kartıyla hızlandır <span class="card-sub">Intel ekran kartı daha hızlıysa yapay zekâ onu kullanır. Oyun veya film takılırsa kapatın.</span></span>
+                <button class="btn btn-sm" data-cfg="graphics_boost"></button>
+              </div>
+              <div class="set-row">
+                <span>Yüz yakın çekimini bu bilgisayarda sakla</span>
+                <button class="btn btn-sm" data-cfg="save_face_crops"></button>
+              </div>
+              <div class="set-row">
+                <span>Uyarıyı ikinci bir yapay zekâya da sor <span class="card-sub">Bu bilgisayarda Ollama (qwen2.5vl:7b) ve ekran kartı ister.</span></span>
+                <button class="btn btn-sm" data-cfg="vlm_check_enabled"></button>
+              </div>
             </div>
           </div>
         </section>
@@ -644,13 +741,22 @@
           </div>
         </section>
       </main>
-      <div id="ghostAdBanner" style="display:none;align-items:center;padding:6px 16px;background:rgba(15,23,42,.95);border-top:1px solid rgba(148,163,184,.18);min-height:94px"></div>
     </div>
   </div>
 
+  <aside class="bottom-bar" id="ghostAdBanner" data-narrow="Reklamın görünmesi için pencereyi genişletin." aria-label="Reklam"></aside>
+  <div class="cover" id="cover" role="alertdialog" aria-modal="true" aria-labelledby="coverTitle" style="display:none">
+    <div class="card">
+      <h2 class="card-title" id="coverTitle"></h2>
+      <p id="coverText"></p>
+      <p class="card-sub" id="coverNote"></p>
+      <button class="btn btn-primary" id="coverBtn"></button>
+      <button class="btn btn-ghost btn-sm" id="coverSkip">Şimdilik devam et</button>
+    </div>
+  </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/web_assets/qr.js"></script>
-  <script src="/web_assets/app.js"></script>
-  <script type="module" src="/web_assets/firebase_auth_ads.js"></script>
+  <script src="/web_assets/app.js?v=2.3.3"></script>
+  <script type="module" src="/web_assets/firebase_auth_ads.js?v=2.3.3"></script>
 </body>
 </html>

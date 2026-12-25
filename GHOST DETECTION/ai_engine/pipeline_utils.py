@@ -12,10 +12,11 @@
 
 from __future__ import annotations
 
+import collections
 import queue
 import threading
 import time
-from typing import Any, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Deque, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 import numpy as np
 
@@ -65,6 +66,39 @@ class LatestFrameQueue(Generic[T]):
             self._cond.notify_all()
 
 
+# Looks at one camera per second, on every computer. The rules and the video models were measured with five, and their
+# memory counts looks, not seconds: at ten a second the video models know only the last 1.6 s instead of 3.2 s. That was
+# twice the work for no clear gain: a little less caught in the owner's videos, a little more in the shop recordings.
+LOOKS_PER_SEC = 5.0
+
+
+def analysis_due(step: int, since_last: float) -> bool:
+    """Load shedding: every `step`-th picture of a 30 FPS camera, but measured in time instead of pictures.
+
+    Counting pictures also thinned out slow cameras (12 FPS IP camera on a busy PC: 3 looks a second, too few to see a
+    hand go into a pocket) and after every slow analysis the next one still had to wait for the right picture number.
+    """
+    return since_last < 0.0 or since_last >= (step - 0.5) / 30.0
+
+
+ENOUGH_LOOKS_PER_SEC = 3.0  # with fewer, a hand can be in the pocket before the next look
+
+
+class SpeedWatch:
+    """Can this computer keep up? Looks a second at each camera with somebody in view, over the last minute."""
+
+    def __init__(self) -> None:
+        self._rates: Deque[Tuple[float, float]] = collections.deque()
+
+    def too_slow(self, now: float, looks_per_sec: float, cameras_with_people: int) -> bool:
+        """Call it about once a second."""
+        if cameras_with_people > 0:
+            self._rates.append((now, looks_per_sec / cameras_with_people))
+        while self._rates and not 0.0 <= now - self._rates[0][0] <= 60.0:
+            self._rates.popleft()
+        return len(self._rates) >= 15 and sum(r for _, r in self._rates) / len(self._rates) < ENOUGH_LOOKS_PER_SEC
+
+
 class AsyncTaskWorker:
     """Consumer thread for disk I/O (JPEG/MP4/SQLite) so inference never blocks."""
 
@@ -90,6 +124,15 @@ class AsyncTaskWorker:
         except queue.Full:
             self.dropped += 1
             return False
+
+    def submit_first(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        """Run next, ahead of everything that is still waiting; never dropped."""
+        if not self._running:
+            self.start()
+        with self._q.mutex:
+            self._q.queue.appendleft((fn, args, kwargs))
+            self._q.unfinished_tasks += 1
+            self._q.not_empty.notify()
 
     def _loop(self) -> None:
         while self._running:
@@ -255,7 +298,16 @@ class LightweightBoxPropagator:
     every camera frame: each person's box is extrapolated with a smoothed velocity, and the
     shown box/skeleton glide toward that target instead of snapping when the next detection
     lands. Thread-safe; < 0.2 ms CPU for a dozen people.
+
+    With `frame` given to `propagate()`, joints follow the picture itself (sparse optical flow, ~1 ms for
+    two people) instead of a guessed velocity, so the skeleton stays on the body when the network runs slowly.
+    A person the network misses briefly keeps the skeleton for `hold` seconds.
     """
+
+    FLOW_WIDTH = 320
+    FLOW_HISTORY_SEC = 1.5
+    FLOW_MAX_PEOPLE = 6
+    MAX_HOLD_SEC = 2.0
 
     def __init__(self, max_extrapolate_sec: float = 0.35, hold_sec: float = 0.9, smooth_tau: float = 0.045) -> None:
         self.max_extrapolate_sec = max_extrapolate_sec
@@ -266,6 +318,84 @@ class LightweightBoxPropagator:
         self._tracks: Dict[int, Dict[str, Any]] = {}
         # Display-side state, only touched by propagate(): track_id -> (bbox array, kps array | None, ts)
         self._shown: Dict[int, Tuple[Any, Any, float]] = {}
+        self._grays: Any = collections.deque(maxlen=48)  # (ts, small gray picture) of recent camera frames
+        self._flow: Dict[int, Dict[str, Any]] = {}
+        self._last_update: Dict[str, float] = {}
+        self._interval = 0.0  # smoothed time between two network results
+
+    def note_frame(self, frame: Any, now: float) -> Any:
+        """Remember one camera frame for optical flow; also call it for the frame handed to the network."""
+        import cv2
+
+        if self._grays and self._grays[-1][0] == now:
+            return self._grays[-1][1]
+        h, w = frame.shape[:2]
+        fh = max(8, int(round(h * self.FLOW_WIDTH / float(max(1, w)))))
+        gray = cv2.cvtColor(cv2.resize(frame, (self.FLOW_WIDTH, fh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        if self._grays and (now < self._grays[-1][0] or self._grays[-1][1].shape != gray.shape):
+            self._grays.clear()
+            self._flow.clear()
+        self._grays.append((float(now), gray))
+        while self._grays and now - self._grays[0][0] > self.FLOW_HISTORY_SEC:
+            self._grays.popleft()
+        return gray
+
+    def _follow(self, people: List[Tuple[int, Dict[str, Any], Any]], gray: Any, now: float, scale: float) -> Dict[int, Tuple[Any, Any]]:
+        """track_id -> (joints, box shift), carried from the analysed frame to this one by optical flow."""
+        import cv2
+        import numpy as np
+
+        found: Dict[int, Tuple[Any, Any]] = {}
+        together: Dict[int, List[Tuple[int, Dict[str, Any], Any, Dict[str, Any]]]] = {}
+        for tid, st, base_kps in people:
+            fl = self._flow.get(tid)
+            if fl is None or fl["src"] != st["ts"]:
+                src = min(self._grays, key=lambda g: abs(g[0] - float(st["ts"])), default=None)
+                if src is None or abs(src[0] - float(st["ts"])) > 0.08:
+                    continue
+                x1, y1, x2, y2 = st["bbox"]
+                # A few extra points on the body: joints on plain clothes have no texture of their own to follow.
+                gx = np.linspace(x1 + 0.25 * (x2 - x1), x2 - 0.25 * (x2 - x1), 4)
+                gy = np.linspace(y1 + 0.12 * (y2 - y1), y1 + 0.70 * (y2 - y1), 5)
+                extra = np.stack(np.meshgrid(gx, gy), axis=-1).reshape(-1, 2)
+                fl = {"src": st["ts"], "ts": src[0], "gray": src[1],
+                      "pts": np.concatenate([base_kps, extra]).astype(np.float32) * scale, "shift": np.zeros(2, np.float32)}
+            if fl["ts"] < now and fl["gray"] is not gray:
+                together.setdefault(id(fl["gray"]), []).append((tid, st, base_kps, fl))
+            else:
+                self._flow[tid] = fl
+                found[tid] = (fl["pts"][: len(base_kps)] / scale, fl["shift"] / scale)
+
+        win = dict(winSize=(17, 17), maxLevel=3, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.03))
+        for group in together.values():
+            # One call for everybody last seen in the same picture: every call prepares both pictures anew.
+            old = group[0][3]["gray"]
+            p0 = np.concatenate([fl["pts"] for _, _, _, fl in group]).reshape(-1, 1, 2)
+            p1, ok1, _ = cv2.calcOpticalFlowPyrLK(old, gray, p0, None, **win)
+            if p1 is None:
+                continue
+            back, ok2, _ = cv2.calcOpticalFlowPyrLK(gray, old, p1, None, **win)
+            moves = (p1 - p0).reshape(-1, 2)
+            off = (back - p0).reshape(-1, 2)
+            sure = (ok1.reshape(-1) > 0) & (ok2.reshape(-1) > 0) & ((off * off).sum(axis=1) < 1.0)
+            end = 0
+            for tid, st, base_kps, fl in group:
+                n, start, end = len(base_kps), end, end + len(fl["pts"])
+                d, good = moves[start:end], sure[start:end]
+                good[:n] &= (base_kps > 1.0).all(axis=1)
+                known = np.sort(d[good], axis=0)
+                k = len(known)
+                if k < 5:
+                    continue
+                body = 0.5 * (known[(k - 1) // 2] + known[k // 2])  # the median
+                # A joint may move on its own (a hand), but not tear away from the body.
+                reach = 0.30 * max(8.0, float(st["bbox"][3] - st["bbox"][1]) * scale)
+                own = d - body
+                good &= (own * own).sum(axis=1) < reach * reach
+                self._flow[tid] = fl = {**fl, "pts": fl["pts"] + np.where(good[:, None], d, body), "ts": now, "gray": gray,
+                                        "shift": fl["shift"] + body}
+                found[tid] = (fl["pts"][:n] / scale, fl["shift"] / scale)
+        return found
 
     def update(
         self,
@@ -334,21 +464,51 @@ class LightweightBoxPropagator:
                 "group": group,
                 "hold": max(self.hold_sec, float(d.get("hold") or 0.0)),
             }
+        gap = now - self._last_update.get(group, now)
+        self._last_update[group] = now
+        if group == "pose" and 0.0 < gap < 3.0:
+            self._interval = gap if self._interval <= 0.0 else 0.7 * self._interval + 0.3 * gap
+        # One missed detection must not blank the skeleton: keep the person until `hold` runs out, unless
+        # somebody else (or the same person under a new id) is now standing there.
+        boxes = [st["bbox"] for st in fresh.values()]
+        for tid, st in old.items():
+            if tid in fresh or st.get("group", "pose") != group or not 0.0 <= now - float(st["ts"]) <= st["hold"]:
+                continue
+            if all(self._overlap(st["bbox"], b) < 0.30 for b in boxes):
+                fresh[tid] = st
         with self._lock:
             self._tracks = fresh
 
-    def propagate(self, now: float, frame_w: int, frame_h: int, smooth: bool = True) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
+        """Shared area as a fraction of the smaller box."""
+        iw = min(a[2], b[2]) - max(a[0], b[0])
+        ih = min(a[3], b[3]) - max(a[1], b[1])
+        if iw <= 0 or ih <= 0:
+            return 0.0
+        return iw * ih / max(1.0, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+
+    def propagate(self, now: float, frame_w: int, frame_h: int, smooth: bool = True, frame: Any = None) -> List[Dict[str, Any]]:
         import numpy as np
 
         with self._lock:
             tracks = self._tracks
+        # (track_id, person, joints or None) of everybody still shown
+        shown_people: List[Tuple[int, Dict[str, Any], Any]] = []
+        for tid, st in tracks.items():
+            if -0.5 <= now - float(st["ts"]) <= max(st["hold"], min(self.MAX_HOLD_SEC, 3.0 * self._interval)):
+                kps = (st.get("overlay") or {}).get("kps")
+                shown_people.append((tid, st, None if kps is None else np.asarray(kps, dtype=np.float32).reshape(-1, 2)))
+        followed: Dict[int, Tuple[Any, Any]] = {}
+        if frame is not None and tracks:
+            gray = self.note_frame(frame, now)
+            with_joints = [p for p in shown_people if p[2] is not None][: self.FLOW_MAX_PEOPLE]
+            followed = self._follow(with_joints, gray, now, self.FLOW_WIDTH / float(max(1, frame_w)))
+        corner = np.array([frame_w - 1, frame_h - 1], dtype=np.float32)
         out: List[Dict[str, Any]] = []
         alive: set = set()
-        for tid, st in tracks.items():
-            dt = now - float(st["ts"])
-            if dt < -0.5 or dt > st["hold"]:
-                continue
-            dt = max(0.0, dt)
+        for tid, st, base_kps in shown_people:
+            dt = max(0.0, now - float(st["ts"]))
             # Extrapolate briefly, then hold still: a stopped person must not drift off.
             dt_x = min(dt, self.max_extrapolate_sec)
             damp = max(0.35, 1.0 - 0.6 * dt_x)
@@ -357,25 +517,26 @@ class LightweightBoxPropagator:
             x1, y1, x2, y2 = st["bbox"]
             bw = x2 - x1
             bh = y2 - y1
+            ov = st.get("overlay") or None
+            kps_t = None
+            moved = followed.get(tid)
+            if moved is not None:
+                dx, dy = float(moved[1][0]), float(moved[1][1])
             nx1 = max(0.0, min(float(frame_w) - bw, x1 + dx))
             ny1 = max(0.0, min(float(frame_h) - bh, y1 + dy))
             target = np.array([nx1, ny1, min(float(frame_w), nx1 + bw), min(float(frame_h), ny1 + bh)], dtype=np.float32)
-
-            ov = st.get("overlay") or None
-            kps_t = None
-            if ov is not None and ov.get("kps") is not None:
-                base_kps = np.asarray(ov["kps"], dtype=np.float32).reshape(-1, 2)
+            if base_kps is not None:
                 kv = st.get("kp_v")
-                if kv is not None and kv.shape == base_kps.shape and dt_x > 0.0:
+                if moved is not None:
+                    kps_t = moved[0]
+                elif kv is not None and kv.shape == base_kps.shape and dt_x > 0.0:
                     # Extrapolate each joint independently (hands track smoothly at 60 FPS even if body is still)
                     kps_t = base_kps + kv * (dt_x * damp * 0.72)
-                    kps_t[:, 0] = np.clip(kps_t[:, 0], 0.0, float(frame_w - 1))
-                    kps_t[:, 1] = np.clip(kps_t[:, 1], 0.0, float(frame_h - 1))
-                    # Preserve zeroed invalid keypoints
-                    inv = (base_kps[:, 0] <= 1.0) | (base_kps[:, 1] <= 1.0)
-                    kps_t[inv] = base_kps[inv]
-                else:
+                if kps_t is None:
                     kps_t = base_kps + np.array([nx1 - x1, ny1 - y1], dtype=np.float32)
+                else:
+                    # Missing joints stay at zero
+                    kps_t = np.where((base_kps > 1.0).all(axis=1)[:, None], np.minimum(np.maximum(kps_t, 0.0), corner), base_kps)
 
             shown = self._shown.get(tid) if smooth else None
             if shown is not None:
@@ -420,6 +581,8 @@ class LightweightBoxPropagator:
             out.append(item)
         for tid in [t for t in self._shown if t not in alive]:
             del self._shown[tid]
+        for tid in [t for t in self._flow if t not in alive]:
+            del self._flow[tid]
         return out
 
     def clear(self) -> None:

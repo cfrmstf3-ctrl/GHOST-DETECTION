@@ -14,7 +14,9 @@ from __future__ import annotations
 from collections import deque
 import json
 import os
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -313,6 +315,7 @@ class HardwareLoadBalancer:
         self.high_ram_pct = float(high_ram_pct)
         self.poll_interval_sec = max(0.5, float(poll_interval_sec))
         self._last_poll = 0.0
+        self._measuring = False
         self._last_snapshot: Dict[str, Any] = {
             "cpu_pct": 0.0,
             "ram_pct": 0.0,
@@ -341,11 +344,24 @@ class HardwareLoadBalancer:
             return None, None
 
     def sample(self, force: bool = False) -> Dict[str, Any]:
+        """Latest values. They are renewed in the background: the live view calls this, and `nvidia-smi` takes up to 0.5 s."""
         now = time.time()
-        if not force and (now - self._last_poll) < self.poll_interval_sec:
-            return dict(self._last_snapshot)
-        self._last_poll = now
+        if force:
+            self._last_poll = now
+            self._measure()
+        elif not self._measuring and not 0.0 <= now - self._last_poll < self.poll_interval_sec:
+            self._last_poll = now
+            self._measuring = True
+            threading.Thread(target=self._measure, daemon=True, name="ghost-hardware").start()
+        return dict(self._last_snapshot)
 
+    def _measure(self) -> None:
+        try:
+            self._last_snapshot = self._read_hardware()
+        finally:
+            self._measuring = False
+
+    def _read_hardware(self) -> Dict[str, Any]:
         cpu_pct = 0.0
         ram_pct = 0.0
         try:
@@ -370,7 +386,7 @@ class HardwareLoadBalancer:
             or ram_pct >= self.high_ram_pct
         )
         level = "critical" if critical else ("elevated" if elevated else "normal")
-        self._last_snapshot = {
+        return {
             "cpu_pct": round(cpu_pct, 1),
             "ram_pct": round(ram_pct, 1),
             "gpu_temp_c": gpu_temp,
@@ -378,7 +394,6 @@ class HardwareLoadBalancer:
             "load_level": level,
             "throttled": level != "normal",
         }
-        return dict(self._last_snapshot)
 
     def target_fps_for_camera(self, priority: int = 0, observed_ms: Optional[float] = None) -> float:
         """Priority 0 = primary camera; uses measured real cycle duration instead of assuming 30 FPS."""
@@ -394,8 +409,63 @@ class HardwareLoadBalancer:
         return max(8.0, base * 0.65) if priority == 0 else max(4.0, base * 0.40)
 
 
+_CONVERT_LOCK = threading.Lock()
+
+
+def find_ffmpeg() -> str:
+    """ffmpeg.exe shipped in the runtime folder, else one on PATH, else ''."""
+    here = Path(__file__).resolve().parent
+    for cand in (Path(sys.executable).parent / "ffmpeg.exe", here.parent / "runtime" / "ffmpeg.exe"):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("ffmpeg") or ""
+
+
+def plays_in_browser(path: Path) -> bool:
+    cap = cv2.VideoCapture(str(path))
+    try:
+        code = int(cap.get(cv2.CAP_PROP_FOURCC)) if cap.isOpened() else 0
+    finally:
+        cap.release()
+    return "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)).lower() in ("avc1", "h264")
+
+
+def ensure_browser_mp4(path: Path) -> bool:
+    """Rewrite an MP4 as H.264 in place. OpenCV writes MPEG-4 Part 2, which browsers and phones refuse to play."""
+    path = Path(path)
+    with _CONVERT_LOCK:  # one at a time: a burst of alerts must not take the CPU from the live analysis
+        if not path.is_file():
+            return False
+        if plays_in_browser(path):
+            return True
+        exe = find_ffmpeg()
+        if not exe:
+            return False
+        tmp = path.with_name(f"{path.stem}.h264.tmp.mp4")
+        cmd = [
+            exe, "-y", "-loglevel", "error", "-i", str(path), "-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "2",
+            "-movflags", "+faststart", str(tmp),
+        ]
+        # Normal priority: below-normal starved for over a minute on a busy PC, and the phone waits for this clip
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=flags)
+            if done.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 512:
+                return False
+            tmp.replace(path)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 class ClipRecorderQueue:
     """Bounded async MP4 evidence recorder queue (max 2 concurrent writers, max 8 pending).
+
+    A job mostly waits for the seconds after its alert, so there may be more workers than writers: with two workers the
+    third of several quick alerts waited for the first clip to end, and its video reached the phone that much later.
 
     - NEVER touches VideoCapture.read() — collects post-event 15s frames solely from the
       camera thread's ring buffer timestamps (`snapshot_ring_buffer_after`).
@@ -403,8 +473,9 @@ class ClipRecorderQueue:
       so analysis never stalls even under simultaneous multi-person events.
     """
 
-    def __init__(self, max_workers: int = 2, max_pending: int = 8) -> None:
+    def __init__(self, max_workers: int = 2, max_pending: int = 8, max_writers: int = 2) -> None:
         self.max_workers = max(1, int(max_workers))
+        self._writers = threading.Semaphore(max(1, int(max_writers)))
         self.max_pending = max(1, int(max_pending))
         self._cond = threading.Condition()
         self._pending: Deque[Dict[str, Any]] = deque()
@@ -439,7 +510,11 @@ class ClipRecorderQueue:
         on_drop: Optional[Callable[[Dict[str, Any]], None]] = None,
         logger: Any = None,
         focus_norm: Optional[Tuple[float, float, float]] = None,
+        quick_path: Optional[Path] = None,
+        quick_post_seconds: float = 2.0,
+        on_quick: Optional[Callable[[Optional[Path]], None]] = None,
     ) -> None:
+        """`on_quick` receives a shorter clip (written to `quick_path`) soon after the alert, or None if it failed."""
         dropped_job = None
         with self._cond:
             if len(self._pending) >= self.max_pending:
@@ -456,6 +531,9 @@ class ClipRecorderQueue:
                     "on_finish": on_finish,
                     "logger": logger,
                     "focus_norm": focus_norm,
+                    "quick_path": quick_path,
+                    "quick_post": min(float(quick_post_seconds), float(post_seconds)),
+                    "on_quick": on_quick,
                 }
             )
             self._cond.notify()
@@ -471,6 +549,7 @@ class ClipRecorderQueue:
                     on_drop(ev_d)
                 except Exception:
                     pass
+            self._report_quick(dropped_job, None)
 
     def _worker_loop(self) -> None:
         while True:
@@ -489,101 +568,116 @@ class ClipRecorderQueue:
                 with self._cond:
                     self._active = max(0, self._active - 1)
 
-    def _run_job(self, job: Dict[str, Any]) -> None:
-        event = job["event"]
-        out_path: Path = job["out_path"]
-        alert_ts: float = job["alert_ts"]
-        post_sec: float = job["post_seconds"]
-        fps: float = job["clip_fps"]
-        pre_pairs: List[Tuple[float, np.ndarray]] = job["pre_frames"]
-        get_post = job["get_post_frames"]
-        on_finish = job["on_finish"]
-        logger = job["logger"]
-
-        try:
-            # Wait for post_seconds while camera thread fills the ring buffer (NEVER calls cap.read!)
-            deadline = alert_ts + post_sec
-            while self._running and time.time() < deadline:
-                time.sleep(min(0.25, max(0.02, deadline - time.time())))
-
-            post_pairs: List[Tuple[float, np.ndarray]] = []
-            if get_post is not None:
-                try:
-                    post_pairs = get_post(alert_ts)
-                except Exception as exc:
-                    if logger is not None:
-                        logger.warning("kayit kuyrugu halka okuma hatasi: %s", exc)
-
-            # Build target 30s (15+15s) frame sequence at `fps` (8 fps -> 240 frames = 30.0s)
-            pre_frames = [f for _, f in pre_pairs]
-            post_frames = [f for _, f in post_pairs]
-            target_pre = int(round(post_sec * fps))
-            target_post = int(round(post_sec * fps))
-
-            def _fit_count(frames: List[np.ndarray], target_n: int, fallback: Optional[np.ndarray]) -> List[np.ndarray]:
-                if not frames:
-                    return [fallback] * target_n if fallback is not None else []
-                if len(frames) >= target_n:
-                    idxs = np.linspace(0, len(frames) - 1, target_n, dtype=int)
-                    return [frames[int(k)] for k in idxs]
-                # Gentle temporal stretch (repeat nearest frames) when camera delivered fewer than target_n
-                idxs = np.linspace(0, len(frames) - 1, target_n, dtype=int)
-                return [frames[int(k)] for k in idxs]
-
-            ref = pre_frames[-1] if pre_frames else (post_frames[0] if post_frames else None)
-            if ref is None:
-                event["video_status"] = "failed"
-                return
-
-            all_frames = _fit_count(pre_frames, target_pre, ref) + _fit_count(post_frames, target_post, ref)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            fh, fw = all_frames[0].shape[:2]
-            writer, codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
-            if writer is None:
-                event["video_status"] = "failed"
-                return
+    @staticmethod
+    def _report_quick(job: Dict[str, Any], path: Optional[Path]) -> None:
+        done, job["on_quick"] = job.get("on_quick"), None  # exactly once per alert
+        if done is not None:
             try:
-                focus_norm = job.get("focus_norm")
-                stamp = f"GHOST DETECTION | {event.get('timestamp', '')} | {event.get('camera_name', '')}"
-                focus_start = max(0, target_pre - int(fps * 1.5))
-                focus_end = min(len(all_frames), target_pre + int(fps * 3.0))
-                try:
-                    from smart_analytics import draw_oxania_focus_circle
-                except Exception:
-                    draw_oxania_focus_circle = None
+                done(path)
+            except Exception as exc:
+                if job.get("logger") is not None:
+                    job["logger"].warning("Hizli klip bildirimi basarisiz: %s", exc)
 
-                for idx, fr in enumerate(all_frames):
-                    if fr.shape[1] != fw or fr.shape[0] != fh:
-                        fr = cv2.resize(fr, (fw, fh))
-                    else:
-                        fr = fr.copy()
-                    # Burn Oxania green focus circle directly into the evidence MP4 around the alert moment
-                    if focus_norm is not None and draw_oxania_focus_circle is not None and focus_start <= idx <= focus_end:
-                        nx, ny, nr = focus_norm
-                        fx = int(nx * fw)
-                        fy = int(ny * fh)
-                        frad = max(18, int(nr * min(fw, fh)))
-                        draw_oxania_focus_circle(fr, fx, fy, frad, pulse_phase=idx * 0.45)
-                        cv2.putText(fr, "ODAK", (max(6, fx - 22), max(18, fy - frad - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (75, 235, 95), 2, cv2.LINE_AA)
-                    cv2.putText(fr, stamp, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
-                    writer.write(fr)
-            finally:
-                writer.release()
+    def _wait_until(self, deadline: float) -> None:
+        while self._running and time.time() < deadline:
+            time.sleep(min(0.25, max(0.02, deadline - time.time())))
 
-            dur = round(len(all_frames) / float(fps), 1)
+    def _post_pairs(self, job: Dict[str, Any]) -> List[Tuple[float, np.ndarray]]:
+        try:
+            return job["get_post_frames"](job["alert_ts"]) if job["get_post_frames"] is not None else []
+        except Exception as exc:
+            if job["logger"] is not None:
+                job["logger"].warning("kayit kuyrugu halka okuma hatasi: %s", exc)
+            return []
+
+    @staticmethod
+    def _write_clip(
+        job: Dict[str, Any], out_path: Path, post_pairs: List[Tuple[float, np.ndarray]], post_sec: float
+    ) -> Tuple[int, str]:
+        """Write pre + post frames as an H.264 MP4; returns (frame count, codec), (0, "none") on failure."""
+        event, fps = job["event"], job["clip_fps"]
+        pre_frames = [f for _, f in job["pre_frames"]]
+        post_frames = [f for _, f in post_pairs]
+        pre_sec = job["post_seconds"]
+        if len(job["pre_frames"]) >= 2:
+            pre_sec = max(1.0, job["alert_ts"] - job["pre_frames"][0][0])
+        ref = pre_frames[-1] if pre_frames else (post_frames[0] if post_frames else None)
+        if ref is None:
+            return 0, "none"
+
+        def fit(frames: List[np.ndarray], n: int) -> List[np.ndarray]:
+            # Evenly spaced picks: repeats frames when the camera delivered fewer than the clip needs
+            src = frames or [ref]
+            return [src[int(k)] for k in np.linspace(0, len(src) - 1, n, dtype=int)]
+
+        n_pre = max(1, int(round(pre_sec * fps)))
+        all_frames = fit(pre_frames, n_pre) + fit(post_frames, max(1, int(round(post_sec * fps))))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fh, fw = all_frames[0].shape[:2]
+        writer, codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
+        if writer is None:
+            return 0, "none"
+        try:
+            from smart_analytics import draw_oxania_focus_circle
+        except Exception:
+            draw_oxania_focus_circle = None
+        focus_norm = job.get("focus_norm")
+        stamp = f"GHOST DETECTION | {event.get('timestamp', '')} | {event.get('camera_name', '')}"
+        focus_start, focus_end = max(0, n_pre - int(fps * 1.5)), min(len(all_frames), n_pre + int(fps * 3.0))
+        try:
+            for idx, fr in enumerate(all_frames):
+                fr = cv2.resize(fr, (fw, fh)) if fr.shape[1] != fw or fr.shape[0] != fh else fr.copy()
+                # Green focus circle in the evidence clip around the alert moment
+                if focus_norm is not None and draw_oxania_focus_circle is not None and focus_start <= idx <= focus_end:
+                    nx, ny, nr = focus_norm
+                    fx, fy, frad = int(nx * fw), int(ny * fh), max(18, int(nr * min(fw, fh)))
+                    draw_oxania_focus_circle(fr, fx, fy, frad, pulse_phase=idx * 0.45)
+                    cv2.putText(fr, "ODAK", (max(6, fx - 22), max(18, fy - frad - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (75, 235, 95), 2, cv2.LINE_AA)
+                cv2.putText(fr, stamp, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
+                writer.write(fr)
+        finally:
+            writer.release()
+        return len(all_frames), "avc1" if ensure_browser_mp4(out_path) else codec
+
+    def _run_job(self, job: Dict[str, Any]) -> None:
+        event, logger, on_finish = job["event"], job["logger"], job["on_finish"]
+        alert_ts, post_sec, fps = job["alert_ts"], job["post_seconds"], job["clip_fps"]
+        seen: List[Tuple[float, np.ndarray]] = []
+        try:
+            # The camera thread fills the ring buffer meanwhile (never calls cap.read here)
+            if job["on_quick"] is not None and job["quick_path"] is not None:
+                self._wait_until(alert_ts + job["quick_post"])
+                seen = self._post_pairs(job)
+                quick = [p for p in seen if p[0] <= alert_ts + job["quick_post"] + 0.2]
+                with self._writers:  # blurring faces for the phone (in `on_quick`) is as heavy as writing
+                    wrote, _ = self._write_clip(job, Path(job["quick_path"]), quick, job["quick_post"])
+                    self._report_quick(job, Path(job["quick_path"]) if wrote else None)
+            self._wait_until(alert_ts + post_sec)
+            post_pairs = self._post_pairs(job)
+            # Written late (busy computer, or the alert waited): the camera has forgotten the first of these seconds by now
+            # and also holds some from after the end.
+            post_pairs = [p for p in seen if not post_pairs or p[0] < post_pairs[0][0]] + post_pairs
+            post_pairs = [p for p in post_pairs if p[0] <= alert_ts + post_sec + 0.2] or post_pairs
+            with self._writers:
+                count, codec = self._write_clip(job, job["out_path"], post_pairs, post_sec)
+            if not count:
+                event["video_status"] = "failed"
+                return
+            dur = round(count / float(fps), 1)
             event["video_status"] = "ready"
             event["video_codec"] = codec
             event["video_duration_sec"] = dur
             if logger is not None:
                 logger.info(
                     "kayit kuyrugu tamamlandi: id=%s sure=%.1fsn (pre=%d post=%d) aktif=%d bekleyen=%d",
-                    event.get("id", ""), dur, len(pre_frames), len(post_frames), self.active_count, self.pending_count,
+                    event.get("id", ""), dur, len(job["pre_frames"]), len(post_pairs), self.active_count, self.pending_count,
                 )
         except Exception as exc:
             event["video_status"] = "failed"
             if logger is not None:
                 logger.error("kayit kuyrugu hatasi (id=%s): %s", event.get("id", ""), exc)
         finally:
+            self._report_quick(job, None)
             if on_finish is not None:
                 try:
                     on_finish(event)
