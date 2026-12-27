@@ -241,7 +241,15 @@ module.exports = async function handler(req, res) {
   const trigger = String(body.trigger || "unknown").slice(0, 48);
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
   const escalateBorderline = Boolean(body.escalate_borderline);
-  const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}`;
+  let extraScene = "";
+  if (trigger === "team_handoff") {
+    extraScene = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag.";
+  } else if (trigger === "team_shielding") {
+    extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
+  } else if (trigger === "shelf_sweep") {
+    extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  }
+  const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}${extraScene}`;
 
   try {
     const out = hasCustom

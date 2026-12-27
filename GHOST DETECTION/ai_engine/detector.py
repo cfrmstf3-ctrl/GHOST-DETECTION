@@ -263,11 +263,18 @@ class ShopliftingDetector:
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
+        from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(url=str(getattr(config, "cloud_vlm_url", "") or ""))
         self._vlm_rescue_inflight: set[int] = set()
         self._vlm_rescue_lock = threading.Lock()
         self._camera_vlm_rescue_ts: Dict[str, float] = {}
+        self._camera_last_alert_tid: Dict[str, int] = {}
+        self._team_vlm_inflight: set[Tuple[str, int, int, str]] = set()
+        self.active_thieves = ActiveThiefTracker(window_sec=25.0)
+        self.shelf_sweep = ShelfSweepTracker()
+        self.team_detector = TeamBehaviorDetector(cooldown_sec=12.0)
+        self.cross_camera = CrossCameraTracker(ttl_sec=90.0)
         self._default_preprocessor = FramePreprocessor(
             max_width=config.preprocess_max_width,
             enable_clahe=config.legacy_enhance,
@@ -1043,7 +1050,13 @@ class ShopliftingDetector:
         """How soon after the last alert on this camera this person may be reported; None = the usual time."""
         if moment:
             return INSERT_MERGE_SEC  # a hand that has just gone in is an act of its own, whoever was reported before it
-        last_on_camera = self._camera_alert_times.get(cam or self._active_camera_name or self.config.camera_name, (float("inf"), 0.0))[0]
+        cam_key = cam or self._active_camera_name or self.config.camera_name
+        last_tid = getattr(self, "_camera_last_alert_tid", {}).get(cam_key)
+        cur_tid = getattr(state, "track_id", None)
+        if last_tid is not None and cur_tid is not None and int(cur_tid) != int(last_tid):
+            # Different person on the same camera: allow parallel multi-thief alerts without merging into Thief #1
+            return INSERT_MERGE_SEC
+        last_on_camera = self._camera_alert_times.get(cam_key, (float("inf"), 0.0))[0]
         next_act = state.acts.over and state.acts.last > 0.0
         # Somebody who came into the picture after that alert was no part of it (also: the same person under a new id)
         return REARM_GAP_SEC if next_act or state.first_seen > last_on_camera else None
@@ -3038,6 +3051,9 @@ class ShopliftingDetector:
         if level == "alarm":
             state.last_alarm_time = now
         if level is not None:
+            last_tids = getattr(self, "_camera_last_alert_tid", None)
+            if isinstance(last_tids, dict):
+                last_tids[cam] = int(state.track_id)
             self._raise_alert(state, held.inp, trigger, paced, level=level, **alert)
 
     def _analyze_pose_model(
@@ -3085,6 +3101,9 @@ class ShopliftingDetector:
         active_foot_bboxes: List[Tuple[int, int, int, int]] = []
         zone_people: List[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray]]] = []
         focus_candidate: Optional[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[int, int, int, int]], str]] = None
+        multi_focus_items: List[Tuple[int, Tuple[int, int, int, int], str]] = []
+        from multi_thief import FramePersonSnapshot, draw_multi_focus_hud
+        frame_snapshots: List[FramePersonSnapshot] = []
         outside_min_sec = 0.35
         if self.config.sensitivity <= 0.55:
             outside_min_sec = 0.50
@@ -3813,14 +3832,18 @@ class ShopliftingDetector:
                 }
             )
 
-            # Oxania Focus Circle & Auto-Crop Zoom priority selection
+            # Oxania Focus Circle & Auto-Crop Zoom priority selection (+ Multi-Focus list for simultaneous thieves)
             if self.config.focus_zoom_enabled:
                 if is_fall_alert:
                     self._focus_until[tid] = now + 5.0
                 if is_alert or is_fall_alert or now < self._focus_until.get(tid, 0.0):
-                    focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "ACIL ODAK" if is_fallen else "ODAK")
-                elif focus_candidate is None and disp_lbl == "Elinde":
-                    focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "TAKIP")
+                    tag_m = "ACIL ODAK" if is_fallen else "ODAK"
+                    focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, tag_m)
+                    multi_focus_items.append((tid, bbox, tag_m))
+                elif disp_lbl == "Elinde":
+                    if focus_candidate is None:
+                        focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "TAKIP")
+                    multi_focus_items.append((tid, bbox, "TAKIP"))
 
             # --- Upgrade #4: "Shelf Reach -> Hand to Waist/Pocket/Bag" physical chain tracker ---
             if now < state.shelf_reach_ts:
@@ -3861,6 +3884,106 @@ class ShopliftingDetector:
                 and not on_phone
                 and dec_in.own_ok
                 and not chest_only
+            )
+
+            cam_active_name = self._active_camera_name or self.config.camera_name
+            # --- Feature #4: Organized Bulk Shelf-Sweep Tracker (>= 3 rapid shelf->body/bag cycles in 8s) ---
+            shelf_reach_now = bool(
+                not in_cashier_roi
+                and not on_phone
+                and dec_in.own_ok
+                and (
+                    out.get("state") == "DISARDAN"
+                    or wrist_in_shelf
+                    or (near_shelf_roi and float(getattr(state.intake, "outside_duration", 0.0)) >= 0.30)
+                )
+            )
+            sweep_ev = self.shelf_sweep.update(
+                cam_active_name,
+                tid,
+                now,
+                shelf_reach_active=shelf_reach_now,
+                conceal_touch=hand_to_waist_or_bag,
+                eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok and not chest_only),
+            )
+            if sweep_ev is not None:
+                self._focus_until[tid] = now + 8.0
+                if self.config.vlm_check_enabled and len(state.vlm_tube) >= 4:
+                    self._maybe_cloud_vlm_rescue(
+                        state=state,
+                        now=now,
+                        frame=frame,
+                        bbox=bbox,
+                        kps=kps_f,
+                        confs=kcf_f,
+                        bag_box=state.intake.candidate_bag_box,
+                        calib_features={**alert_feats, "trigger": "shelf_sweep", "sweep_cycles": float(sweep_ev.cycles)},
+                        camera_name=cam_active_name,
+                        trigger_kind="shelf_sweep",
+                        escalate_borderline=True,
+                        custom_prefix=f"KRITIK: TOPLU RAF SUPURME ({sweep_ev.cycles} hizli alim / {sweep_ev.span_sec:.1f} sn)!",
+                    )
+                elif dec_in.bag_now or float(s_score) >= 0.45:
+                    self._emit_alert(
+                        frame=frame,
+                        bbox=bbox,
+                        confidence=0.90,
+                        reason=f"KRITIK: TOPLU RAF SUPURME ({sweep_ev.cycles} hizli alim)! Cikista kontrol edin.",
+                        track_id=tid,
+                        kps=kps_f,
+                        confs=kcf_f,
+                        bag_box=state.intake.candidate_bag_box,
+                        calib_features={**alert_feats, "trigger": "shelf_sweep", "sweep_cycles": float(sweep_ev.cycles)},
+                        level="alarm",
+                        camera_name=cam_active_name,
+                    )
+
+            # --- Feature #5: KVKK-Safe Cross-Camera Clothing Re-ID (zero face recognition) ---
+            if state.torso_hist is not None:
+                cc_match = self.cross_camera.match_on_camera(
+                    cam_active_name, tid, state.torso_hist, now, in_cashier=bool(in_cashier_roi)
+                )
+                if cc_match is not None:
+                    self._focus_until[tid] = now + 8.0
+                    multi_focus_items.append((tid, bbox, "TAKIP"))
+                    self._emit_alert(
+                        frame=frame,
+                        bbox=bbox,
+                        confidence=min(0.95, max(0.78, float(cc_match.similarity))),
+                        reason=(
+                            f"CAPRAZ KAMERA TAKIBI: {cc_match.source_camera} (ID:{cc_match.source_track_id}) "
+                            f"suphelisi {cc_match.elapsed_sec:.0f} sn sonra {cc_match.target_camera} kamerasinda goruldu "
+                            f"(%{int(cc_match.similarity * 100)} kiyafet eslesmesi)!"
+                        ),
+                        track_id=tid,
+                        kps=kps_f,
+                        confs=kcf_f,
+                        bag_box=state.intake.candidate_bag_box,
+                        calib_features={"trigger": "cross_camera_reid", "reid_sim": float(cc_match.similarity)},
+                        level="alarm",
+                        event_type="cross_camera",
+                        camera_name=cam_active_name,
+                    )
+
+            frame_snapshots.append(
+                FramePersonSnapshot(
+                    tid=tid,
+                    bbox=bbox,
+                    kps=kps_f,
+                    confs=kcf_f,
+                    bag_box=state.intake.candidate_bag_box,
+                    shelf_reach_ts=state.shelf_reach_ts,
+                    near_shelf=bool(near_shelf_roi),
+                    in_cashier=bool(in_cashier_roi),
+                    on_phone=bool(on_phone),
+                    own_ok=bool(dec_in.own_ok),
+                    inserted=bool(dec_in.inserted),
+                    bag_now=bool(dec_in.bag_now),
+                    s_score=float(s_score),
+                    covered=float(dec_in.covered),
+                    shelf_reach_conceal=bool(shelf_reach_conceal),
+                    torso_hist=state.torso_hist,
+                )
             )
 
             if held is not None:
@@ -3923,6 +4046,13 @@ class ShopliftingDetector:
                     escalate_borderline=high_prio,
                 )
 
+        # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---
+        cam_cur = self._active_camera_name or self.config.camera_name
+        if self.config.vlm_check_enabled and len(frame_snapshots) >= 2:
+            team_events = self.team_detector.update(cam_cur, frame_snapshots, now, hi_frame, (fh, fw))
+            for tev in team_events:
+                self._verify_team_event(tev, frame, cam_cur, now)
+
         # Restricted-area entry & loitering dwell rules (zero-cost when no restricted/loitering zones drawn)
         self._frame_people = (
             [p[0] for p in zone_people],
@@ -3960,6 +4090,13 @@ class ShopliftingDetector:
                 annotated=annotated,
                 items=propagator_items,
                 now=now,
+            )
+        # --- Feature #6: Multi-Focus Brackets & Simultaneous Multi-Suspect Banner ---
+        if self.config.focus_zoom_enabled:
+            draw_multi_focus_hud(
+                annotated,
+                multi_focus_items,
+                simultaneous_ids=self.active_thieves.active_ids(cam_cur, now),
             )
 
         if self._active_propagator is not None:
@@ -4377,11 +4514,12 @@ class ShopliftingDetector:
         camera_name: str,
         trigger_kind: str = "vlm_candidate",
         escalate_borderline: bool = False,
+        custom_prefix: str = "",
     ) -> None:
-        """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite) about mid-confidence local cues.
+        """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite -> Flash) about mid-confidence local cues.
 
-        Emits an `alarm` ONLY if Cloud VLM confirms `verdict == "theft"` with `confidence >= 0.72`;
-        otherwise produces zero alerts (boosts recall without adding false-alarm fatigue).
+        Parallel per-track lock allows up to 4 simultaneous shoppers on the same camera to be
+        verified concurrently without blocking Thief #2 behind Thief #1.
         """
         tid = int(state.track_id)
         if now < state.last_vlm_rescue_ts:
@@ -4391,10 +4529,7 @@ class ShopliftingDetector:
         if now - max(state.last_alert_time, state.last_alarm_time) < max(15.0, float(self.config.cooldown_seconds)):
             return
         with self._vlm_rescue_lock:
-            cam_last = self._camera_vlm_rescue_ts.get(camera_name, -1e9)
-            if now < cam_last:
-                cam_last = -1e9
-            if tid in self._vlm_rescue_inflight or (now - cam_last) < 4.5:
+            if tid in self._vlm_rescue_inflight or len(self._vlm_rescue_inflight) >= 4:
                 return
             self._vlm_rescue_inflight.add(tid)
             self._camera_vlm_rescue_ts[camera_name] = now
@@ -4436,12 +4571,14 @@ class ShopliftingDetector:
                     feats = dict(calib_features)
                     feats["vlm_verdict"] = verdict
                     feats["vlm_conf"] = conf
-                    msg = f"{ALERT_MESSAGE} [AI Dogrulama: {reason_tr}]" if reason_tr else ALERT_MESSAGE
+                    base_msg = f"{custom_prefix} {ALERT_MESSAGE}".strip() if custom_prefix else ALERT_MESSAGE
+                    msg = f"{base_msg} [AI Dogrulama: {reason_tr}]" if reason_tr else base_msg
                     state.last_alert_time = now
                     state.last_alarm_time = now
                     state.acts.reported(now)
                     state.alert_shown_until = now + ALERT_SHOWN_SEC
                     self._focus_until[tid] = now + 5.0
+                    self._camera_last_alert_tid[camera_name] = tid
                     prev_cam = self._camera_alert_times.get(camera_name, (float("-inf"), float("-inf")))
                     self._camera_alert_times[camera_name] = (max(prev_cam[0], now), max(prev_cam[1], now))
                     ev = self._emit_alert(
@@ -4477,6 +4614,69 @@ class ShopliftingDetector:
         else:
             _worker()
 
+    def _verify_team_event(self, tev: Any, frame: np.ndarray, camera_name: str, now: float) -> None:
+        """Silently verifies a 2-person coordinated handoff or shielding event via Cloud VLM."""
+        key = (str(camera_name), int(tev.tids[0]), int(tev.tids[1]), str(tev.kind))
+        with self._vlm_rescue_lock:
+            if key in self._team_vlm_inflight or len(self._team_vlm_inflight) >= 3:
+                return
+            self._team_vlm_inflight.add(key)
+
+        frame_copy = frame.copy()
+        at_ts = time.time()
+        cam_ref = self.camera
+        before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
+
+        def _worker() -> None:
+            try:
+                # Joint frames already had EVERY person's head locally blurred via blur_multi_heads()
+                res = self.vlm_verifier.verify(
+                    tev.frames,
+                    trigger=tev.kind,
+                    camera_name=camera_name,
+                    blur_faces=False,
+                    hand_zoom=False,
+                    escalate_borderline=True,
+                )
+                verdict = str(res.get("verdict") or "").lower()
+                conf = float(res.get("confidence") or 0.0)
+                reason_tr = str(res.get("reason_tr") or "").strip()
+                if res.get("available") and verdict == "theft" and conf >= 0.80:
+                    label = "EKIP PASLASMA HIRSIZLIGI" if tev.kind == "team_handoff" else "PERDELEME / GOZCU HIRSIZLIGI"
+                    msg = f"KRITIK: {label} (ID:{tev.tids[0]} & ID:{tev.tids[1]})!"
+                    if reason_tr:
+                        msg += f" [AI Dogrulama: {reason_tr}]"
+                    for t_id in tev.tids:
+                        self._focus_until[int(t_id)] = now + 8.0
+                    self._emit_alert(
+                        frame=frame_copy,
+                        bbox=tev.union_bbox,
+                        confidence=max(0.84, min(0.99, conf)),
+                        reason=msg,
+                        track_id=int(tev.tids[0]),
+                        calib_features={
+                            "trigger": tev.kind,
+                            "vlm_verdict": verdict,
+                            "vlm_conf": conf,
+                            "team_partner_id": float(tev.tids[1]),
+                        },
+                        level="alarm",
+                        camera_name=camera_name,
+                        camera=cam_ref,
+                        at=at_ts,
+                        before=before,
+                    )
+            except Exception as exc:
+                self._logger.warning("Ekip VLM dogrulama hatasi: %s", exc)
+            finally:
+                with self._vlm_rescue_lock:
+                    self._team_vlm_inflight.discard(key)
+
+        if self._async_temporal:
+            threading.Thread(target=_worker, name=f"vlm-team-{tev.tids[0]}-{tev.tids[1]}", daemon=True).start()
+        else:
+            _worker()
+
     def _emit_alert(
         self,
         frame: np.ndarray,
@@ -4500,6 +4700,18 @@ class ShopliftingDetector:
         """`camera_name`, `camera`, `at` (clock time), `before` and `after` (pictures up to then and since): for an alert
         that waited; by default the camera analysed now. `check`: the AI has watched its clip."""
         cam_ref = camera or self.camera
+        cam_emit_name = camera_name or self._active_camera_name or self.config.camera_name
+        alert_ts = at or time.time()
+        if event_type == "theft" and level == "alarm":
+            active_th = getattr(self, "active_thieves", None)
+            if active_th is not None:
+                reason = active_th.decorate_reason(cam_emit_name, track_id, level, reason, alert_ts)
+            cc_tr = getattr(self, "cross_camera", None)
+            tracks_d = getattr(self, "tracks", None)
+            if cc_tr is not None and isinstance(tracks_d, dict):
+                st_ref = tracks_d.get(int(track_id))
+                if st_ref is not None and st_ref.torso_hist is not None:
+                    cc_tr.register_suspect(cam_emit_name, int(track_id), st_ref.torso_hist, alert_ts)
         if check is not None and check.verdict == CONFIRMED:
             reason += CONFIRMED_NOTE
         h, w = frame.shape[:2]
