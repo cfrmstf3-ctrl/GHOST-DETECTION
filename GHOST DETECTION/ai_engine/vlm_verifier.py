@@ -276,7 +276,7 @@ class CloudVLMVerifier:
     def __init__(
         self,
         url: str = "",
-        timeout_sec: float = 9.5,
+        timeout_sec: float = 18.0,
         license_key: str = "",
         license_id: str = "",
         hwid: str = "",

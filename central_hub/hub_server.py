@@ -208,7 +208,7 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
 
     s1: Dict[str, Any] = {"ok": False, "error": "no_models"}
     for m in stage1_chain:
-        s1 = _call_gemini_model(frames_b64, context_note, m, timeout_sec=9.0)
+        s1 = _call_gemini_model(frames_b64, context_note, m, timeout_sec=6.5)
         if s1.get("ok") or not s1.get("transient"):
             break
     if not s1.get("ok"):
@@ -234,7 +234,7 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
                 stage2_chain.append(m)
         for m in stage2_chain:
             tb = 0 if ("2.5-flash" in m or "3.5-flash" in m) else None
-            s2 = _call_gemini_model(frames_b64, context_note, m, extra_instruction=s2_note, timeout_sec=11.0, thinking_budget=tb)
+            s2 = _call_gemini_model(frames_b64, context_note, m, extra_instruction=s2_note, timeout_sec=7.5, thinking_budget=tb)
             if s2.get("ok"):
                 return {**s2, "provider": f"{s1['provider']}->{m}", "escalated": True}
             if not s2.get("transient"):
