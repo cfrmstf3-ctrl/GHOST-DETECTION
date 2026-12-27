@@ -77,7 +77,9 @@ class DetectorConfig:
     dynamic_frame_skip: bool = True
     smoothing_votes: int = 3
     active_learning_enabled: bool = False
-    vlm_check_enabled: bool = False  # local Ollama VLM second opinion on alert levels (needs a GPU)
+    clip_ai_enabled: bool = True  # an AI on this computer watches the clip before an alert goes out (clip_ai.py)
+    vlm_check_enabled: bool = False  # Cloud Gemini 2.5 Flash / GPU VLM referee on candidate alerts (vlm_verifier.py)
+    cloud_vlm_url: str = ""  # Empty = default https://ghost-detection-pro.vercel.app/api/vlm/verify
     sensitivity: float = 0.65
     conf_threshold: float = 0.30
     nms_iou: float = 0.50
@@ -201,7 +203,6 @@ class PersonTrackState:
     conceal_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CONCEAL_WINDOW_LEN))
     cctv_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=CCTV_WINDOW_LEN))
     crop_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=16))
-    alert_frames: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=4))
     last_temporal_ts: float = 0.0
     last_temporal_label: str = ""
     last_temporal_prob: float = 0.0  # main model, or its mean with the second model once both have run
@@ -219,6 +220,7 @@ class PersonTrackState:
     phone_suppress_until: float = 0.0
     suspicion_score: float = 0.0
     last_bbox: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    path: Deque[Tuple[float, Tuple[float, float, float, float]]] = field(default_factory=lambda: collections.deque(maxlen=160))  # when and where (shares of the picture)
     last_reason: str = ""
     signals: TrackSignalState = field(default_factory=TrackSignalState)
     behavior: PersonBehaviorTrack = field(default_factory=PersonBehaviorTrack)

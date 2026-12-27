@@ -901,9 +901,12 @@ def same_place(scene: np.ndarray, dark: np.ndarray) -> float:
 
 class CameraHealthGuard:
     """Detects camera sabotage (lens blackout, spray/cloth cover) and prolonged signal loss. Lamps switched off are no
-    sabotage, and whatever makes the picture dark is told once, not every few minutes until morning."""
+    sabotage, and whatever makes the picture dark is told once, not every few minutes until morning. A camera that comes on
+    in the dark was not covered by anybody, and one that was away while the computer slept was not cut off."""
 
     LAMPS_OFF = 0.45  # `same_place` above this: the place is still there, only dark
+    DIM = 45.0  # in a picture this dark a lack of contrast is no sign of a cover
+    DRAWN = 0.9  # so much of a picture in one single tone: drawn ("no signal", camera switched off by its own key), no view
     SCENE_SEC = 8.0  # the place is remembered as an average over so long: a hand on its way to the lens leaves no trace
     OVER_SEC = 5.0  # good pictures for so long end a blackout
 
@@ -918,12 +921,14 @@ class CameraHealthGuard:
         self.cooldown_sec = float(cooldown_sec)
         self._state: Dict[str, Dict[str, Any]] = {}
 
-    def _slot(self, camera_name: str) -> Dict[str, Any]:
-        return self._state.setdefault(
+    def _slot(self, camera_name: str, now: float) -> Dict[str, Any]:
+        st = self._state.setdefault(
             camera_name,
             {
-                "ever_ok": False,
-                "last_ok_ts": 0.0,
+                "last_ok_ts": -1e9,  # last view of the place in good light
+                "last_picture_ts": None,
+                "asked_ts": -1e9,
+                "awake_ts": now,
                 "tamper_since": 0.0,
                 "tamper_kind": "",
                 "last_alert_ts": -1e9,
@@ -938,13 +943,18 @@ class CameraHealthGuard:
                 "good_since": None,
             },
         )
+        if now - st["asked_ts"] > self.signal_loss_sec:
+            st["awake_ts"] = now  # nobody has asked for so long: the computer slept
+        st["asked_ts"] = now
+        return st
 
     def update(self, camera_name: str, frame: np.ndarray, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """Inspect a frame (< 0.3 ms) and return a tamper alert dict if sabotage is sustained."""
         t = time.time() if now is None else float(now)
-        st = self._slot(camera_name)
+        st = self._slot(camera_name, t)
         if frame is None or frame.size == 0:
             return None
+        st["last_picture_ts"] = t
 
         small = cv2.resize(frame, (128, 72), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
@@ -965,11 +975,13 @@ class CameraHealthGuard:
             reason = "Kamera lensi kapatılmış / engellenmiş (sprey, bez veya bant şüphesi)."
 
         if not kind:
-            st["ever_ok"] = True
-            st["last_ok_ts"] = t
             st["tamper_since"] = 0.0
             st["tamper_kind"] = ""
             st["dark"], st["looks"] = None, 0
+            if np.bincount(gray.ravel()).max() >= self.DRAWN * gray.size:
+                st["last_ok_ts"], st["good_since"] = -1e9, None  # the view was gone before it got dark
+                return None
+            st["last_ok_ts"] = t
             if st["good_since"] is None or t < st["good_since"]:
                 st["good_since"] = t
             if t - st["good_since"] >= self.OVER_SEC:
@@ -981,7 +993,7 @@ class CameraHealthGuard:
             return None
 
         st["good_since"] = None
-        if kind == "blackout" and not st["told"]:
+        if not st["told"]:
             # Between black and nearly black every fraction counts: averaged before rounding, and over all looks.
             whole = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
             grey = cv2.resize(whole.astype(np.float32), (128, 72), interpolation=cv2.INTER_AREA)
@@ -993,7 +1005,10 @@ class CameraHealthGuard:
 
         if (t - st["tamper_since"]) >= self.sustain_sec and not st["told"] and (t - st["last_alert_ts"]) >= self.cooldown_sec:
             st["told"] = True
-            if kind == "blackout" and st["scene"] is not None and same_place(st["scene"], st["dark"] / st["looks"]) >= self.LAMPS_OFF:
+            if st["tamper_since"] - st["last_ok_ts"] > self.signal_loss_sec:
+                return None  # dark from the start: there was no view to cover
+            dark = st["dark"] / st["looks"]
+            if float(dark.mean()) < self.DIM and same_place(st["scene"], dark) >= self.LAMPS_OFF:
                 return None
             st["last_alert_ts"] = t
             return {
@@ -1009,14 +1024,23 @@ class CameraHealthGuard:
     def check_signal_lost(self, camera_name: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """Emit a signal-loss tamper alert if a previously live camera stays offline >= signal_loss_sec."""
         t = time.time() if now is None else float(now)
-        st = self._slot(camera_name)
-        if not st["ever_ok"] or st["last_ok_ts"] <= 0.0:
+        st = self._slot(camera_name, t)
+        if st["last_picture_ts"] is None:
             return None
-        if (t - st["last_ok_ts"]) >= self.signal_loss_sec and (t - st["last_alert_ts"]) >= self.cooldown_sec:
+        slept = st["awake_ts"] > st["last_picture_ts"]
+        away = t - (st["awake_ts"] if slept else st["last_picture_ts"])
+        patience = self.signal_loss_sec * (2.0 if slept else 1.0)  # after a sleep a camera takes up to 20 seconds to come back
+        if away >= patience and (t - st["last_alert_ts"]) >= self.cooldown_sec:
             st["last_alert_ts"] = t
+            st["good_since"] = None
             return {
                 "camera_name": camera_name,
                 "kind": "signal_lost",
-                "reason": f"Kamera bağlantısı {int(t - st['last_ok_ts'])} saniyedir kesik (kablo / NVR / güç kontrolü yapın).",
+                "reason": f"Kamera bağlantısı {int(away)} saniyedir kesik (kablo / NVR / güç kontrolü yapın).",
             }
         return None
+
+    def view_is_back(self, camera_name: str) -> bool:
+        """Whether the camera shows the place again, long enough to take a warning back."""
+        st = self._state.get(camera_name)
+        return st is not None and st["good_since"] is not None and st["asked_ts"] - st["good_since"] >= self.OVER_SEC

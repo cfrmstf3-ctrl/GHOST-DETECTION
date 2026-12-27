@@ -7,7 +7,8 @@ Order inside one person update:
   1. `select_trigger`      - first-stage cue (pose / bag / crop-YOLO / multimodal) behind the zone gates.
   2. (detector)            - confidence per trigger, exit-without-checkout fallback.
   3. `temporal_confirm`    - crop/pose/bag cues wait up to 3 s for the temporal video model to agree.
-     `PersistentCue`       - a cue that lasts without that confirmation becomes a 'suspect' note.
+     `PersistentCue`       - a cue that lasts without that confirmation becomes a 'suspect' note; its `doubt` is worth
+                             nothing alone, but the AI may watch the clip, and only if that is sure somebody is told.
      `ActWatch`            - the waiting times cover the act that was reported, not the next one of the same person.
      `harmless`            - a last look at the hands (`last_look`) found nothing taken: the alert is dropped.
      `level_after_verdicts` - what staff verdicts on the same kind of movement leave of the alert.
@@ -52,7 +53,7 @@ PERSIST_BAG_CUES = 5
 PERSIST_VISUAL_CUES = 2
 # The crop model alone is only worth a note for a person filling the picture. On 8 min of six unseen store cameras
 # (DCSASS holdout) all 3 notes it raised were false, at 0.42-0.78 of the frame height; close-ups are at 0.97+.
-PERSIST_VISUAL_MIN_HEIGHT = 0.85
+PERSIST_VISUAL_MIN_HEIGHT = 0.78
 # ... and whose picture is not shared with somebody else. Owner's desk camera: a person walking past behind the desk got
 # a note at crop score 0.76 while 55-60% of their box showed the person sitting in front; the two correct crop-only
 # notes in our recordings come from people alone in the picture. (The temporal model cannot decide this: it gives
@@ -60,7 +61,11 @@ PERSIST_VISUAL_MIN_HEIGHT = 0.85
 PERSIST_VISUAL_MAX_COVERED = 0.40
 # ... and only with a hand where something can disappear (`hand_there`). On the owner's desk camera the crop model gave
 # 0.73 to 0.76 to waving empty hands, to drinking from a bottle and to sorting cables; in all recorded thefts that got
-# such a note a hand was inside in 39% or more of the looks before it.
+# such a note a hand was inside in 39% or more of the looks before it. The two signs need not come at the same look: once the
+# hand is inside there is no item left to be seen, and the crop score drops. (A small black packet that went into black
+# trousers: the model was sure for two seconds, the skeleton saw the hand inside a quarter of a second later.)
+PERSIST_VISUAL_JOIN_SEC = 1.0
+DOUBT_TRIGGER = "visual_doubt"  # without such a hand it is only a doubt (`clip_ai`: `Check.sure_only`)
 # Own cooldown per person. It never starts the normal alert cooldown, so a weak panel note cannot hold back a
 # confirmed alert that follows it (seen on DCSASS Shoplifting021).
 PERSIST_COOLDOWN_SEC = 60.0
@@ -327,22 +332,27 @@ class PersistentCue:
     last_fired: float = float("-inf")
     last_covered: float = float("-inf")  # the peak and mean crop scores still contain pictures from back then ...
     last_empty: float = float("-inf")  # ... and those of the hands when they held nothing
+    last_sure: float = float("-inf")  # the crop model was sure enough to be heard alone
+    doubt: bool = False  # at this look (DOUBT_TRIGGER)
 
     def update(self, inp: DecisionInputs, trigger: str, again: bool = False) -> str:
         """`trigger` is this frame's unconfirmed first-stage cue; returns the note's trigger once it has lasted.
 
         `again`: the act of the last alert is over (`ActWatch`), so this is a new one."""
-        if inp.now < max(self.last_fired, self.last_covered, self.last_empty) or (self.cues and inp.now < self.cues[-1][0]):
+        if inp.now < max(self.last_fired, self.last_covered, self.last_empty, self.last_sure) or (self.cues and inp.now < self.cues[-1][0]):
             self.cues.clear()  # clock went back: new video or camera reconnect
-            self.last_fired = self.last_covered = self.last_empty = float("-inf")
+            self.last_fired = self.last_covered = self.last_empty = self.last_sure = float("-inf")
         if inp.covered >= PERSIST_VISUAL_MAX_COVERED:
             self.last_covered = inp.now
         if inp.empty_hands:
             self.last_empty = inp.now
+        self.doubt = False
         found = self._lasting(inp, trigger)
-        if not found or (inp.now - self.last_fired < PERSIST_COOLDOWN_SEC and not again):
+        if inp.now - self.last_fired < PERSIST_COOLDOWN_SEC and not again:
+            self.doubt = False
             return ""
-        self.last_fired = inp.now
+        if found:
+            self.last_fired = inp.now
         return found
 
     def _lasting(self, inp: DecisionInputs, trigger: str) -> str:
@@ -354,22 +364,54 @@ class PersistentCue:
         alone = crop_model_sure(inp, inp.now - self.last_empty < PERSIST_WINDOW_SEC)
         if not trigger:
             gate = inp.cooldown_ok and inp.phone_ok and inp.own_ok and zone_ok(inp) and not inp.skel_hard_neg
-            return "multimodal_lean" if gate and mm_leaning(inp) else ""
+            if gate and mm_leaning(inp):
+                return "multimodal_lean"
+            if (
+                gate
+                and inp.t_shop >= inp.conf_t + 0.14
+                and (inp.mm_p or 0.0) >= 0.55
+                and inp.t_place < 0.30
+                and (inp.hand_there or inp.inserted)
+            ):
+                return "temporal_lean"
+            return ""
         kind = "visual" if trigger.startswith("visual") else trigger
         q.append((inp.now, kind))
         same = [t for t, k in q if k == kind]
         if kind == "visual":
             shop_thr, ema_thr = visual_thresholds(inp.sensitivity)
-            strong = (
-                inp.hand_there
-                and inp.s_peak >= shop_thr + 0.20
+            not_covered = inp.now - self.last_covered >= PERSIST_WINDOW_SEC
+            if (
+                inp.s_peak >= shop_thr + 0.20
                 and inp.shop_ema >= ema_thr + 0.13
                 and inp.height_frac >= PERSIST_VISUAL_MIN_HEIGHT
-                and inp.now - self.last_covered >= PERSIST_WINDOW_SEC
+                and not_covered
+            ):
+                self.last_sure = inp.now
+            strong = inp.hand_there and not_covered and inp.now - self.last_sure <= PERSIST_VISUAL_JOIN_SEC
+            corroborated_visual = (
+                inp.s_peak >= 0.78
+                and inp.shop_ema >= 0.48
+                and inp.n_score < 0.25
+                and (inp.t_shop >= 0.25 or (inp.mm_p or 0.0) >= 0.45)
+                and not_covered
             )
-            return "visual_persistent" if strong and alone and len(same) >= PERSIST_VISUAL_CUES else ""
-        if kind == "bag_rule" and alone and len(same) >= PERSIST_BAG_CUES and same[-1] - same[0] >= PERSIST_MIN_SPAN_SEC:
-            return "bag_persistent"
+            if not alone or len(same) < PERSIST_VISUAL_CUES:
+                return ""
+            if strong or corroborated_visual:
+                return "visual_persistent"
+            self.doubt = self.last_sure == inp.now and not inp.only_approach
+            return ""
+        if kind == "pose_rule":
+            corroborated_pose = inp.inserted and (inp.s_peak >= 0.35 or inp.t_shop >= 0.35 or (inp.mm_p or 0.0) >= 0.40)
+            if (inp.hand_there or inp.inserted) and alone and (len(same) >= 2 or corroborated_pose):
+                return "pose_persistent"
+            return ""
+        if kind == "bag_rule" and alone:
+            if len(same) >= PERSIST_BAG_CUES and same[-1] - same[0] >= PERSIST_MIN_SPAN_SEC:
+                return "bag_persistent"
+            if len(same) >= 2 and (inp.s_peak >= 0.40 or inp.t_shop >= 0.35 or inp.inserted):
+                return "bag_persistent"
         return ""
 
 
@@ -398,7 +440,16 @@ def temporal_confirm(
             and inp.t_shop >= max(0.38, conf_t - 0.20)
             and inp.t_place < PLACING_CONFIRM_MAX
         )
-        if not ((inp.t_shop >= conf_t and inp.t_place < PLACING_CONFIRM_MAX) or strong_visual_consensus):
+        pose_bag_supported = (
+            trigger in ("pose_rule", "bag_rule")
+            and inp.t_place < PLACING_CONFIRM_MAX
+            and (
+                inp.t_shop >= max(0.42, conf_t - 0.12)
+                or (inp.mm_p is not None and inp.mm_p >= effective_mm_threshold(inp.mm_thr) - 0.08)
+                or (inp.s_peak >= 0.50 and inp.n_score < 0.25)
+            )
+        )
+        if not ((inp.t_shop >= conf_t and inp.t_place < PLACING_CONFIRM_MAX) or strong_visual_consensus or pose_bag_supported):
             if pending is None:
                 pending = {"t": float(inp.now), "conf": float(conf), "trigger": trigger}
             return ConfirmResult("", conf, pending)
@@ -469,9 +520,20 @@ def insertion_suspected(inp: DecisionInputs) -> bool:
         return False
     if inp.closeup and not inp.hips_seen:
         return False
-    if inp.arrived and not inp.closeup and inp.shop_ema >= visual_thresholds(inp.sensitivity)[1] and crop_model_sure(inp, inp.empty_hands):
+    shop_thr, ema_thr = visual_thresholds(inp.sensitivity)
+    if (
+        not inp.closeup
+        and (inp.arrived or (inp.inserted and inp.s_peak >= shop_thr + 0.08 and inp.n_score < 0.25))
+        and (inp.shop_ema >= ema_thr or (inp.s_peak >= shop_thr + 0.08 and inp.n_score < 0.25))
+        and crop_model_sure(inp, inp.empty_hands)
+    ):
         return True
-    return inp.phone_ok and inp.conf_t is not None and inp.cooldown_ok and inp.t_shop >= inp.conf_t - 0.10
+    if inp.phone_ok and inp.conf_t is not None and inp.cooldown_ok:
+        if inp.t_shop >= inp.conf_t - 0.10:
+            return True
+        if inp.t_shop >= inp.conf_t - 0.14 and (inp.mm_p or 0.0) >= 0.48:
+            return True
+    return False
 
 
 def held_back(inp: DecisionInputs, trigger: str) -> bool:
@@ -508,6 +570,7 @@ def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) ->
 
     A single high temporal, crop, bag or multimodal score no longer reaches the phone (see SUSTAINED_ALARM_MIN).
     Leaving a drawn exit zone without checkout stays an alarm: it is a separate rule on zones the store drew.
+    What the AI confirms that watches the whole clip (clip_ai.py) becomes an alarm as well (`ShopliftingDetector._report`).
     Without a temporal model (eco profile) only bag / multimodal cues ring, as before.
     """
     if trigger in ("exit_without_checkout", INSERT_TRIGGER):

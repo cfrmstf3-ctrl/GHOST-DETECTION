@@ -290,7 +290,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "dynamic_frame_skip": True,
     "smoothing_votes": 3,
     "active_learning_enabled": False,
-    "vlm_check_enabled": False,         # optional local VLM (Ollama qwen2.5vl:7b) second opinion on alert level
+    "clip_ai_enabled": True,            # an AI on this computer watches the 10-second clip before an alert goes out (clip_ai.py)
+    "vlm_check_enabled": False,         # Cloud Gemini 2.5 Flash / GPU VLM referee on candidate alerts
+    "cloud_vlm_url": "",                # Empty = default Vercel Gemini 2.5 Flash proxy
     "clip_pre_seconds": 5,
     "clip_post_seconds": 5,
     "clip_fps": 8,
@@ -433,6 +435,13 @@ class ConfigStore:
                 cfg[k] = v
         if cfg["ad_telegram_footer"] == _OLD_AD_FOOTER:
             cfg["ad_telegram_footer"] = ""
+        if cfg["config_schema_version"] == 5:  # only a build of 25 December 2026: its finer pose input was slower and found no more
+            from smart_analytics import resolve_performance_profile
+
+            cfg["config_schema_version"] = CONFIG_SCHEMA_VERSION
+            cfg["imgsz"] = resolve_performance_profile(str(cfg["performance_profile"]))[1]["imgsz"]
+            if cfg["conf_threshold"] == 0.22:
+                cfg["conf_threshold"] = DEFAULT_SETTINGS["conf_threshold"]
         cfg["version"] = APP_VERSION
         cfg = self._sanitize_camera_config(cfg)
         return cfg

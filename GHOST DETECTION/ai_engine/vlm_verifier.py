@@ -1,17 +1,9 @@
-"""On-demand local VLM verifier (e.g. Qwen2.5-VL-3B via Ollama) for candidate alerts.
+"""On-demand Cloud / Local VLM Verifier (Gemini 2.5 Flash via Vercel proxy, Hetzner GPU, or Local Ollama).
 
-Runs ONLY when YOLOv8 + ByteTrack already raised a candidate alert (never per-frame).
-Gracefully returns 'unavailable' if Ollama/VLM is not running so live detection never blocks.
-
-`confirm()` is the second opinion used for alert levels (setting "vlm_check_enabled"):
-measured with qwen2.5vl:7b on held-out clips (HAZIR_YOLO_DATASET/eval_vlm.py), it said YES to
-16/30 thefts and 1/30 normal clips, so it only moves an alert between "alarm" and "suspect",
-never deletes one.
-
-Env vars:
-  GHOST_VLM_ENABLE=1
-  GHOST_VLM_URL=http://127.0.0.1:11434/api/generate
-  GHOST_VLM_MODEL=qwen2.5vl:7b
+Runs ONLY when the local AI engine already flagged a candidate alert (never per-frame).
+Before leaving the store PC, faces/heads are blurred locally (KVKK privacy protection).
+Offline-first guarantee: any network error, timeout, or unconfigured backend returns
+`available=False` and leaves the local engine's decision completely intact.
 """
 
 from __future__ import annotations
@@ -19,91 +11,129 @@ from __future__ import annotations
 import base64
 import json
 import os
+import urllib.error
 import urllib.request
-from typing import Dict, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
-
-def _make_collage(frames: Sequence[np.ndarray], cols: int = 2, tile_w: int = 320, tile_h: int = 240) -> np.ndarray:
-    picks = list(frames)[-4:]  # chronological; the last 4 when more are given
-    if not picks:
-        return np.zeros((tile_h, tile_w, 3), dtype=np.uint8)
-    tiles = [cv2.resize(f, (tile_w, tile_h), interpolation=cv2.INTER_AREA) for f in picks]
-    while len(tiles) < cols * 2:
-        tiles.append(np.zeros((tile_h, tile_w, 3), dtype=np.uint8))
-    top = np.hstack(tiles[:cols])
-    bot = np.hstack(tiles[cols:cols * 2])
-    return np.vstack([top, bot])
+DEFAULT_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
 
 
-CONFIRM_PROMPT = (
-    "These are 4 frames in time order (left-to-right, top-to-bottom) from a store security camera. "
-    "Is any person concealing merchandise (putting an unpaid item into a pocket, bag, or clothing)? "
-    "Answer with exactly one word: YES or NO."
-)
+def _blur_head_band(crop: np.ndarray) -> np.ndarray:
+    """KVKK local privacy blur over the upper head band of a person crop before cloud upload."""
+    if crop is None or crop.size == 0:
+        return crop
+    out = crop.copy()
+    h, w = out.shape[:2]
+    head_h = max(8, int(h * 0.28))
+    roi = out[:head_h, :]
+    k = max(11, (min(head_h, w) // 3) | 1)
+    out[:head_h, :] = cv2.GaussianBlur(roi, (k, k), 0)
+    return out
 
 
-class LocalVLMVerifier:
-    def __init__(self, enabled: bool = False) -> None:
-        self.enabled = enabled or os.environ.get("GHOST_VLM_ENABLE", "0") == "1"
-        self.url = os.environ.get("GHOST_VLM_URL", "http://127.0.0.1:11434/api/generate")
-        self.model = os.environ.get("GHOST_VLM_MODEL", "qwen2.5vl:7b")
+def _sample_chronological(frames: Sequence[np.ndarray], max_frames: int = 6) -> List[np.ndarray]:
+    seq = [f for f in frames if f is not None and getattr(f, "size", 0) > 0]
+    if not seq:
+        return []
+    if len(seq) <= max_frames:
+        return seq
+    idxs = np.linspace(0, len(seq) - 1, max_frames, dtype=int)
+    return [seq[int(i)] for i in idxs]
 
-    def confirm(self, frames: Sequence[np.ndarray], timeout: float = 6.0) -> str:
-        """'yes' | 'no' | 'unavailable' for 4 chronological full frames around an alert."""
-        if not self.enabled or not frames:
-            return "unavailable"
-        picks = [frames[int(i)] for i in np.linspace(0, len(frames) - 1, min(4, len(frames))).round()]
+
+def _encode_jpeg_b64(img: np.ndarray, max_side: int = 256, quality: int = 76) -> Optional[str]:
+    h, w = img.shape[:2]
+    if max(h, w) > max_side:
+        scale = max_side / float(max(h, w))
+        img = cv2.resize(img, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return None
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def apply_vlm_verdict(
+    vlm_result: Optional[Dict[str, Any]],
+    current_level: str,
+    trigger: str,
+    current_reason: str,
+) -> Tuple[Optional[str], str]:
+    """Combine VLM referee result with local engine decision.
+
+    Returns (new_level_or_None_to_drop, new_reason).
+    Never drops `exit_without_checkout` and always fails open if VLM is unavailable/uncertain.
+    """
+    if trigger == "exit_without_checkout" or not vlm_result or not vlm_result.get("available"):
+        return current_level, current_reason
+
+    verdict = str(vlm_result.get("verdict") or "uncertain").lower()
+    conf = float(vlm_result.get("confidence") or 0.0)
+    reason_tr = str(vlm_result.get("reason_tr") or "").strip()
+
+    if verdict == "theft" and conf >= 0.70:
+        reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
+        return "alarm", reason
+
+    if verdict in ("own_item", "placing_back", "normal"):
+        # Strong VLM rejection clears suspect notes (>=0.78) and even alarms (>=0.90)
+        if (current_level != "alarm" and conf >= 0.78) or (current_level == "alarm" and conf >= 0.90):
+            return None, reason_tr or verdict
+
+    return current_level, current_reason
+
+
+class CloudVLMVerifier:
+    """Verifies candidate alerts against the Vercel Gemini 2.5 Flash proxy (or custom GPU VLM)."""
+
+    def __init__(self, url: str = "", timeout_sec: float = 5.5) -> None:
+        self.url = (url or os.environ.get("GHOST_VLM_URL") or DEFAULT_CLOUD_VLM_URL).strip()
+        self.timeout_sec = float(timeout_sec)
+
+    def verify(
+        self,
+        tube_frames: Sequence[np.ndarray],
+        *,
+        trigger: str = "",
+        camera_name: str = "",
+        license_id: str = "",
+        hwid: str = "",
+        blur_faces: bool = True,
+    ) -> Dict[str, Any]:
+        picks = _sample_chronological(tube_frames, max_frames=6)
+        if not picks or not self.url:
+            return {"available": False, "verdict": "uncertain", "reason": "no_frames_or_url"}
+
+        encoded: List[str] = []
+        for fr in picks:
+            safe_fr = _blur_head_band(fr) if blur_faces else fr
+            b64 = _encode_jpeg_b64(safe_fr, max_side=256, quality=76)
+            if b64:
+                encoded.append(b64)
+        if not encoded:
+            return {"available": False, "verdict": "uncertain", "reason": "encode_failed"}
+
+        payload = json.dumps({
+            "frames_b64": encoded,
+            "trigger": trigger,
+            "camera_name": camera_name,
+            "license_id": license_id,
+            "hwid": hwid,
+        }).encode("utf-8")
+
         try:
-            ok, buf = cv2.imencode(".jpg", _make_collage(picks, tile_w=448, tile_h=336), [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-            if not ok:
-                return "unavailable"
-            payload = json.dumps({
-                "model": self.model, "prompt": CONFIRM_PROMPT, "images": [base64.b64encode(buf.tobytes()).decode("ascii")],
-                "stream": False, "options": {"temperature": 0, "num_predict": 4},
-            }).encode("utf-8")
-            req = urllib.request.Request(self.url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                text = str(json.loads(resp.read().decode("utf-8", "ignore")).get("response", "")).strip().upper()
-        except (OSError, ValueError):
-            return "unavailable"
-        if text.startswith("YES"):
-            return "yes"
-        if text.startswith("NO"):
-            return "no"
-        return "unavailable"
-
-    def verify(self, annotated_frames: Sequence[np.ndarray], timeout: float = 3.5) -> Dict[str, str]:
-        if not self.enabled or not annotated_frames:
-            return {"verdict": "unavailable", "reason": "disabled"}
-        try:
-            collage = _make_collage(annotated_frames)
-            ok, buf = cv2.imencode(".jpg", collage, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-            if not ok:
-                return {"verdict": "unavailable", "reason": "encode_failed"}
-            b64 = base64.b64encode(buf.tobytes()).decode("ascii")
-            prompt = (
-                "This is a 4-frame chronological retail CCTV sequence (left-to-right, top-to-bottom). "
-                "Classify the highlighted person's action into exactly one word: "
-                "SHOPLIFTING (hiding a store item into pocket/jacket/bag), "
-                "PLACING (putting an item back on the shelf), or "
-                "NORMAL (browsing/walking/phone). Reply with one word only."
+            req = urllib.request.Request(
+                self.url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "GhostDetectionPro-VLM/2.3"},
+                method="POST",
             )
-            payload = json.dumps(
-                {"model": self.model, "prompt": prompt, "images": [b64], "stream": False}
-            ).encode("utf-8")
-            req = urllib.request.Request(self.url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 data = json.loads(resp.read().decode("utf-8", "ignore"))
-            text = str(data.get("response", "")).strip().upper()
-            if "SHOPLIFT" in text:
-                return {"verdict": "shoplifting", "reason": text[:80]}
-            if "PLAC" in text:
-                return {"verdict": "placing", "reason": text[:80]}
-            if "NORMAL" in text:
-                return {"verdict": "normal", "reason": text[:80]}
-            return {"verdict": "unavailable", "reason": text[:80]}
-        except Exception as exc:
-            return {"verdict": "unavailable", "reason": str(exc)[:80]}
+            if not isinstance(data, dict):
+                return {"available": False, "verdict": "uncertain", "reason": "bad_response"}
+            return data
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            return {"available": False, "verdict": "uncertain", "reason": str(exc)[:100]}

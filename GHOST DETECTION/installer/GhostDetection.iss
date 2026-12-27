@@ -103,7 +103,8 @@ Source: "..\ai_engine\gpu_twin.py"; DestDir: "{app}\ai_engine"; Flags: ignorever
 Source: "..\ai_engine\hand_item.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\hand_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\last_look.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
-Source: "..\ai_engine\hand_view.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\clip_ai.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\vlm_verifier.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fusion_engine.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\pipeline_utils.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\overlay_renderer.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -126,10 +127,14 @@ Source: "..\ai_engine\alert_store.py"; DestDir: "{app}\ai_engine"; Flags: ignore
 Source: "..\ai_engine\native_accel.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\zero_copy_bus.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\ops_runtime.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
-Source: "..\ai_engine\vlm_verifier.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fusion_weights.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multimodal_head_meta.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\compression_report.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+
+; Ready-made AI that watches the 10 s clip of an alert (ai_engine\clip_ai.py): llama.cpp + MiniCPM-V 4.6, see scripts\fetch_clip_ai.ps1.
+; The model files hardly get smaller by compression.
+Source: "..\clip_ai\*"; DestDir: "{app}\clip_ai"; Excludes: "*.gguf"; Flags: ignoreversion
+Source: "..\clip_ai\*.gguf"; DestDir: "{app}\clip_ai"; Flags: ignoreversion nocompression
 
 ; Shipping Inference Models (YOLO26 End-to-End OpenVINO/ONNX + 50-epoch Shoplifting + INT8 Temporal + ST-GCN + Multimodal Ensemble)
 Source: "..\ai_engine\yolo26n.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
@@ -142,8 +147,6 @@ Source: "..\ai_engine\temporal_action_model_int8.onnx"; DestDir: "{app}\ai_engin
 Source: "..\ai_engine\temporal_action_model_v3_int8.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multimodal_ensemble.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
-Source: "..\ai_engine\hand_state.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
-Source: "..\ai_engine\hand_state.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\hand_look.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
