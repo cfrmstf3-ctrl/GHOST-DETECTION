@@ -291,7 +291,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "smoothing_votes": 3,
     "active_learning_enabled": False,
     "clip_ai_enabled": True,            # an AI on this computer watches the 10-second clip before an alert goes out (clip_ai.py)
-    "vlm_check_enabled": False,         # Cloud Gemini 2.5 Flash / GPU VLM referee on candidate alerts
+    "vlm_check_enabled": True,          # Cloud Gemini 3.5 Flash-Lite / GPU VLM referee on candidate alerts (0 TL fixed)
     "cloud_vlm_url": "",                # Empty = default Vercel Gemini 2.5 Flash proxy
     "clip_pre_seconds": 5,
     "clip_post_seconds": 5,

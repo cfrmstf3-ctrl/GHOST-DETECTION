@@ -47,7 +47,7 @@ function parseJsonLoose(text) {
 
 async function callGemini(framesB64, contextNote) {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
-  const model = String(process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+  const model = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const parts = [{ text: `${PROMPT_TEXT}\nContext: ${contextNote}` }];
@@ -138,7 +138,7 @@ module.exports = async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       ready: hasCustom || hasGemini,
-      provider: hasCustom ? "custom-gpu-vlm" : hasGemini ? String(process.env.GEMINI_MODEL || "gemini-2.5-flash") : "not_configured",
+      provider: hasCustom ? "custom-gpu-vlm" : hasGemini ? String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite") : "not_configured",
     });
   }
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
