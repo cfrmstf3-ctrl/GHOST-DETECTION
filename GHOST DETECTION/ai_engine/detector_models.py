@@ -255,7 +255,8 @@ class PersonTrackState:
     temp_shop_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_place_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
-    vlm_tube: Deque[Any] = field(default_factory=lambda: collections.deque(maxlen=16))
+    vlm_tube: Deque[Any] = field(default_factory=lambda: collections.deque(maxlen=32))
+    pinned_shelf_vlm_frame: Optional[Any] = None
     last_vlm_sample_ts: float = -1e9
     last_vlm_rescue_ts: float = -1e9
     shelf_reach_ts: float = -1e9

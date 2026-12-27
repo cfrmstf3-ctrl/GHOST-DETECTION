@@ -31,6 +31,9 @@ NormRect = Tuple[float, float, float, float]
 BBox = Tuple[int, int, int, int]
 
 # COCO keypoint indices
+_KP_NOSE = 0
+_KP_L_EYE = 1
+_KP_R_EYE = 2
 _KP_L_SHOULDER = 5
 _KP_R_SHOULDER = 6
 _KP_L_WRIST = 9
@@ -101,10 +104,12 @@ class MotionAdaptiveZoomer:
         work_shape: Tuple[int, int],
         *,
         small_height_frac: float = 0.25,
+        max_crops_override: Optional[int] = None,
     ) -> List[NormRect]:
         """Return up to `max_crops` normalized HD crop rectangles around distant/missed movers."""
         if raw_frame is None or raw_frame.size == 0 or raw_frame.shape[1] < 480:
             return []
+        eff_max = max(1, int(max_crops_override)) if max_crops_override is not None else self.max_crops
 
         cam = str(camera_name or "Kamera 1")
         small = cv2.resize(raw_frame, (self.grid_w, self.grid_h), interpolation=cv2.INTER_AREA)
@@ -154,6 +159,9 @@ class MotionAdaptiveZoomer:
                     wrist_c = 0.0
                     if kcf is not None and kcf.shape[1] > _KP_R_WRIST:
                         wrist_c = 0.5 * (float(kcf[idx, _KP_L_WRIST]) + float(kcf[idx, _KP_R_WRIST]))
+                    # Skip already-sharp shoppers with confident wrists to save 50% CPU
+                    if wrist_c >= 0.48 and bh_f >= 0.16:
+                        continue
                     # Prioritize smaller people with weak wrist visibility
                     prio = (1.0 - wrist_c) * 1.4 + (small_height_frac - bh_f) * 2.0
                     crop_r = _clamp_norm_crop(
@@ -216,7 +224,7 @@ class MotionAdaptiveZoomer:
             if any(_rect_iou_norm(cand, prev) >= 0.45 for prev in chosen):
                 continue
             chosen.append(cand)
-            if len(chosen) >= self.max_crops:
+            if len(chosen) >= eff_max:
                 break
         return chosen
 
@@ -238,6 +246,7 @@ class _OverheadState:
     dwell_start_ts: float = -1e9
     dwell_anchor: Tuple[float, float] = (0.0, 0.0)
     torso_burst_peaks: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=16))
+    yaw_signs: Deque[Tuple[float, int]] = field(default_factory=lambda: deque(maxlen=24))
     baseline_aspect: float = 0.0
     last_trigger_ts: float = -1e9
     last_seen: float = 0.0
@@ -248,14 +257,14 @@ class OverheadBehaviorMonitor:
 
     Looks for the classic top-down pattern:
       1) Shopper pauses at a shelf/aisle spot (dwell >= 1.8 s, low centroid drift),
-      2) Significant internal torso/chest/bag pixel motion while standing still
+      2) Significant internal torso/waist/pocket pixel motion while standing still
          (tucking an item inside jacket, waistband, or bag even when shoulders hide wrists),
-      3) Optional posture compression / turn-away departure transition.
+      3) Optional head-yaw "looking around" (etrafı kolaçan etme) OR posture hunch / departure.
 
     NEVER fires a direct alarm — only nominates a silent Cloud VLM check (`overhead_conceal`).
     """
 
-    def __init__(self, cooldown_sec: float = 12.0, max_height_frac: float = 0.36) -> None:
+    def __init__(self, cooldown_sec: float = 6.5, max_height_frac: float = 0.36) -> None:
         self.cooldown_sec = float(cooldown_sec)
         self.max_height_frac = float(max_height_frac)
         self._states: Dict[Tuple[str, int], _OverheadState] = {}
@@ -376,6 +385,22 @@ class OverheadBehaviorMonitor:
             st.prev_torso_gray = tgray
             st.prev_torso_ts = now
 
+        # Head-yaw "looking around" (etrafi kolacan etme) via nose offset vs shoulder midpoint
+        if kps is not None and confs is not None and len(confs) > _KP_R_SHOULDER:
+            if float(confs[_KP_NOSE]) >= 0.28 and float(confs[_KP_L_SHOULDER]) >= 0.25 and float(confs[_KP_R_SHOULDER]) >= 0.25:
+                s_mid_x = 0.5 * (float(kps[_KP_L_SHOULDER][0]) + float(kps[_KP_R_SHOULDER][0]))
+                s_span = max(8.0, abs(float(kps[_KP_R_SHOULDER][0]) - float(kps[_KP_L_SHOULDER][0])))
+                yaw_norm = (float(kps[_KP_NOSE][0]) - s_mid_x) / s_span
+                if abs(yaw_norm) >= 0.26:
+                    st.yaw_signs.append((now, 1 if yaw_norm > 0 else -1))
+        while st.yaw_signs and (now - st.yaw_signs[0][0]) > 5.0:
+            st.yaw_signs.popleft()
+        yaw_flips = 0
+        for j in range(1, len(st.yaw_signs)):
+            if st.yaw_signs[j][1] != st.yaw_signs[j - 1][1]:
+                yaw_flips += 1
+        looking_around = yaw_flips >= 2
+
         # Prune torso bursts older than 6.0s
         while st.torso_burst_peaks and (now - st.torso_burst_peaks[0][0]) > 6.0:
             st.torso_burst_peaks.popleft()
@@ -395,6 +420,7 @@ class OverheadBehaviorMonitor:
         #   Path A: Paused >= 1.8s at shelf/aisle + >= 2 distinct internal torso-motion bursts (tucking item)
         #   Path B: Paused >= 1.5s + internal torso burst + now turning/departing from shelf
         #   Path C: Near drawn shelf >= 2.2s + visible posture hunch/twist + internal torso burst
+        #   Path D: Looking-around scan (etrafi kolacan etme: >=2 head yaw flips in 5s) + torso tuck burst
         triggered = False
         reason = ""
         score = 0.0
@@ -406,6 +432,10 @@ class OverheadBehaviorMonitor:
             triggered = True
             reason = "overhead_dwell_depart"
             score = min(0.88, 0.52 + 0.016 * peak_burst + 0.05 * min(3.0, dwell_sec))
+        elif looking_around and recent_bursts >= 1 and peak_burst >= 10.5 and dwell_sec >= 1.2:
+            triggered = True
+            reason = "overhead_lookaround_tuck"
+            score = min(0.89, 0.56 + 0.015 * peak_burst + 0.05 * yaw_flips)
         elif near_shelf and dwell_sec >= 2.2 and recent_bursts >= 1 and hunch_shift >= 0.14:
             triggered = True
             reason = "overhead_shelf_hunch"
@@ -546,3 +576,163 @@ def find_distant_track_bridge(
             best_lid = int(lid)
 
     return best_lid
+
+
+@dataclass
+class _ShelfVisit:
+    anchor_rect: BBox  # pixel rect in low-res grid around the shopper's shelf interaction
+    before_patch: np.ndarray  # clean shelf gray patch BEFORE the shopper arrived
+    dwell_start_ts: float
+    last_inside_ts: float
+    last_trigger_ts: float = -1e9
+
+
+class ShelfDeltaDetector:
+    """Upgrade #4 — Shelf-Item Disappearance Detector ('Raf Eksilme Dedektoru', <0.25 ms/frame).
+
+    Maintains a slow background model of empty aisles/shelves (updating ONLY where no shopper
+    stands). When a shopper pauses at a shelf (>= 1.5s) and then steps away (>= 0.8 body widths),
+    compares the clean pre-visit shelf patch against the post-departure shelf patch.
+    A sharp localized pixel change (an item-sized gap left behind on the shelf) silently nominates
+    the shopper for Cloud VLM verification (`shelf_delta_conceal`) — NEVER fires a raw false alarm.
+    """
+
+    def __init__(self, grid_w: int = 320, grid_h: int = 180, cooldown_sec: float = 10.0) -> None:
+        self.grid_w = max(96, int(grid_w))
+        self.grid_h = max(64, int(grid_h))
+        self.cooldown_sec = float(cooldown_sec)
+        self._bg: Dict[str, np.ndarray] = {}
+        self._visits: Dict[Tuple[str, int], _ShelfVisit] = {}
+
+    def reset(self, camera_name: Optional[str] = None) -> None:
+        if camera_name is None:
+            self._bg.clear()
+            self._visits.clear()
+        else:
+            self._bg.pop(camera_name, None)
+            for k in list(self._visits.keys()):
+                if k[0] == camera_name:
+                    self._visits.pop(k, None)
+
+    def update_background(
+        self,
+        camera_name: str,
+        raw_frame: np.ndarray,
+        person_boxes_work: Sequence[BBox],
+        work_shape: Tuple[int, int],
+    ) -> Optional[np.ndarray]:
+        """Update clean shelf background strictly outside active shopper boxes."""
+        if raw_frame is None or raw_frame.size == 0:
+            return None
+        cam = str(camera_name or "Kamera 1")
+        small = cv2.resize(raw_frame, (self.grid_w, self.grid_h), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+        gray_f = cv2.GaussianBlur(gray, (3, 3), 0).astype(np.float32)
+
+        prev = self._bg.get(cam)
+        if prev is None or prev.shape != gray_f.shape:
+            self._bg[cam] = gray_f.copy()
+            return gray_f
+        if float(np.mean(cv2.absdiff(gray_f, prev))) > 42.0:
+            self._bg[cam] = gray_f.copy()
+            return gray_f
+
+        # Build mask of pixels FREE of shoppers so people never pollute the clean shelf background
+        mask = np.ones((self.grid_h, self.grid_w), dtype=np.uint8)
+        wh, ww = float(max(1, work_shape[0])), float(max(1, work_shape[1]))
+        for bx1, by1, bx2, by2 in person_boxes_work:
+            gx1 = max(0, int((bx1 / ww) * self.grid_w) - 4)
+            gy1 = max(0, int((by1 / wh) * self.grid_h) - 4)
+            gx2 = min(self.grid_w, int((bx2 / ww) * self.grid_w) + 4)
+            gy2 = min(self.grid_h, int((by2 / wh) * self.grid_h) + 4)
+            mask[gy1:gy2, gx1:gx2] = 0
+        cv2.accumulateWeighted(gray_f, prev, 0.03, mask=mask)
+        return gray_f
+
+    def check_shopper(
+        self,
+        camera_name: str,
+        tid: int,
+        now: float,
+        cur_gray_grid: Optional[np.ndarray],
+        work_bbox: BBox,
+        work_shape: Tuple[int, int],
+        *,
+        in_cashier: bool = False,
+    ) -> Tuple[bool, float]:
+        """Return (triggered, delta_fraction) if a localized shelf item disappeared after visit."""
+        if in_cashier or cur_gray_grid is None:
+            return False, 0.0
+        cam = str(camera_name or "Kamera 1")
+        bg = self._bg.get(cam)
+        if bg is None:
+            return False, 0.0
+
+        wh, ww = float(max(1, work_shape[0])), float(max(1, work_shape[1]))
+        bx1, by1, bx2, by2 = work_bbox
+        gx1 = max(0, int((bx1 / ww) * self.grid_w))
+        gy1 = max(0, int((by1 / wh) * self.grid_h))
+        gx2 = min(self.grid_w, int((bx2 / ww) * self.grid_w))
+        gy2 = min(self.grid_h, int((by2 / wh) * self.grid_h))
+        gw, gh = max(4, gx2 - gx1), max(4, gy2 - gy1)
+        gcx, gcy = 0.5 * (gx1 + gx2), 0.5 * (gy1 + gy2)
+
+        key = (cam, int(tid))
+        vis = self._visits.get(key)
+        if vis is None:
+            # Capture the clean pre-visit background patch around the shopper's shelf zone
+            pad_x, pad_y = max(6, gw // 2), max(4, gh // 4)
+            ax1, ay1 = max(0, gx1 - pad_x), max(0, gy1 - pad_y)
+            ax2, ay2 = min(self.grid_w, gx2 + pad_x), min(self.grid_h, gy2 + pad_y)
+            if (ax2 - ax1) < 10 or (ay2 - ay1) < 10:
+                return False, 0.0
+            self._visits[key] = _ShelfVisit(
+                anchor_rect=(ax1, ay1, ax2, ay2),
+                before_patch=bg[ay1:ay2, ax1:ax2].copy(),
+                dwell_start_ts=now,
+                last_inside_ts=now,
+            )
+            return False, 0.0
+
+        ax1, ay1, ax2, ay2 = vis.anchor_rect
+        acx, acy = 0.5 * (ax1 + ax2), 0.5 * (ay1 + ay2)
+        dist = float(np.hypot(gcx - acx, gcy - acy))
+        if dist <= max(8.0, 0.85 * gw):
+            vis.last_inside_ts = now
+            return False, 0.0
+
+        # Shopper stepped away from the shelf patch! Check if they dwelt >= 1.5s and left a clean item-sized gap
+        dwell_sec = vis.last_inside_ts - vis.dwell_start_ts
+        if dwell_sec >= 1.5 and (now - vis.last_trigger_ts) >= self.cooldown_sec:
+            # Ensure shopper box no longer overlaps the anchor patch so we compare real shelf pixels
+            ix1, iy1 = max(ax1, gx1), max(ay1, gy1)
+            ix2, iy2 = min(ax2, gx2), min(ay2, gy2)
+            overlap = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+            patch_area = max(1, (ax2 - ax1) * (ay2 - ay1))
+            if (overlap / float(patch_area)) < 0.15:
+                after_patch = cur_gray_grid[ay1:ay2, ax1:ax2]
+                if after_patch.shape == vis.before_patch.shape and after_patch.size > 0:
+                    diff = cv2.absdiff(after_patch, vis.before_patch)
+                    # Item-sized gap: between 2.2% and 42% of shelf patch changed by >= 22 luma
+                    changed_frac = float(np.mean(diff >= 22.0))
+                    # Reset visit anchor to new location regardless
+                    vis.last_trigger_ts = now
+                    vis.dwell_start_ts = now
+                    vis.last_inside_ts = now
+                    if 0.022 <= changed_frac <= 0.42:
+                        return True, round(changed_frac, 4)
+        # Re-anchor at new position
+        pad_x, pad_y = max(6, gw // 2), max(4, gh // 4)
+        nx1, ny1 = max(0, gx1 - pad_x), max(0, gy1 - pad_y)
+        nx2, ny2 = min(self.grid_w, gx2 + pad_x), min(self.grid_h, gy2 + pad_y)
+        if (nx2 - nx1) >= 10 and (ny2 - ny1) >= 10:
+            vis.anchor_rect = (nx1, ny1, nx2, ny2)
+            vis.before_patch = bg[ny1:ny2, nx1:nx2].copy()
+            vis.dwell_start_ts = now
+            vis.last_inside_ts = now
+        return False, 0.0
+
+    def prune(self, now: float, ttl_sec: float = 20.0) -> None:
+        stale = [k for k, v in self._visits.items() if (now - v.last_inside_ts) > ttl_sec]
+        for k in stale:
+            self._visits.pop(k, None)

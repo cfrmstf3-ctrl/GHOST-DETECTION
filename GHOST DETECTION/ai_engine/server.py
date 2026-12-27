@@ -191,6 +191,33 @@ async def lifespan(app: FastAPI):
             return state.firebase_bridge.sync_heartbeat(str(payload.get("hwid", "")), payload)
         return None
 
+    def _on_remote_command(cmd: dict) -> None:
+        name = str(cmd.get("command") or "")
+        pl = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+        if state.detector is None:
+            return
+        if name == "set_sensitivity":
+            try:
+                val = max(0.35, min(0.95, float(pl.get("sensitivity", 0.65))))
+                state.detector.config.sensitivity = val
+                if state.config_store:
+                    cur = state.config_store.load()
+                    cur["sensitivity"] = val
+                    state.config_store.save(cur)
+                state.logger.info("Hub uzaktan komut: hassasiyet %.2f yapildi", val)
+            except Exception:
+                pass
+        elif name == "mute_alerts":
+            mins = max(1, min(720, int(pl.get("minutes", 60))))
+            state.detector.set_telegram_muted_until(time.time() + mins * 60.0)
+            state.logger.info("Hub uzaktan komut: bildirimler %d dk susturuldu", mins)
+        elif name == "unmute_alerts":
+            state.detector.set_telegram_muted_until(0.0)
+            state.logger.info("Hub uzaktan komut: bildirimler tekrar aktif")
+        elif name == "request_summary" and state.ops_scheduler is not None:
+            txt = state.ops_scheduler.build_boss_summary_text()
+            state.ops_scheduler._send_telegram_ops(txt)
+
     state.ops_scheduler = EdgeOpsScheduler(
         get_config=lambda: state.config_store.load() if state.config_store else {},
         get_stats=lambda: dict(state.detector.stats) if state.detector else {},
@@ -202,6 +229,7 @@ async def lifespan(app: FastAPI):
         config_dir=Path(state.data_dirs["config"]),
         on_model_updated=lambda: state.detector._load_aux_brains() if state.detector else None,
         on_heartbeat=_on_heartbeat,
+        on_remote_command=_on_remote_command,
         logger=state.logger,
         notify_lifecycle=not no_auto,
     )

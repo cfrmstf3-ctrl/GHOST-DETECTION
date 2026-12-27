@@ -121,6 +121,59 @@ class CentralHubTests(unittest.TestCase):
         self.assertEqual(c5, 200)
         self.assertTrue(d5["available"])
 
+    def test_v2_evidence_archive_remote_commands_and_bruteforce_lock(self) -> None:
+        import base64
+
+        ahdr = {"Authorization": "Bearer TestAdminPassword99!"}
+        vhdr = {"User-Agent": "GhostDetection-Evidence/2.3.0"}
+
+        # 1) Upload red-alarm KVKK evidence MP4 + JPG thumbnail
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"X" * 2048
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"J" * 512 + b"\xff\xd9"
+        c_up, d_up = self._req("/api/evidence/upload", "POST", {
+            "clip_id": "ev_test_01",
+            "hwid": "STOREHWID0003",
+            "store_name": "Kadikoy Subesi",
+            "camera_name": "Reyon 2",
+            "reason": "Urun cebe alindi",
+            "confidence": 0.94,
+            "video_b64": base64.b64encode(fake_mp4).decode("ascii"),
+            "thumb_b64": base64.b64encode(fake_jpg).decode("ascii"),
+        }, headers=vhdr)
+        self.assertEqual(c_up, 200)
+        self.assertEqual(d_up["clip_id"], "ev_test_01")
+
+        # Byte-range video streaming works for HTML5 player
+        req = urllib.request.Request(
+            self.base + "/admin/api/evidence/ev_test_01.mp4",
+            headers={**ahdr, "Range": "bytes=0-15"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(len(r.read()), 16)
+
+        # 2) Queue remote command -> delivered on next store heartbeat & cleared afterwards
+        c_q, _ = self._req("/admin/api/store/command", "POST", {
+            "store_id": "STOREHWID0003",
+            "command": "set_sensitivity",
+            "payload": {"sensitivity": 0.78},
+        }, headers=ahdr)
+        self.assertEqual(c_q, 200)
+        c_hb, d_hb = self._req("/api/heartbeat", "POST", {"hwid": "STOREHWID0003", "store_name": "Kadikoy Subesi"})
+        self.assertEqual(c_hb, 200)
+        self.assertEqual(len(d_hb["commands"]), 1)
+        self.assertEqual(d_hb["commands"][0]["command"], "set_sensitivity")
+        # Second heartbeat has no duplicate pending command
+        _, d_hb2 = self._req("/api/heartbeat", "POST", {"hwid": "STOREHWID0003", "store_name": "Kadikoy Subesi"})
+        self.assertEqual(d_hb2["commands"], [])
+
+        # 3) Login brute-force rate limit (5 bad attempts -> 6th blocked with 429)
+        for _ in range(5):
+            c_bad, _ = self._req("/admin/login", "POST", {"password": "wrong"})
+            self.assertEqual(c_bad, 401)
+        c_lock, _ = self._req("/admin/login", "POST", {"password": "wrong"})
+        self.assertEqual(c_lock, 429)
+
 
 if __name__ == "__main__":
     unittest.main()

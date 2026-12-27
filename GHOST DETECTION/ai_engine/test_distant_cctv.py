@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from distant_cctv import (
     MotionAdaptiveZoomer,
     OverheadBehaviorMonitor,
+    ShelfDeltaDetector,
     build_distant_context_crop,
     find_distant_track_bridge,
 )
@@ -231,6 +232,30 @@ class DistantCCTVUpgradesTests(unittest.TestCase):
         # Strictly chronological AND picked every single sharp frame instead of blurred neighbors
         self.assertEqual(picked_ts, sorted(picked_ts))
         self.assertEqual(set(int(round(t / 0.25)) for t in picked_ts), sharp_indices)
+
+    def test_upgrade4_shelf_delta_detects_missing_product_after_departure(self) -> None:
+        sd = ShelfDeltaDetector()
+        ws = (360, 640)
+        # Clean aisle shelf with a bright product box at (240..280, 120..170) in 1280x720 raw coords
+        clean = np.full((720, 1280, 3), 65, dtype=np.uint8)
+        cv2.rectangle(clean, (240, 120), (295, 190), (225, 225, 225), -1)
+        for _ in range(5):
+            sd.update_background("Cam1", clean, [], ws)
+
+        # Shopper stands at shelf (work coords ~100..160, 50..140) for 2.0s
+        shopper_at_shelf = (100, 50, 160, 140)
+        for step in range(6):
+            g = sd.update_background("Cam1", clean, [shopper_at_shelf], ws)
+            hit, _ = sd.check_shopper("Cam1", 7, 10.0 + step * 0.4, g, shopper_at_shelf, ws)
+            self.assertFalse(hit)
+
+        # Shopper departs far right AND the product box on the shelf is now GONE!
+        taken = np.full((720, 1280, 3), 65, dtype=np.uint8)  # product box disappeared
+        shopper_departed = (360, 50, 420, 140)
+        g_after = sd.update_background("Cam1", taken, [shopper_departed], ws)
+        hit, frac = sd.check_shopper("Cam1", 7, 13.0, g_after, shopper_departed, ws)
+        self.assertTrue(hit)
+        self.assertGreater(frac, 0.022)
 
 
 if __name__ == "__main__":

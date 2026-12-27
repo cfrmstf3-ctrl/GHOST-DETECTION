@@ -263,7 +263,7 @@ class ShopliftingDetector:
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
-        from distant_cctv import MotionAdaptiveZoomer, OverheadBehaviorMonitor
+        from distant_cctv import MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
         from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
@@ -274,6 +274,7 @@ class ShopliftingDetector:
         )
         self.motion_zoomer = MotionAdaptiveZoomer()
         self.overhead_monitor = OverheadBehaviorMonitor()
+        self.shelf_delta = ShelfDeltaDetector()
         self._visitors_day_key: str = ""
         self._seen_visitors_today: set[Tuple[str, int]] = set()
         self._vlm_rescue_inflight: set[int] = set()
@@ -1100,7 +1101,14 @@ class ShopliftingDetector:
                 return result
             motion_crops: List[Any] = []
             if motion_zoomer is not None:
-                motion_crops = motion_zoomer.propose_crops(cam, raw_frame, result, frame.shape[:2])
+                # 1 laser-focused HD crop/tick on balanced (2x faster FPS), 2 on pro
+                motion_crops = motion_zoomer.propose_crops(
+                    cam,
+                    raw_frame,
+                    result,
+                    frame.shape[:2],
+                    max_crops_override=(2 if self._profile_key == "pro" else 1),
+                )
             if motion_crops:
                 motion_every = 1 if self._profile_key == "pro" else 2
                 if self._zoom_tick % motion_every:
@@ -3154,6 +3162,18 @@ class ShopliftingDetector:
         xyxy_list = boxes.xyxy.cpu().numpy()
         confs_box = boxes.conf.cpu().numpy() if boxes.conf is not None else np.ones(len(xyxy_list), dtype=np.float32)
 
+        # Upgrade #4: Update shopper-free clean shelf background once per frame (<0.25 ms)
+        shelf_delta_grid: Optional[np.ndarray] = None
+        sd_det = getattr(self, "shelf_delta", None)
+        if sd_det is not None and self.config.vlm_check_enabled:
+            all_work_boxes = [tuple(int(v) for v in b) for b in xyxy_list]
+            shelf_delta_grid = sd_det.update_background(
+                self._active_camera_name or self.config.camera_name,
+                hi_frame,
+                all_work_boxes,
+                (fh, fw),
+            )
+
         propagator_items: List[Dict[str, Any]] = []
         active_foot_bboxes: List[Tuple[int, int, int, int]] = []
         zone_people: List[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray]]] = []
@@ -4004,6 +4024,33 @@ class ShopliftingDetector:
                     alert_feats["overhead_dwell"] = float(ov_cue.dwell_sec)
                     alert_feats["overhead_burst"] = float(ov_cue.torso_burst)
 
+            # --- Upgrade #4: Shelf-Item Disappearance Detector ('Raf Eksilme Dedektoru') ---
+            shelf_delta_triggered = False
+            if sd_det is not None and shelf_delta_grid is not None and self.config.vlm_check_enabled and not chest_only:
+                sd_hit, sd_frac = sd_det.check_shopper(
+                    cam_active_name,
+                    tid,
+                    now,
+                    shelf_delta_grid,
+                    bbox,
+                    (fh, fw),
+                    in_cashier=bool(in_cashier_roi),
+                )
+                if sd_hit:
+                    shelf_delta_triggered = True
+                    alert_feats["shelf_delta_frac"] = float(sd_frac)
+
+            # Pin the earliest shelf-grab frame (up to 14s) so Gemini always sees BEFORE (grab) + AFTER (conceal)
+            if (
+                self.config.vlm_check_enabled
+                and len(state.vlm_tube) > 0
+                and (out.get("state") == "DISARDAN" or wrist_in_shelf or near_shelf_roi)
+                and not in_cashier_roi
+            ):
+                pinned = getattr(state, "pinned_shelf_vlm_frame", None)
+                if pinned is None or not isinstance(pinned, tuple) or (now - float(pinned[0])) > 14.0:
+                    state.pinned_shelf_vlm_frame = state.vlm_tube[-1]
+
             # --- Feature #4: Organized Bulk Shelf-Sweep Tracker (>= 3 rapid shelf->body/bag cycles in 8s) ---
             shelf_reach_now = bool(
                 not in_cashier_roi
@@ -4127,9 +4174,10 @@ class ShopliftingDetector:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (4 if overhead_triggered else (5 if shelf_reach_conceal else 6))
+                and len(state.vlm_tube) >= (4 if (overhead_triggered or shelf_delta_triggered) else (5 if shelf_reach_conceal else 6))
                 and (
                     overhead_triggered
+                    or shelf_delta_triggered
                     or shelf_reach_conceal
                     or state.persistent.doubt
                     or dec_in.rule_alert
@@ -4141,12 +4189,17 @@ class ShopliftingDetector:
                 )
             ):
                 rescue_trig = (
-                    "overhead_conceal"
-                    if overhead_triggered
-                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                    "shelf_delta_conceal"
+                    if shelf_delta_triggered
+                    else (
+                        "overhead_conceal"
+                        if overhead_triggered
+                        else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                    )
                 )
                 high_prio = bool(
-                    overhead_triggered
+                    shelf_delta_triggered
+                    or overhead_triggered
                     or shelf_reach_conceal
                     or inserted_now
                     or dec_in.bag_alert
@@ -4173,7 +4226,7 @@ class ShopliftingDetector:
                     camera_name=self._active_camera_name or self.config.camera_name,
                     trigger_kind=rescue_trig,
                     escalate_borderline=high_prio,
-                    distant_cctv=bool(is_distant_person or overhead_triggered),
+                    distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered),
                 )
 
         # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---
@@ -4236,6 +4289,9 @@ class ShopliftingDetector:
         ov_mon_prune = getattr(self, "overhead_monitor", None)
         if ov_mon_prune is not None:
             ov_mon_prune.prune(now)
+        sd_prune = getattr(self, "shelf_delta", None)
+        if sd_prune is not None:
+            sd_prune.prune(now)
         self.fall_detector.prune(set(self.tracks.keys()))
         self.stats["person_count"] = len(xyxy_list)
         return annotated
@@ -4671,6 +4727,17 @@ class ShopliftingDetector:
         state.last_vlm_rescue_ts = now
 
         vlm_frames = list(state.vlm_tube)
+        # Keep the pinned shelf-grab frame at the front so 12s delayed concealments keep full context
+        pinned_f = getattr(state, "pinned_shelf_vlm_frame", None)
+        if (
+            pinned_f is not None
+            and isinstance(pinned_f, tuple)
+            and vlm_frames
+            and isinstance(vlm_frames[0], tuple)
+            and float(pinned_f[0]) < float(vlm_frames[0][0]) - 0.5
+            and (float(vlm_frames[-1][0]) - float(pinned_f[0])) <= 16.0
+        ):
+            vlm_frames = [pinned_f] + vlm_frames
         crop_frames = list(state.crop_tube)
         spare_emb = state.last_emb_512
         frame_copy = frame.copy()

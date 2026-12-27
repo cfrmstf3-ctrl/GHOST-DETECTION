@@ -336,6 +336,22 @@ class ServerRuntimeState:
                 store_id=get_hardware_id(),
                 event=event,
             )
+        if is_alarm and bool(event.get("video_path") or event.get("suspect_image_path")):
+            try:
+                from ops_scheduler import upload_evidence_to_hub_async
+                cfg = self.config_store.load() if self.config_store else {}
+                if bool(cfg.get("hub_evidence_backup", True)):
+                    upload_evidence_to_hub_async(
+                        event=event,
+                        hwid=get_hardware_id(),
+                        store_name=str(cfg.get("store_name") or "Magaza 1"),
+                        license_id=str(cfg.get("license_id") or ""),
+                        license_key=str(cfg.get("license_key") or ""),
+                        hub_url=str(cfg.get("hub_evidence_url") or ""),
+                        logger=self.logger,
+                    )
+            except Exception:
+                pass
 
     def broadcast_devices_sync(self) -> None:
         if self.loop_ref is None or self.device_mgr is None:

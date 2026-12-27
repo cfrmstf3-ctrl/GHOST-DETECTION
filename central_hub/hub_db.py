@@ -7,10 +7,11 @@ single lightweight VDS (~25 MB RAM).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -93,6 +94,36 @@ class HubDatabase:
                     action TEXT NOT NULL,
                     target TEXT NOT NULL,
                     detail TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS evidence_clips (
+                    clip_id TEXT PRIMARY KEY,
+                    store_id TEXT NOT NULL,
+                    store_name TEXT NOT NULL DEFAULT '',
+                    license_id TEXT NOT NULL DEFAULT '',
+                    camera_name TEXT NOT NULL DEFAULT 'Kamera 1',
+                    reason TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 0.0,
+                    level TEXT NOT NULL DEFAULT 'alarm',
+                    video_file TEXT NOT NULL DEFAULT '',
+                    thumb_file TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL DEFAULT 0.0
+                );
+
+                CREATE TABLE IF NOT EXISTS store_commands (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    store_id TEXT NOT NULL,
+                    command TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    delivered_at REAL NOT NULL DEFAULT 0.0
+                );
+
+                CREATE TABLE IF NOT EXISTS hub_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
@@ -420,3 +451,203 @@ class HubDatabase:
             "est_cost_tl": est_cost_tl,
             "subjects": items,
         }
+
+    def vlm_history_7d(self) -> List[Dict[str, Any]]:
+        now_utc = datetime.now(timezone.utc)
+        days = [(now_utc - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(6, -1, -1)]
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT day_utc,
+                       SUM(calls_used) AS calls,
+                       SUM(theft_count) AS thefts,
+                       SUM(normal_count) AS normals,
+                       SUM(escalated_count) AS escalated
+                FROM vlm_usage
+                WHERE day_utc >= ?
+                GROUP BY day_utc
+                """,
+                (days[0],),
+            ).fetchall()
+        by_day = {str(r["day_utc"]): dict(r) for r in rows}
+        out: List[Dict[str, Any]] = []
+        for d in days:
+            r = by_day.get(d) or {}
+            calls = int(r.get("calls") or 0)
+            out.append({
+                "day": d,
+                "label": d[5:],
+                "calls": calls,
+                "thefts": int(r.get("thefts") or 0),
+                "normals": int(r.get("normals") or 0),
+                "escalated": int(r.get("escalated") or 0),
+                "est_cost_tl": round(calls * 0.03, 2),
+            })
+        return out
+
+    # ---------- Settings (Persistent Runtime Config) ----------
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM hub_settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO hub_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key[:64], str(value or "")[:500]),
+            )
+
+    def get_all_settings(self) -> Dict[str, str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM hub_settings").fetchall()
+        return {str(r["key"]): str(r["value"]) for r in rows}
+
+    # ---------- Remote Store Commands (Delivered on Heartbeat) ----------
+
+    def enqueue_command(self, store_id: str, command: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        sid = str(store_id or "").strip().upper()[:64]
+        cmd = str(command or "").strip()[:48]
+        if not sid or not cmd:
+            raise ValueError("store_id and command required")
+        now = time.time()
+        pjson = json.dumps(payload or {}, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO store_commands (store_id, command, payload_json, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+                (sid, cmd, pjson, now),
+            )
+            cid = int(cur.lastrowid or 0)
+        return {"id": cid, "store_id": sid, "command": cmd, "payload": payload or {}, "status": "pending", "created_at": now}
+
+    def pop_pending_commands(self, store_id: str) -> List[Dict[str, Any]]:
+        sid = str(store_id or "").strip().upper()[:64]
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, command, payload_json, created_at FROM store_commands WHERE store_id = ? AND status = 'pending' ORDER BY id ASC LIMIT 20",
+                (sid,),
+            ).fetchall()
+            if rows:
+                conn.executemany(
+                    "UPDATE store_commands SET status = 'delivered', delivered_at = ? WHERE id = ?",
+                    [(now, int(r["id"])) for r in rows],
+                )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                pl = json.loads(r["payload_json"] or "{}")
+            except Exception:
+                pl = {}
+            out.append({"id": int(r["id"]), "command": str(r["command"]), "payload": pl, "created_at": float(r["created_at"])})
+        return out
+
+    # ---------- Cloud Evidence Clip Archive (60 GB VDS Storage) ----------
+
+    def add_evidence(
+        self,
+        *,
+        clip_id: str,
+        store_id: str,
+        store_name: str,
+        license_id: str,
+        camera_name: str,
+        reason: str,
+        confidence: float,
+        level: str,
+        video_file: str,
+        thumb_file: str,
+        size_bytes: int,
+    ) -> Dict[str, Any]:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO evidence_clips (
+                    clip_id, store_id, store_name, license_id, camera_name, reason,
+                    confidence, level, video_file, thumb_file, size_bytes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clip_id[:48], str(store_id).upper()[:64], store_name[:80], str(license_id).upper()[:32],
+                    camera_name[:64], reason[:240], float(confidence), level[:24],
+                    video_file[:120], thumb_file[:120], max(0, int(size_bytes)), now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM evidence_clips WHERE clip_id = ?", (clip_id[:48],)).fetchone()
+        return dict(row)
+
+    def list_evidence(self, limit: int = 80) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM evidence_clips ORDER BY created_at DESC LIMIT ?",
+                (max(1, min(300, int(limit))),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_evidence(self, clip_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM evidence_clips WHERE clip_id = ?", (clip_id[:48],)).fetchone()
+        return dict(row) if row else None
+
+    def delete_evidence(self, clip_id: str, evidence_dir: Optional[Path] = None) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT video_file, thumb_file FROM evidence_clips WHERE clip_id = ?", (clip_id[:48],)).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM evidence_clips WHERE clip_id = ?", (clip_id[:48],))
+        if evidence_dir is not None:
+            for col in ("video_file", "thumb_file"):
+                fn = str(row[col] or "").strip()
+                if fn:
+                    p = (evidence_dir / Path(fn).name)
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return True
+
+    def evidence_storage_stats(self) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM evidence_clips").fetchone()
+        total_b = int(row["total_bytes"]) if row else 0
+        return {"count": int(row["cnt"]) if row else 0, "total_mb": round(total_b / (1024 * 1024), 2), "total_gb": round(total_b / (1024 ** 3), 3)}
+
+    def prune_evidence(self, evidence_dir: Path, *, max_gb: float = 40.0, max_age_days: int = 30) -> int:
+        cutoff = time.time() - max(1, int(max_age_days)) * 86400.0
+        max_bytes = int(max(0.5, float(max_gb)) * (1024 ** 3))
+        removed_rows: List[Tuple[str, str, str]] = []
+        with self._lock, self._connect() as conn:
+            old_rows = conn.execute(
+                "SELECT clip_id, video_file, thumb_file FROM evidence_clips WHERE created_at < ?",
+                (cutoff,),
+            ).fetchall()
+            for r in old_rows:
+                removed_rows.append((str(r["clip_id"]), str(r["video_file"]), str(r["thumb_file"])))
+            if old_rows:
+                conn.executemany("DELETE FROM evidence_clips WHERE clip_id = ?", [(r[0],) for r in removed_rows])
+
+            all_rows = conn.execute(
+                "SELECT clip_id, video_file, thumb_file, size_bytes FROM evidence_clips ORDER BY created_at ASC"
+            ).fetchall()
+            total = sum(int(r["size_bytes"] or 0) for r in all_rows)
+            idx = 0
+            extra_del: List[str] = []
+            while total > max_bytes and idx < len(all_rows):
+                r = all_rows[idx]
+                total -= int(r["size_bytes"] or 0)
+                removed_rows.append((str(r["clip_id"]), str(r["video_file"]), str(r["thumb_file"])))
+                extra_del.append(str(r["clip_id"]))
+                idx += 1
+            if extra_del:
+                conn.executemany("DELETE FROM evidence_clips WHERE clip_id = ?", [(cid,) for cid in extra_del])
+
+        for _, vf, tf in removed_rows:
+            for fn in (vf, tf):
+                if fn:
+                    try:
+                        (evidence_dir / Path(fn).name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return len(removed_rows)

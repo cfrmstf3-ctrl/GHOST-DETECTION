@@ -153,6 +153,12 @@ function parseJsonLoose(text) {
   }
 }
 
+function isTransientGeminiError(err, status = 0) {
+  if ([429, 500, 502, 503, 504].includes(Number(status))) return true;
+  const low = String(err || "").toLowerCase();
+  return ["high demand", "overloaded", "temporarily", "unavailable", "timeout", "abort", "503", "429"].some((t) => low.includes(t));
+}
+
 async function callGeminiModel(framesB64, contextNote, model, extraInstruction = "", timeoutMs = 6000, thinkingBudget = null) {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -189,11 +195,15 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
       }),
     });
     data = await res.json();
+  } catch (err) {
+    const msg = String((err && err.message) || err || "gemini_fetch_error");
+    return { ok: false, error: msg.slice(0, 140), transient: isTransientGeminiError(msg, 0) };
   } finally {
     clearTimeout(timer);
   }
   if (!res.ok) {
-    return { ok: false, error: (data && data.error && data.error.message) || `gemini_http_${res.status}` };
+    const msg = (data && data.error && data.error.message) || `gemini_http_${res.status}`;
+    return { ok: false, error: msg, transient: isTransientGeminiError(msg, res.status) };
   }
   const text =
     data.candidates &&
@@ -202,7 +212,7 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
     data.candidates[0].content.parts &&
     data.candidates[0].content.parts.map((p) => p.text || "").join("");
   const parsed = parseJsonLoose(text);
-  if (!parsed) return { ok: false, error: "gemini_parse_failed" };
+  if (!parsed) return { ok: false, error: "gemini_parse_failed", transient: false };
   return {
     ok: true,
     provider: model,
@@ -218,8 +228,8 @@ function shouldEscalateToPro(stage1, escalateBorderline, distantCctv = false) {
   const c = Number(stage1.confidence || 0);
   if (v === "uncertain") return true;
   if (v === "theft" && c < (distantCctv ? 0.85 : 0.80)) return true;
-  if (v === "normal" && c < (distantCctv ? 0.85 : 0.80)) return true;
-  if (escalateBorderline && v === "normal" && c < (distantCctv ? 0.88 : 0.83)) return true;
+  if (v === "normal" && c < (distantCctv ? 0.88 : 0.82)) return true;
+  if (escalateBorderline && v === "normal" && c < (distantCctv ? 0.90 : 0.85)) return true;
   return false;
 }
 
@@ -227,33 +237,35 @@ async function callGemini(framesB64, contextNote, escalateBorderline = false, di
   const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
 
-  const stage1 = await callGeminiModel(framesB64, contextNote, liteModel, "", 5500, null);
+  const stage1Chain = Array.from(new Set([liteModel, "gemini-2.5-flash-lite", "gemini-2.5-flash"].filter(Boolean)));
+  let stage1 = { ok: false, error: "no_models" };
+  for (const m of stage1Chain) {
+    stage1 = await callGeminiModel(framesB64, contextNote, m, "", 5500, null);
+    if (stage1.ok || !stage1.transient) break;
+  }
   if (!stage1.ok) return stage1;
 
-  if (proModel && proModel !== liteModel && shouldEscalateToPro(stage1, escalateBorderline, distantCctv)) {
-    try {
-      const stage2Note = distantCctv
-        ? "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it); otherwise choose 'normal', 'placing_back', 'own_item', or 'uncertain'."
-        : "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.";
-      const stage2 = await callGeminiModel(
-        framesB64,
-        contextNote,
-        proModel,
-        stage2Note,
-        5000,
-        0
-      );
-      if (stage2.ok) {
-        return {
-          ...stage2,
-          provider: `${liteModel}->${proModel}`,
-          escalated: true,
-          stage1_verdict: stage1.verdict,
-          stage1_confidence: stage1.confidence,
-        };
+  if (shouldEscalateToPro(stage1, escalateBorderline, distantCctv)) {
+    const stage2Note = distantCctv
+      ? "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it); otherwise choose 'normal', 'placing_back', 'own_item', or 'uncertain'."
+      : "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.";
+    const stage2Chain = Array.from(new Set([proModel, "gemini-2.5-flash"].filter((m) => m && m !== stage1.provider)));
+    for (const m of stage2Chain) {
+      try {
+        const stage2 = await callGeminiModel(framesB64, contextNote, m, stage2Note, 5000, 0);
+        if (stage2.ok) {
+          return {
+            ...stage2,
+            provider: `${stage1.provider}->${m}`,
+            escalated: true,
+            stage1_verdict: stage1.verdict,
+            stage1_confidence: stage1.confidence,
+          };
+        }
+        if (!stage2.transient) break;
+      } catch {
+        // Try next fallback model
       }
-    } catch {
-      // Fall back gracefully to Stage 1 result
     }
   }
   return { ...stage1, escalated: false };
@@ -395,7 +407,7 @@ module.exports = async function handler(req, res) {
   const trigger = String(body.trigger || "unknown").slice(0, 48);
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
   const escalateBorderline = Boolean(body.escalate_borderline);
-  const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal");
+  const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal");
   let extraScene = "";
   if (trigger === "team_handoff") {
     extraScene = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag.";
@@ -403,6 +415,8 @@ module.exports = async function handler(req, res) {
     extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
   } else if (trigger === "shelf_sweep") {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  } else if (trigger === "shelf_delta_conceal") {
+    extraScene = " | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing. Compare left 'RAF' wide panel and right 'HD YAKIN' close-up to confirm if a store item was concealed into a pocket, coat, or personal bag.";
   } else if (distantCctv) {
     extraScene = " | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.";
   }

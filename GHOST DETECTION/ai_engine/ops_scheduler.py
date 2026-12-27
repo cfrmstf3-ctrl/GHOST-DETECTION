@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -40,6 +41,7 @@ class EdgeOpsScheduler:
         alerts_dir: Path,
         on_model_updated: Optional[Callable[[], None]] = None,
         on_heartbeat: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None,
+        on_remote_command: Optional[Callable[[Dict[str, Any]], None]] = None,
         logger: Any = None,
         config_dir: Optional[Path] = None,
         notify_lifecycle: bool = False,
@@ -54,6 +56,7 @@ class EdgeOpsScheduler:
         self._config_dir = Path(config_dir) if config_dir is not None else self._alerts_dir.parent / "config"
         self._on_model_updated = on_model_updated
         self._on_heartbeat = on_heartbeat
+        self._on_remote_command = on_remote_command
         self._logger = logger
         self._notify_lifecycle = bool(notify_lifecycle)
         self._stop = threading.Event()
@@ -360,6 +363,15 @@ class EdgeOpsScheduler:
                 )
                 with urllib.request.urlopen(req, timeout=4.0) as resp:
                     ok = 200 <= resp.status < 300
+                    if ok and self._on_remote_command is not None:
+                        try:
+                            resp_data = json.loads(resp.read().decode("utf-8", "ignore"))
+                            for cmd in (resp_data.get("commands") or []):
+                                if isinstance(cmd, dict) and cmd.get("command"):
+                                    self._on_remote_command(cmd)
+                        except Exception as exc:
+                            if self._logger:
+                                self._logger.warning("Uzaktan Hub komutu islenemedi: %s", exc)
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 ok = False
                 if self._logger:
@@ -441,3 +453,65 @@ class EdgeOpsScheduler:
     def summary(self) -> Dict[str, Any]:
         with self._lock:
             return dict(self.status)
+
+
+def upload_evidence_to_hub_async(
+    *,
+    event: Dict[str, Any],
+    hwid: str,
+    store_name: str,
+    license_id: str = "",
+    license_key: str = "",
+    hub_url: str = "",
+    logger: Any = None,
+) -> None:
+    """Asynchronously back up a red-alarm KVKK evidence MP4 + thumbnail JPEG to Ghost Central Hub VDS."""
+    target = (hub_url or os.environ.get("GHOST_HUB_EVIDENCE_URL") or "http://93.177.102.28/api/evidence/upload").strip()
+    if not target.startswith(("http://", "https://")):
+        return
+    video_path = str(event.get("video_path") or "").strip()
+    thumb_path = str(event.get("suspect_image_path") or event.get("full_frame_path") or "").strip()
+    if not video_path and not thumb_path:
+        return
+
+    def _worker() -> None:
+        try:
+            v_b64, t_b64 = "", ""
+            if video_path and Path(video_path).is_file():
+                raw_v = Path(video_path).read_bytes()
+                if 0 < len(raw_v) <= 11 * 1024 * 1024:
+                    v_b64 = base64.b64encode(raw_v).decode("ascii")
+            if thumb_path and Path(thumb_path).is_file():
+                raw_t = Path(thumb_path).read_bytes()
+                if 0 < len(raw_t) <= 950 * 1024:
+                    t_b64 = base64.b64encode(raw_t).decode("ascii")
+            if not v_b64 and not t_b64:
+                return
+            body = json.dumps({
+                "clip_id": str(event.get("id") or ""),
+                "hwid": str(hwid or "").strip().upper(),
+                "store_name": str(store_name or "Magaza"),
+                "license_id": str(license_id or "").strip().upper(),
+                "license_key": str(license_key or "").strip(),
+                "camera_name": str(event.get("camera_name") or "Kamera 1"),
+                "reason": str(event.get("reason") or "Supheli gizleme"),
+                "confidence": float(event.get("confidence") or 0.0),
+                "level": str(event.get("level") or "alarm"),
+                "video_b64": v_b64,
+                "thumb_b64": t_b64,
+            }).encode("utf-8")
+            headers = {
+                "Content-Type": "application/json",
+                "User-Agent": f"GhostDetection-Evidence/{APP_VERSION}",
+                "X-Ghost-HWID": str(hwid or "").strip().upper(),
+            }
+            if license_key:
+                headers["X-Ghost-License-Key"] = str(license_key).strip()
+            req = urllib.request.Request(target, data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=15.0):
+                pass
+        except Exception as exc:
+            if logger:
+                logger.debug("Bulut kanit yedekleme atlandi: %s", exc)
+
+    threading.Thread(target=_worker, name="hub-evidence-upload", daemon=True).start()
