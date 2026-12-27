@@ -172,9 +172,36 @@ def apply_vlm_verdict(
 class CloudVLMVerifier:
     """Verifies candidate alerts against the 2-stage Vercel Gemini proxy (or custom GPU VLM)."""
 
-    def __init__(self, url: str = "", timeout_sec: float = 9.5) -> None:
+    def __init__(
+        self,
+        url: str = "",
+        timeout_sec: float = 9.5,
+        license_key: str = "",
+        license_id: str = "",
+        hwid: str = "",
+    ) -> None:
         self.url = (url or os.environ.get("GHOST_VLM_URL") or DEFAULT_CLOUD_VLM_URL).strip()
         self.timeout_sec = float(timeout_sec)
+        self.license_key = str(license_key or os.environ.get("GHOST_LICENSE_KEY") or "").strip()
+        self.license_id = str(license_id or "").strip().upper()
+        self.hwid = str(hwid or "").strip().upper()
+        if not self.hwid:
+            try:
+                from system_setup import get_hardware_id
+                self.hwid = str(get_hardware_id() or "").strip().upper()
+            except Exception:
+                self.hwid = ""
+        self._day_key: str = ""
+        self.calls_today: int = 0
+        self.last_quota: Dict[str, Any] = {}
+
+    def _bump_day_counter(self) -> None:
+        import time as _t
+        dk = _t.strftime("%Y-%m-%d")
+        if dk != self._day_key:
+            self._day_key = dk
+            self.calls_today = 0
+        self.calls_today += 1
 
     def verify(
         self,
@@ -182,6 +209,7 @@ class CloudVLMVerifier:
         *,
         trigger: str = "",
         camera_name: str = "",
+        license_key: str = "",
         license_id: str = "",
         hwid: str = "",
         blur_faces: bool = True,
@@ -217,26 +245,53 @@ class CloudVLMVerifier:
         if not encoded:
             return {"available": False, "verdict": "uncertain", "reason": "encode_failed"}
 
+        eff_key = str(license_key or self.license_key or "").strip()
+        eff_id = str(license_id or self.license_id or "").strip().upper()
+        eff_hwid = str(hwid or self.hwid or "").strip().upper()
+
         payload = json.dumps({
             "frames_b64": encoded,
             "trigger": trigger,
             "camera_name": camera_name,
-            "license_id": license_id,
-            "hwid": hwid,
+            "license_key": eff_key,
+            "license_id": eff_id,
+            "hwid": eff_hwid,
             "escalate_borderline": bool(escalate_borderline),
         }).encode("utf-8")
+
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "GhostDetectionPro-VLM/2.4",
+        }
+        if eff_key:
+            headers["X-Ghost-License-Key"] = eff_key
+        if eff_id:
+            headers["X-Ghost-License"] = eff_id
+        if eff_hwid:
+            headers["X-Ghost-HWID"] = eff_hwid
 
         try:
             req = urllib.request.Request(
                 self.url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "GhostDetectionPro-VLM/2.4"},
+                headers=headers,
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 data = json.loads(resp.read().decode("utf-8", "ignore"))
             if not isinstance(data, dict):
                 return {"available": False, "verdict": "uncertain", "reason": "bad_response"}
+            if data.get("available"):
+                self._bump_day_counter()
+            if isinstance(data.get("quota"), dict):
+                self.last_quota = dict(data["quota"])
             return data
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", "ignore")[:180]
+            except Exception:
+                pass
+            return {"available": False, "verdict": "uncertain", "reason": f"HTTP {exc.code}: {err_body or exc.reason}"[:120]}
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             return {"available": False, "verdict": "uncertain", "reason": str(exc)[:100]}

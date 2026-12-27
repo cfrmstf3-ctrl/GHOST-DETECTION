@@ -265,7 +265,14 @@ class ShopliftingDetector:
         self._lost_tracks: Dict[int, PersonTrackState] = {}
         from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
-        self.vlm_verifier = CloudVLMVerifier(url=str(getattr(config, "cloud_vlm_url", "") or ""))
+        self.vlm_verifier = CloudVLMVerifier(
+            url=str(getattr(config, "cloud_vlm_url", "") or ""),
+            license_key=str(getattr(config, "license_key", "") or ""),
+            license_id=str(getattr(config, "license_id", "") or ""),
+            hwid=str(getattr(config, "hwid", "") or ""),
+        )
+        self._visitors_day_key: str = ""
+        self._seen_visitors_today: set[Tuple[str, int]] = set()
         self._vlm_rescue_inflight: set[int] = set()
         self._vlm_rescue_lock = threading.Lock()
         self._camera_vlm_rescue_ts: Dict[str, float] = {}
@@ -1516,6 +1523,8 @@ class ShopliftingDetector:
             self.stats["camera_count"] = len(self.slots)
             self.stats["camera_connected"] = any(slot.camera.connected for slot in self.slots)
             self.stats["camera_statuses"] = self.get_camera_statuses()
+            self.stats["visitors_today"] = len(self._seen_visitors_today)
+            self.stats["vlm_calls_today"] = int(getattr(self.vlm_verifier, "calls_today", 0) or 0)
             self.stats["recording_clips"] = self.clip_queue.active_count
             self.stats["clip_queue_pending"] = self.clip_queue.pending_count
             self.stats["clip_ai"] = self.clip_checks.state
@@ -3147,6 +3156,11 @@ class ShopliftingDetector:
             state.last_seen = now
             state.last_bbox = bbox
             state.path.append((now, (x1 / fw, y1 / fh, x2 / fw, y2 / fh)))
+            day_k = time.strftime("%Y-%m-%d")
+            if day_k != self._visitors_day_key:
+                self._visitors_day_key = day_k
+                self._seen_visitors_today.clear()
+            self._seen_visitors_today.add((self._active_camera_name or self.config.camera_name, tid))
 
             # 1) User-drawn exclusion zone veto (personel / kor duvar -> CPU tasarrufu)
             if self.zone_manager.classify_person(self._active_camera_name, fw, fh, bbox) == "excluded":

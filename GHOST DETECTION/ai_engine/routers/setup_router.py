@@ -163,7 +163,10 @@ class PartialConfigPayload(BaseModel):
     dynamic_frame_skip: Optional[bool] = None
     smoothing_votes: Optional[int] = None
     active_learning_enabled: Optional[bool] = None
+    clip_ai_enabled: Optional[bool] = None
     vlm_check_enabled: Optional[bool] = None
+    daily_summary_enabled: Optional[bool] = None
+    camera_offline_alert_minutes: Optional[int] = None
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
@@ -242,7 +245,9 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
         "sensitivity": sec["sensitivity"],
         "cooldown_seconds": sec["cooldown_seconds"],
         "license_edition": lic["edition"],
+        "license_key": "".join(str(payload.license_key or "").split()).upper() if lic.get("signed") else "",
         "license_key_masked": lic["key_masked"],
+        "license_id": str(lic.get("license_id") or ""),
         "license_tier": lic.get("tier", ""),
         "license_max_cameras": int(lic.get("max_cameras") or 0),
         "license_expires_ymd": str(lic.get("expires_ymd") or ""),

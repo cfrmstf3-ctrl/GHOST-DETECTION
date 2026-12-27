@@ -313,6 +313,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "after_hours_alert_enabled": False, # After-hours motion monitor outside opening/closing hours
     "opening_time": "08:00",
     "closing_time": "22:00",
+    "daily_summary_enabled": True,      # Automatic evening executive summary to boss Telegram at closing_time
+    "camera_offline_alert_minutes": 3,  # Telegram alert when any camera disconnects/freezes >= N minutes
     "loitering_seconds": 45.0,          # Dwell threshold for user-drawn loitering polygons
     "loiter_seconds": 60.0,
     "email_sender": "",
@@ -323,6 +325,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "store_name": "Mağaza 1",
     "sector": "market",
     "license_edition": "",
+    "license_key": "",                  # DPAPI-protected full signed key for Cloud VLM verification (never exposed to UI)
     "license_key_masked": "",
     "license_tier": "",
     "license_id": "",
@@ -348,7 +351,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 # Default of earlier versions, stored in their settings files; paid licences show advertisements too.
 _OLD_AD_FOOTER = "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin."
 
-_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token")
+_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token", "license_key")
 
 
 class ConfigStore:
@@ -502,6 +505,7 @@ class ConfigStore:
     def public_view(cfg: Dict[str, Any]) -> Dict[str, Any]:
         """Safe UI view: never sends raw Telegram token back; indicates whether configured."""
         out = dict(cfg)
+        out.pop("license_key", None)
         tok = str(out.pop("telegram_bot_token", "") or "")
         out["telegram_configured"] = bool(tok and str(out.get("telegram_chat_id", "")).strip())
         epw = str(out.pop("email_password", "") or "")
@@ -514,6 +518,31 @@ class ConfigStore:
 # Optional Telegram Notifier (Body JPEG ONLY — NEVER Face JPEG, Non-Blocking)
 # ---------------------------------------------------------------------------
 TELEGRAM_RETRY_SEC = (3.0, 12.0)  # waits before the second and third try
+
+
+def send_telegram_text(bot_token: str, chat_id: str, text: str, timeout: float = 8.0, logger: Any = None) -> bool:
+    """Send a plain text operational alert/report to Telegram (non-fatal on network errors)."""
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    body = str(text or "").strip()
+    if not tok or not cid or not body:
+        return False
+    try:
+        import requests
+
+        resp = requests.post(
+            f"https://api.telegram.org/bot{tok}/sendMessage",
+            data={"chat_id": cid, "text": body},
+            timeout=timeout,
+        )
+        ok = 200 <= int(resp.status_code) < 300
+        if not ok and logger is not None:
+            logger.warning("Telegram metin bildirimi basarisiz (HTTP %s).", resp.status_code)
+        return ok
+    except Exception as exc:
+        if logger is not None:
+            logger.warning("Telegram metin bildirimi hatasi: %s", redact_secrets(str(exc)))
+        return False
 
 
 def send_telegram_alert_async(

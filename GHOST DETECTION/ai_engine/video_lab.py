@@ -130,6 +130,8 @@ class VideoLabJob:
                 performance_profile=str(live.get("performance_profile", "balanced")),
                 vlm_check_enabled=bool(live.get("vlm_check_enabled", True)),
                 cloud_vlm_url=str(live.get("cloud_vlm_url", "") or ""),
+                license_key=str(live.get("license_key", "") or ""),
+                license_id=str(live.get("license_id", "") or ""),
                 motion_gate=False,
                 save_face_crops=False,
                 clip_pre_seconds=2,

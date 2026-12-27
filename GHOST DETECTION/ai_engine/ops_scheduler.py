@@ -19,6 +19,8 @@ import urllib.error
 import urllib.request
 
 import vendor_signing
+from app_storage import send_telegram_text
+from store_watchdog import CameraHealthWatchdog, DailyBossReporter, PowerOutageWatchdog
 from version import APP_VERSION
 
 
@@ -37,6 +39,8 @@ class EdgeOpsScheduler:
         on_model_updated: Optional[Callable[[], None]] = None,
         on_heartbeat: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None,
         logger: Any = None,
+        config_dir: Optional[Path] = None,
+        notify_lifecycle: bool = False,
     ) -> None:
         self._get_config = get_config
         self._get_stats = get_stats
@@ -45,16 +49,22 @@ class EdgeOpsScheduler:
         self._get_hwid = get_hwid
         self._models_dir = Path(models_dir)
         self._alerts_dir = Path(alerts_dir)
+        self._config_dir = Path(config_dir) if config_dir is not None else self._alerts_dir.parent / "config"
         self._on_model_updated = on_model_updated
         self._on_heartbeat = on_heartbeat
         self._logger = logger
+        self._notify_lifecycle = bool(notify_lifecycle)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._started_at = time.time()
         self._last_heartbeat_ts = 0.0
         self._last_cleanup_ts = 0.0
+        self._last_alive_touch_ts = 0.0
         self._last_update_day = ""
         self._lock = threading.Lock()
+        self.camera_watchdog = CameraHealthWatchdog(self._send_telegram_ops, offline_minutes=3.0)
+        self.power_watchdog = PowerOutageWatchdog(self._config_dir / "last_alive.json", self._send_telegram_ops, outage_minutes=3.0)
+        self.boss_reporter = DailyBossReporter(self._config_dir / "daily_metrics.json", self._send_telegram_ops)
         self.status: Dict[str, Any] = {
             "last_heartbeat_utc": "",
             "last_heartbeat_ok": None,
@@ -63,12 +73,37 @@ class EdgeOpsScheduler:
             "last_cleanup_deleted": 0,
             "last_update_check_utc": "",
             "last_update_result": "Güncel",
+            "last_boss_summary_day": "",
+            "camera_watchdog_events": 0,
         }
+
+    def _send_telegram_ops(self, text: str) -> bool:
+        cfg = self._get_config() or {}
+        tok = str(cfg.get("telegram_bot_token") or "").strip()
+        cid = str(cfg.get("telegram_chat_id") or "").strip()
+        if not tok or not cid:
+            return False
+        return send_telegram_text(tok, cid, text, timeout=8.0, logger=self._logger)
+
+    def build_boss_summary_text(self) -> str:
+        cfg = self._get_config() or {}
+        return self.boss_reporter.build_report_text(
+            store_name=str(cfg.get("store_name") or "Mağaza 1"),
+            alerts=self._get_alerts() or [],
+            stats=self._get_stats() or {},
+        )
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        if self._notify_lifecycle:
+            try:
+                cfg = self._get_config() or {}
+                self.power_watchdog.on_startup(store_name=str(cfg.get("store_name") or "Mağaza 1"))
+            except Exception as exc:
+                if self._logger:
+                    self._logger.warning("Baslangic kesinti kontrolu hatasi: %s", exc)
         self._thread = threading.Thread(target=self._loop, daemon=True, name="ghost-ops-scheduler")
         self._thread.start()
 
@@ -76,6 +111,13 @@ class EdgeOpsScheduler:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        if self._notify_lifecycle:
+            try:
+                cfg = self._get_config() or {}
+                self.power_watchdog.on_shutdown(store_name=str(cfg.get("store_name") or "Mağaza 1"))
+            except Exception as exc:
+                if self._logger:
+                    self._logger.warning("Kapanis Telegram bildirimi hatasi: %s", exc)
 
     def _loop(self) -> None:
         # Run initial KVKK cleanup shortly after boot, then loop every 30s
@@ -103,7 +145,38 @@ class EdgeOpsScheduler:
                 except (OSError, ValueError) as exc:
                     if self._logger:
                         self._logger.warning("Periyodik KVKK temizligi hatasi: %s", exc)
-            # 3) Silent off-hours model update check around 03:30 local time
+            # 3) Live Camera Disconnect/Freeze Watchdog (3 min) + Daily Boss Telegram Summary + Alive Touch
+            try:
+                cfg = self._get_config() or {}
+                st = self._get_stats() or {}
+                store_name = str(cfg.get("store_name") or "Mağaza 1")
+                if now - self._last_alive_touch_ts >= 60.0:
+                    self._last_alive_touch_ts = now
+                    self.power_watchdog.touch(now)
+                cams = st.get("camera_statuses") or []
+                if cams:
+                    evs = self.camera_watchdog.check(
+                        cams,
+                        store_name=store_name,
+                        now=now,
+                        offline_minutes=float(cfg.get("camera_offline_alert_minutes", 3) or 3),
+                    )
+                    if evs:
+                        with self._lock:
+                            self.status["camera_watchdog_events"] = int(self.status.get("camera_watchdog_events", 0)) + len(evs)
+                self.boss_reporter.record_sample(st)
+                sent_ev = self.boss_reporter.maybe_send_evening_summary(
+                    cfg=cfg,
+                    alerts=self._get_alerts() or [],
+                    stats=st,
+                )
+                if sent_ev and sent_ev.get("sent"):
+                    with self._lock:
+                        self.status["last_boss_summary_day"] = str(sent_ev.get("day") or "")
+            except Exception as exc:
+                if self._logger:
+                    self._logger.warning("Saglik/ozet zamanlayici hatasi: %s", exc)
+            # 4) Silent off-hours model update check around 03:30 local time
             lt = datetime.now()
             day_key = lt.strftime("%Y-%m-%d")
             if lt.hour == 3 and lt.minute >= 30 and self._last_update_day != day_key:

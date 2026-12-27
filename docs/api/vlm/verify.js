@@ -14,6 +14,112 @@
  *   - Frames are processed in RAM only and never written to disk.
  */
 
+const { verifyAnySignedLicenseKey } = require("../_lib/license");
+
+const QUOTA_STORE = (globalThis.__ghostVlmQuota = globalThis.__ghostVlmQuota || new Map());
+const BURST_STORE = (globalThis.__ghostVlmBurst = globalThis.__ghostVlmBurst || new Map());
+
+function utcDayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getClientIp(req) {
+  const xf = String((req.headers && req.headers["x-forwarded-for"]) || "").split(",")[0].trim();
+  return xf || String((req.socket && req.socket.remoteAddress) || "unknown").slice(0, 48);
+}
+
+async function incrementCounter(bucketKey, ttlSec) {
+  // Optional distributed Upstash Redis / Vercel KV atomic counter (falls back to per-instance memory Map)
+  const redisUrl = String(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim();
+  const redisTok = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "").trim();
+  if (redisUrl && redisTok) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1500);
+      const r = await fetch(`${redisUrl.replace(/\/+$/, "")}/pipeline`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${redisTok}`, "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify([
+          ["INCR", bucketKey],
+          ["EXPIRE", bucketKey, String(ttlSec)],
+        ]),
+      });
+      clearTimeout(t);
+      if (r.ok) {
+        const arr = await r.json();
+        const val = Number(arr && arr[0] && arr[0].result);
+        if (Number.isFinite(val) && val > 0) return val;
+      }
+    } catch {
+      // Fall back to in-memory counter
+    }
+  }
+  const now = Date.now();
+  const store = ttlSec <= 120 ? BURST_STORE : QUOTA_STORE;
+  // Prune expired buckets lazily
+  if (store.size > 2000) {
+    for (const [k, v] of store.entries()) {
+      if (v.exp <= now) store.delete(k);
+    }
+  }
+  const cur = store.get(bucketKey);
+  if (!cur || cur.exp <= now) {
+    store.set(bucketKey, { count: 1, exp: now + ttlSec * 1000 });
+    return 1;
+  }
+  cur.count += 1;
+  return cur.count;
+}
+
+function authorizeStoreRequest(req, body) {
+  const licKey = String(body.license_key || (req.headers && req.headers["x-ghost-license-key"]) || "").trim();
+  const licId = String(body.license_id || (req.headers && req.headers["x-ghost-license"]) || "").trim().toUpperCase();
+  const hwid = String(body.hwid || (req.headers && req.headers["x-ghost-hwid"]) || "").replace(/\s+/g, "").toUpperCase();
+  const ua = String((req.headers && req.headers["user-agent"]) || "");
+
+  const revoked = new Set(
+    String(process.env.GHOST_REVOKED_LICENSE_IDS || "")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+  );
+  if ((licId && revoked.has(licId)) || (hwid && revoked.has(hwid))) {
+    return { ok: false, status: 403, error: "license_revoked" };
+  }
+
+  const paidLimit = Math.max(10, Number(process.env.VLM_DAILY_QUOTA_PAID || 250));
+  const trialKeyLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_TRIAL || 60));
+  const freeHwidLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 30));
+  const allowHwidTrial = String(process.env.VLM_ALLOW_TRIAL_HWID || "1").trim() !== "0";
+
+  // 1) Cryptographically verified Ed25519 GP2/GP license key (paid or signed trial)
+  if (licKey) {
+    const ver = verifyAnySignedLicenseKey(licKey, hwid);
+    if (!ver.valid) {
+      return { ok: false, status: ver.reason === "revoked" ? 403 : 401, error: `license_${ver.reason}` };
+    }
+    return {
+      ok: true,
+      subject: `LIC:${ver.license_id}`,
+      tier: ver.tier,
+      dailyLimit: ver.is_paid ? paidLimit : trialKeyLimit,
+    };
+  }
+
+  // 2) Active 14-day unpaid trial install identified by store HWID + official client User-Agent (tight daily cap)
+  if (allowHwidTrial && /^[A-Z0-9_-]{8,64}$/.test(hwid) && ua.startsWith("GhostDetectionPro-VLM/")) {
+    return {
+      ok: true,
+      subject: `HWID:${hwid}`,
+      tier: "TRIAL_HWID",
+      dailyLimit: freeHwidLimit,
+    };
+  }
+
+  return { ok: false, status: 401, error: "license_required" };
+}
+
 const PROMPT_TEXT = [
   "You are a conservative retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one store shopper.",
   "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full shopper and shelf context while the right half is a close-up of the shopper's hands, pockets, waist, or bag.",
@@ -190,7 +296,7 @@ async function callOpenAiCompatible(framesB64, contextNote) {
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Ghost-License");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Ghost-License, X-Ghost-License-Key, X-Ghost-HWID");
   if (req.method === "OPTIONS") return res.status(204).end();
 
   const hasCustom = Boolean(String(process.env.CLOUD_VLM_URL || "").trim());
@@ -204,20 +310,29 @@ module.exports = async function handler(req, res) {
       ready: hasCustom || hasGemini,
       provider: hasCustom ? "custom-gpu-vlm" : hasGemini ? liteModel : "not_configured",
       escalation_provider: hasCustom ? null : hasGemini ? proModel : null,
+      auth_enforced: true,
+      daily_quota_paid: Math.max(10, Number(process.env.VLM_DAILY_QUOTA_PAID || 250)),
+      daily_quota_trial: Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 30)),
     });
   }
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
 
-  const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-  const licId = String(body.license_id || req.headers["x-ghost-license"] || "").trim().toUpperCase();
-  const revoked = new Set(
-    String(process.env.GHOST_REVOKED_LICENSE_IDS || "")
-      .split(",")
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean)
-  );
-  if (licId && revoked.has(licId)) {
-    return res.status(403).json({ ok: false, available: false, error: "license_revoked" });
+  let body = {};
+  try {
+    body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+  } catch {
+    return res.status(400).json({ ok: false, available: false, error: "invalid_json" });
+  }
+
+  // 1) License / HWID authorization + revocation check (blocks anonymous Gemini bill abuse)
+  const auth = authorizeStoreRequest(req, body);
+  if (!auth.ok) {
+    return res.status(auth.status).json({
+      ok: false,
+      available: false,
+      error: auth.error,
+      reason: auth.error === "license_required" ? "Gecerli Ghost Detection lisansi veya HWID gerekli." : auth.error,
+    });
   }
 
   if (!hasCustom && !hasGemini) {
@@ -228,6 +343,42 @@ module.exports = async function handler(req, res) {
       action: "suspect",
       reason: "GEMINI_API_KEY veya CLOUD_VLM_URL henuz Vercel ortam degiskenlerine eklenmedi.",
     });
+  }
+
+  // 2) Per-minute burst protection (15/min) + per-store daily quota (250/day paid, 30/day unpaid trial)
+  const day = utcDayKey();
+  const minBucket = Math.floor(Date.now() / 60000);
+  const burstLimit = Math.max(5, Number(process.env.VLM_BURST_PER_MIN || 15));
+  const burstCount = await incrementCounter(`vlm:burst:${auth.subject}:${minBucket}`, 75);
+  if (burstCount > burstLimit) {
+    return res.status(429).json({
+      ok: false,
+      available: false,
+      error: "rate_limited",
+      reason: "Dakikalik VLM hiz limiti asildi; yerel motor kesintisiz devam eder.",
+    });
+  }
+  const dayCount = await incrementCounter(`vlm:day:${day}:${auth.subject}`, 90000);
+  if (dayCount > auth.dailyLimit) {
+    return res.status(429).json({
+      ok: false,
+      available: false,
+      error: "daily_quota_exceeded",
+      quota: { used: dayCount, limit: auth.dailyLimit, tier: auth.tier, day },
+      reason: `Gunluk Bulut AI kotasi (${auth.dailyLimit}) doldu; yerel motor kesintisiz devam eder.`,
+    });
+  }
+  if (auth.tier === "TRIAL_HWID") {
+    const ip = getClientIp(req);
+    const ipCount = await incrementCounter(`vlm:ip:${day}:${ip}`, 90000);
+    if (ipCount > auth.dailyLimit) {
+      return res.status(429).json({
+        ok: false,
+        available: false,
+        error: "ip_trial_quota_exceeded",
+        quota: { used: ipCount, limit: auth.dailyLimit, tier: auth.tier, day },
+      });
+    }
   }
 
   const rawFrames = Array.isArray(body.frames_b64) ? body.frames_b64 : [];
@@ -273,6 +424,7 @@ module.exports = async function handler(req, res) {
       confidence: out.confidence,
       action: toAction(out.verdict, out.confidence),
       reason_tr: out.reason_tr,
+      quota: { used: dayCount, limit: auth.dailyLimit, tier: auth.tier, day },
     });
   } catch (err) {
     return res.status(200).json({

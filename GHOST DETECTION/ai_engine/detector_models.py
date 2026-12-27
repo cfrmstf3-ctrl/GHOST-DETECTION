@@ -80,6 +80,9 @@ class DetectorConfig:
     clip_ai_enabled: bool = True  # an AI on this computer watches the clip before an alert goes out (clip_ai.py)
     vlm_check_enabled: bool = False  # Cloud Gemini 2.5 Flash / GPU VLM referee on candidate alerts (vlm_verifier.py)
     cloud_vlm_url: str = ""  # Empty = default https://ghost-detection-pro.vercel.app/api/vlm/verify
+    license_key: str = ""
+    license_id: str = ""
+    hwid: str = ""
     sensitivity: float = 0.65
     conf_threshold: float = 0.30
     nms_iou: float = 0.50

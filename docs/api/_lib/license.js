@@ -19,6 +19,8 @@ const VENDOR_PUBLIC_KEY_HEX = Buffer.from("8lVuGrJUUHc+zub95nUg1CI33iPHg2UQJUnsx
 const GP2_BILLING_PUBLIC_KEY_HEX = "4844d71485782ee3c0eb02edfb9ae5301ec8c624894dd185481d079c167f40b9";
 // Paid Ghost Detection tiers only: trial (TRL) keys do not match.
 const PAID_KEY_RE = /^(GP2?)-(STD|PRO|ENT|LFT)-(\d{8})-(\d{2})C-([A-Z0-9]{6})-([A-Z2-7]{103})$/;
+// Any cryptographically signed Ghost Detection key (paid tiers + signed TRL keys).
+const ANY_SIGNED_KEY_RE = /^(GP2?)-(STD|PRO|ENT|LFT|TRL)-(\d{8})-(\d{2})C-([A-Z0-9]{6})-([A-Z2-7]{103})$/;
 
 function base32EncodeNoPad(buf) {
   let bits = 0;
@@ -135,4 +137,42 @@ function verifyPaidLicenseKey(
   });
 }
 
-module.exports = { issueSignedLicense, verifyPaidLicenseKey, canonicalPayload, base32EncodeNoPad };
+/** Verify any Ed25519-signed Ghost Detection key (STD/PRO/ENT/LFT/TRL) and return parsed metadata. */
+function verifyAnySignedLicenseKey(
+  keyRaw,
+  hwidRaw = "",
+  publicKeysHex = { GP: [VENDOR_PUBLIC_KEY_HEX], GP2: [VENDOR_PUBLIC_KEY_HEX, GP2_BILLING_PUBLIC_KEY_HEX] }
+) {
+  const m = String(keyRaw || "").replace(/\s+/g, "").toUpperCase().match(ANY_SIGNED_KEY_RE);
+  if (!m) return { valid: false, reason: "invalid_format" };
+  const [, prefix, tier, expiryYmd, cams, licId, sigB32] = m;
+  if (expiryYmd < formatYmdUtc(new Date())) return { valid: false, reason: "expired", license_id: licId, tier };
+  const revoked = String(process.env.GHOST_REVOKED_LICENSE_IDS || "").toUpperCase().split(",").map((s) => s.trim());
+  if (revoked.includes(licId)) return { valid: false, reason: "revoked", license_id: licId, tier };
+
+  const sig = base32Decode(sigB32);
+  const scheme = prefix === "GP2" ? "GP2" : "GPLIC1";
+  const hwid = String(hwidRaw || "").replace(/\s+/g, "").toUpperCase();
+  const payloads = ["*", hwid].filter(Boolean).map((bind) =>
+    Buffer.from(`${scheme}|${tier}|${expiryYmd}|${cams}|${licId}|${bind}`, "utf8")
+  );
+  const sigOk = publicKeysHex[prefix].some((hex) => {
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(hex, "hex")]),
+      format: "der",
+      type: "spki",
+    });
+    return payloads.some((payload) => crypto.verify(null, payload, key, sig));
+  });
+  if (!sigOk) return { valid: false, reason: "bad_signature", license_id: licId, tier };
+  return {
+    valid: true,
+    license_id: licId,
+    tier,
+    is_paid: tier !== "TRL",
+    expires_ymd: expiryYmd,
+    max_cameras: Number(cams),
+  };
+}
+
+module.exports = { issueSignedLicense, verifyPaidLicenseKey, verifyAnySignedLicenseKey, canonicalPayload, base32EncodeNoPad };

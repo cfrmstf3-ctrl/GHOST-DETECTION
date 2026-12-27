@@ -199,9 +199,11 @@ async def lifespan(app: FastAPI):
         get_hwid=get_hardware_id,
         models_dir=Path(__file__).resolve().parent,
         alerts_dir=Path(state.data_dirs["alerts"]),
+        config_dir=Path(state.data_dirs["config"]),
         on_model_updated=lambda: state.detector._load_aux_brains() if state.detector else None,
         on_heartbeat=_on_heartbeat,
         logger=state.logger,
+        notify_lifecycle=not no_auto,
     )
     state.ops_scheduler.start()
 

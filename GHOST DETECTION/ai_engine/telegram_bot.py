@@ -383,6 +383,12 @@ class TelegramCommandBot:
             )
 
         if cmd in ("/ozet", "/rapor"):
+            try:
+                from server_state import state as _srv_state
+                if _srv_state.ops_scheduler is not None and hasattr(_srv_state.ops_scheduler, "build_boss_summary_text"):
+                    return _srv_state.ops_scheduler.build_boss_summary_text()
+            except Exception:
+                pass
             confirmed = sum(1 for a in alerts if str(a.get("status", "")).lower() in ("caught", "confirmed"))
             false_a = sum(1 for a in alerts if str(a.get("status", "")).lower() == "false_alarm")
             pending = max(0, len(alerts) - confirmed - false_a)
