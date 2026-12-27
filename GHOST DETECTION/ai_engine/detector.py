@@ -1049,26 +1049,56 @@ class ShopliftingDetector:
         return REARM_GAP_SEC if next_act or state.first_seen > last_on_camera else None
 
     def _maybe_zone_zoom(self, result: Any, frame: np.ndarray, raw_frame: Optional[np.ndarray]) -> Any:
-        zone = self.shelves.get(self._active_camera_name)
         zoom_every = {"pro": 1, "balanced": 2}.get(self._profile_key, 0)
-        if result is None or not zone or not zoom_every or raw_frame is None or self.model is None:
+        if result is None or not zoom_every or raw_frame is None or self.model is None:
             return result
+        cam = self._active_camera_name
+        zones: List[Any] = []
+        drawn_shelf = self.shelves.get(cam)
+        if drawn_shelf:
+            zones.append(drawn_shelf)
+        # Also include any shelf polygons stored in ZoneMaskManager
+        try:
+            zm_cam = getattr(self.zone_manager, "_zones", {}).get(cam, [])
+            for z in zm_cam:
+                if str(z.get("kind", "")).lower() == "shelf" and z.get("points"):
+                    zones.append(z["points"])
+        except Exception:
+            pass
+
         self._zoom_tick = getattr(self, "_zoom_tick", 0) + 1
-        if self._zoom_tick % zoom_every:
+        auto_tile = False
+        if not zones:
+            # Wide/distant ceiling CCTV without a drawn shelf ROI: rotate 1 distant-aisle tile on full-res raw_frame
+            if raw_frame.shape[1] < 640:
+                return result
+            auto_every = 2 if self._profile_key == "pro" else 3
+            if self._zoom_tick % auto_every:
+                return result
+            from zone_zoom import AUTO_DISTANT_TILES, should_auto_distant_zoom
+
+            if not should_auto_distant_zoom(result, frame.shape[:2]):
+                return result
+            tile_idx = (self._zoom_tick // auto_every) % len(AUTO_DISTANT_TILES)
+            zones = [AUTO_DISTANT_TILES[tile_idx]]
+            auto_tile = True
+        elif self._zoom_tick % zoom_every:
             return result
+
         try:
             from fast_backend import predict
             from zone_zoom import zone_zoom_pass
 
+            zoom_conf = max(0.20, float(self.config.conf_threshold) - (0.04 if auto_tile else 0.06))
             merged, ran = zone_zoom_pass(
                 lambda crop: predict(
-                    self.model, [crop], self.config.imgsz, self.config.conf_threshold,
+                    self.model, [crop], self.config.imgsz, zoom_conf,
                     self._infer_half, iou=self.config.nms_iou, agnostic_nms=self.config.agnostic_nms,
                 ),
                 raw_frame,
                 frame.shape[:2],
                 result,
-                [zone],
+                zones,
             )
             if ran:
                 self.stats["zone_zoom_runs"] = int(self.stats.get("zone_zoom_runs", 0)) + ran
@@ -3132,13 +3162,17 @@ class ShopliftingDetector:
             # pocket within 4 seconds went unseen.)
             on_phone = now <= state.phone_suppress_until
 
-            # Auto Full-Res Person-Zoom when person is small (<28% height) or wrists are weak
+            # Auto Full-Res Person-Zoom when person is small (<34% height) or wrists are weak
             use_pose_init = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
+            max_wrist_cf = 0.0
+            if kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                max_wrist_cf = max(float(kcf_f[KP_L_WRIST]), float(kcf_f[KP_R_WRIST]))
+            needs_distant_refine = (not use_pose_init) or (not closeup and (y2 - y1) < int(fh * 0.34) and max_wrist_cf < 0.45)
             if (
-                not use_pose_init
-                and distant_refined_this_tick < (3 if self._profile_key == "pro" else 2)
+                needs_distant_refine
+                and distant_refined_this_tick < (4 if self._profile_key == "pro" else 3)
                 and self._profile_key != "eco"
-                and (rw > fw or (y2 - y1) < int(fh * 0.28))
+                and (rw > fw or (y2 - y1) < int(fh * 0.34))
             ):
                 rkps, rkcf = self._refine_distant_person_pose(hi_frame, (fh, fw), bbox)
                 if rkps is not None and rkcf is not None:
@@ -3173,14 +3207,39 @@ class ShopliftingDetector:
                         if now < state.last_vlm_sample_ts:
                             state.last_vlm_sample_ts = -1e9
                             state.vlm_tube.clear()
-                        if (now - state.last_vlm_sample_ts) >= 0.40 or len(state.vlm_tube) == 0:
+                        if (now - state.last_vlm_sample_ts) >= 0.38 or len(state.vlm_tube) == 0:
                             ph_v, pw_v = pcrop.shape[:2]
-                            if max(ph_v, pw_v) > 384:
-                                sc_v = 384.0 / float(max(ph_v, pw_v))
+                            if max(ph_v, pw_v) > 512:
+                                sc_v = 512.0 / float(max(ph_v, pw_v))
                                 vcrop = cv2.resize(pcrop, (max(16, int(pw_v * sc_v)), max(16, int(ph_v * sc_v))), interpolation=cv2.INTER_AREA)
                             else:
                                 vcrop = pcrop.copy()
-                            state.vlm_tube.append(vcrop)
+                            # Compute relative hand/waist/pocket focus box inside pcrop for 2x 'EL/CEP ZOOM'
+                            focus_rel: Optional[Tuple[float, float, float, float]] = None
+                            cw_hi, ch_hi = float(max(1, hx2 - hx1)), float(max(1, hy2 - hy1))
+                            pts_x: List[float] = []
+                            pts_y: List[float] = []
+                            if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_HIP:
+                                for kp_i in (KP_L_WRIST, KP_R_WRIST, KP_L_HIP, KP_R_HIP):
+                                    if float(kcf_f[kp_i]) >= 0.25:
+                                        px_r = (float(kps_f[kp_i][0]) * sx_hi - hx1) / cw_hi
+                                        py_r = (float(kps_f[kp_i][1]) * sy_hi - hy1) / ch_hi
+                                        if 0.0 <= px_r <= 1.0 and 0.0 <= py_r <= 1.0:
+                                            pts_x.append(px_r)
+                                            pts_y.append(py_r)
+                            b_box = state.intake.candidate_bag_box
+                            if b_box is not None:
+                                pts_x.extend([(b_box[0] * sx_hi - hx1) / cw_hi, (b_box[2] * sx_hi - hx1) / cw_hi])
+                                pts_y.extend([(b_box[1] * sy_hi - hy1) / ch_hi, (b_box[3] * sy_hi - hy1) / ch_hi])
+                            if pts_x and pts_y:
+                                pad_r = 0.16
+                                fx1 = max(0.0, min(pts_x) - pad_r)
+                                fy1 = max(0.24, min(pts_y) - pad_r)
+                                fx2 = min(1.0, max(pts_x) + pad_r)
+                                fy2 = min(1.0, max(pts_y) + pad_r)
+                                if (fx2 - fx1) >= 0.18 and (fy2 - fy1) >= 0.18:
+                                    focus_rel = (fx1, fy1, fx2, fy2)
+                            state.vlm_tube.append((float(now), vcrop, focus_rel))
                             state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
@@ -3763,6 +3822,47 @@ class ShopliftingDetector:
                 elif focus_candidate is None and disp_lbl == "Elinde":
                     focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "TAKIP")
 
+            # --- Upgrade #4: "Shelf Reach -> Hand to Waist/Pocket/Bag" physical chain tracker ---
+            if now < state.shelf_reach_ts:
+                state.shelf_reach_ts = -1e9
+            wrist_in_shelf = False
+            wrist_at_waist = False
+            bw_p, bh_p = float(max(1, x2 - x1)), float(max(1, y2 - y1))
+            if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                for w_idx in (KP_L_WRIST, KP_R_WRIST):
+                    if float(kcf_f[w_idx]) >= 0.30:
+                        wx_p, wy_p = float(kps_f[w_idx][0]), float(kps_f[w_idx][1])
+                        if shelf_polys and any(len(sp) >= 3 and cv2.pointPolygonTest(sp, (wx_p, wy_p), False) >= 0 for sp in shelf_polys):
+                            wrist_in_shelf = True
+                        if (x1 + 0.08 * bw_p) <= wx_p <= (x2 - 0.08 * bw_p) and (y1 + 0.30 * bh_p) <= wy_p <= (y1 + 0.86 * bh_p):
+                            wrist_at_waist = True
+            if (
+                not in_cashier_roi
+                and not on_phone
+                and dec_in.own_ok
+                and (
+                    out.get("state") == "DISARDAN"
+                    or wrist_in_shelf
+                    or (near_shelf_roi and float(getattr(state.intake, "outside_duration", 0.0)) >= 0.30)
+                )
+            ):
+                state.shelf_reach_ts = now
+            hand_to_waist_or_bag = bool(
+                dec_in.inserted
+                or dec_in.hand_there
+                or dec_in.bag_now
+                or wrist_at_waist
+                or out.get("state") == "GIZLI"
+            )
+            shelf_reach_conceal = bool(
+                (0.20 <= (now - state.shelf_reach_ts) <= 5.0)
+                and hand_to_waist_or_bag
+                and not in_cashier_roi
+                and not on_phone
+                and dec_in.own_ok
+                and not chest_only
+            )
+
             if held is not None:
                 state.last_look.clear()  # the video models are sure: no need to look at the hands
                 self._examine(state, held, now)
@@ -3787,9 +3887,10 @@ class ShopliftingDetector:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= 6
+                and len(state.vlm_tube) >= (5 if shelf_reach_conceal else 6)
                 and (
-                    state.persistent.doubt
+                    shelf_reach_conceal
+                    or state.persistent.doubt
                     or dec_in.rule_alert
                     or dec_in.bag_alert
                     or inserted_now
@@ -3798,6 +3899,8 @@ class ShopliftingDetector:
                     or (mm_p is not None and float(mm_p) >= 0.45)
                 )
             ):
+                rescue_trig = "shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate"
+                high_prio = bool(shelf_reach_conceal or inserted_now or dec_in.bag_alert or float(s_score) >= 0.55 or float(t_shop) >= 0.48)
                 self._maybe_cloud_vlm_rescue(
                     state=state,
                     now=now,
@@ -3808,7 +3911,7 @@ class ShopliftingDetector:
                     bag_box=state.intake.candidate_bag_box,
                     calib_features={
                         **alert_feats,
-                        "trigger": "vlm_candidate",
+                        "trigger": rescue_trig,
                         "t_shop": float(t_shop),
                         "t_place": float(t_place),
                         "s_peak": float(s_peak),
@@ -3816,6 +3919,8 @@ class ShopliftingDetector:
                         "skel_prob": float(skel_prob),
                     },
                     camera_name=self._active_camera_name or self.config.camera_name,
+                    trigger_kind=rescue_trig,
+                    escalate_borderline=high_prio,
                 )
 
         # Restricted-area entry & loitering dwell rules (zero-cost when no restricted/loitering zones drawn)
@@ -4239,13 +4344,14 @@ class ShopliftingDetector:
                         trigger=trigger,
                         camera_name=cam,
                         blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                        escalate_borderline=True,
                     )
                 except Exception as exc:
                     self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
             _go_on(vec, True, vlm_res)
 
         if waits:
-            wait_limit = max(TRACE_WAIT_SEC, 7.5) if use_cloud_vlm else TRACE_WAIT_SEC
+            wait_limit = max(TRACE_WAIT_SEC, 10.5) if use_cloud_vlm else TRACE_WAIT_SEC
             self._alarm_wait_until = time.time() + wait_limit
             limit = threading.Timer(wait_limit, _go_on)
             limit.daemon = True
@@ -4269,6 +4375,8 @@ class ShopliftingDetector:
         bag_box: Optional[Tuple[int, int, int, int]],
         calib_features: Dict[str, float],
         camera_name: str,
+        trigger_kind: str = "vlm_candidate",
+        escalate_borderline: bool = False,
     ) -> None:
         """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite) about mid-confidence local cues.
 
@@ -4307,14 +4415,15 @@ class ShopliftingDetector:
             try:
                 res = self.vlm_verifier.verify(
                     vlm_frames,
-                    trigger="vlm_candidate",
+                    trigger=trigger_kind,
                     camera_name=camera_name,
                     blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                    escalate_borderline=escalate_borderline,
                 )
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                if res.get("available") and verdict == "theft" and conf >= 0.72:
+                if res.get("available") and verdict == "theft" and conf >= 0.80:
                     vec: Optional[np.ndarray] = None
                     try:
                         vec = self._movement_trace(crop_frames, spare_emb)

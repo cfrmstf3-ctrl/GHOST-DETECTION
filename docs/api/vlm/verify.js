@@ -48,7 +48,7 @@ function parseJsonLoose(text) {
   }
 }
 
-async function callGeminiModel(framesB64, contextNote, model, extraInstruction = "", timeoutMs = 8000) {
+async function callGeminiModel(framesB64, contextNote, model, extraInstruction = "", timeoutMs = 6000, thinkingBudget = null) {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
@@ -58,6 +58,15 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
   const parts = [{ text: prompt }];
   for (const b64 of framesB64) {
     parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
+  }
+
+  const genConfig = {
+    temperature: 0.1,
+    maxOutputTokens: 180,
+    responseMimeType: "application/json",
+  };
+  if (thinkingBudget !== null) {
+    genConfig.thinkingConfig = { thinkingBudget };
   }
 
   const ctrl = new AbortController();
@@ -71,11 +80,7 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
       signal: ctrl.signal,
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 180,
-          responseMimeType: "application/json",
-        },
+        generationConfig: genConfig,
       }),
     });
     data = await res.json();
@@ -108,8 +113,8 @@ function shouldEscalateToPro(stage1, escalateBorderline) {
   const c = Number(stage1.confidence || 0);
   if (v === "uncertain") return true;
   if (v === "theft" && c < 0.80) return true;
-  if (v === "normal" && c < 0.84) return true;
-  if (escalateBorderline && v === "normal" && c <= 0.86) return true;
+  if (v === "normal" && c < 0.80) return true;
+  if (escalateBorderline && v === "normal" && c < 0.83) return true;
   return false;
 }
 
@@ -117,7 +122,7 @@ async function callGemini(framesB64, contextNote, escalateBorderline = false) {
   const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
 
-  const stage1 = await callGeminiModel(framesB64, contextNote, liteModel, "", 7500);
+  const stage1 = await callGeminiModel(framesB64, contextNote, liteModel, "", 5500, null);
   if (!stage1.ok) return stage1;
 
   if (proModel && proModel !== liteModel && shouldEscalateToPro(stage1, escalateBorderline)) {
@@ -127,7 +132,8 @@ async function callGemini(framesB64, contextNote, escalateBorderline = false) {
         contextNote,
         proModel,
         "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.",
-        8500
+        5000,
+        0
       );
       if (stage2.ok) {
         return {

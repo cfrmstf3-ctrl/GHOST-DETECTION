@@ -22,8 +22,14 @@ from fast_backend import NativeResult, _BoxesResult, _KeypointsResult
 Rect = Tuple[int, int, int, int]
 
 # Only worth an extra inference if the crop is clearly smaller than the frame.
-MAX_CROP_AREA_FRACTION = 0.55
+MAX_CROP_AREA_FRACTION = 0.68
 MIN_CROP_SIDE_PX = 96
+
+# Rotating distant-aisle tiles used automatically on wide ceiling CCTV when no shelf ROI is drawn.
+AUTO_DISTANT_TILES: Tuple[Tuple[float, float, float, float], ...] = (
+    (0.00, 0.04, 0.56, 0.74),
+    (0.44, 0.04, 1.00, 0.74),
+)
 
 
 def zoom_rect_for_zone(
@@ -157,6 +163,16 @@ def merge_zoom_result(
     )
     names: Dict[int, str] = dict(getattr(main, "names", None) or getattr(zoom, "names", None) or {})
     return NativeResult(boxes, names, (wh, ww), masks=None, keypoints=kps)
+
+
+def should_auto_distant_zoom(main_result: Any, work_shape: Tuple[int, int]) -> bool:
+    """True on wide/distant scenes where either nobody was seen yet or detected people are tiny (<28% height)."""
+    wh = max(1, int(work_shape[0]))
+    mx, _, _, _, _ = _arrays(main_result)
+    if len(mx) == 0:
+        return True
+    heights = (mx[:, 3] - mx[:, 1]) / float(wh)
+    return bool(float(np.median(heights)) < 0.28)
 
 
 def zone_zoom_pass(
