@@ -15,17 +15,16 @@
  */
 
 const PROMPT_TEXT = [
-  "You are an expert retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one store shopper.",
-  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full shopper and shelf context while the right half is a 2x close-up of the shopper's hands, held item, pockets, waistband, coat, or bag.",
-  "Track object continuity frame-by-frame carefully:",
-  "1) Did the shopper pick up a store item from a shelf, rack, fridge, or display?",
-  "2) Did that item then disappear into a pocket, jacket/coat, waistband, under clothing, or a personal bag (or get consumed), with hands emerging empty?",
+  "You are a conservative retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one store shopper.",
+  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full shopper and shelf context while the right half is a close-up of the shopper's hands, pockets, waist, or bag.",
+  "Be strict and avoid false alarms: ONLY choose 'theft' when you CLEARLY see an unpaid store item taken from a shelf/rack/fridge and visually concealed into a pocket, inside a jacket/clothes, waistband, or bag (or consumed).",
+  "Do NOT guess 'theft' when hands look empty, when a shopper merely browses/reaches/walks, when an item is returned to a shelf, when holding merchandise openly in hand, or when low resolution makes it unclear whether any store item was concealed.",
   "Classify into ONE verdict:",
-  '- "theft": Takes or holds a store item and conceals it into a pocket, jacket, under clothes, waistband, or bag (including quick sleight-of-hand pocket/bag drops), or consumes an unpaid item.',
-  '- "own_item": Clearly takes their own phone, wallet, or keys from their own pocket/bag and returns it to their own pocket/bag.',
-  '- "placing_back": Picks up a store item and places it back onto a shelf, rack, or counter.',
-  '- "normal": Empty hands throughout, normal walking/browsing, holding/using a phone, or holding merchandise openly in hand without concealing it.',
-  '- "uncertain": Too blurry, too dark, occluded, or ambiguous to tell whether an item was concealed.',
+  '- "theft": Clearly takes an unpaid store item and conceals it into a pocket, jacket, under clothes, waistband, or personal bag (or consumes it).',
+  '- "own_item": Takes their own phone, wallet, or keys from their own pocket/bag and returns it to their own pocket/bag.',
+  '- "placing_back": Picks up a store item and returns it onto a shelf, rack, or counter.',
+  '- "normal": Empty hands, walking, browsing, adjusting clothes, touching own pocket without hiding a store item, or carrying merchandise openly.',
+  '- "uncertain": Too blurry, too dark, occluded, or ambiguous to confirm concealment.',
   'Return ONLY valid JSON: {"verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ].join("\n");
 

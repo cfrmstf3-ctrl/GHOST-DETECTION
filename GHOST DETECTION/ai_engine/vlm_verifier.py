@@ -95,7 +95,7 @@ def _compose_vlm_frame(
     ts_lbl = f"#{idx + 1} t=+{rel_sec:.1f}s" if (rel_sec is not None and rel_sec > 0.04) else (f"#{idx + 1} t=0.0s" if rel_sec is not None else f"#{idx + 1}")
     _stamp_badge(main, ts_lbl)
 
-    if not hand_zoom or h < 84 or w < 64:
+    if not hand_zoom or h < 200 or w < 120:
         return main
 
     # Determine hands/waist/pocket/bag crop region (never exposing blurred top head band)
