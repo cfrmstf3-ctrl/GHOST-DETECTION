@@ -4293,12 +4293,15 @@ class ShopliftingDetector:
         state.last_vlm_rescue_ts = now
 
         vlm_frames = list(state.vlm_tube)
+        crop_frames = list(state.crop_tube)
+        spare_emb = state.last_emb_512
         frame_copy = frame.copy()
         kps_copy = None if kps is None else np.asarray(kps, dtype=np.float32).copy()
         confs_copy = None if confs is None else np.asarray(confs, dtype=np.float32).copy()
         at_ts = time.time()
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
+        memory = self.calibrator.memory
 
         def _worker() -> None:
             try:
@@ -4312,6 +4315,15 @@ class ShopliftingDetector:
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
                 if res.get("available") and verdict == "theft" and conf >= 0.72:
+                    vec: Optional[np.ndarray] = None
+                    try:
+                        vec = self._movement_trace(crop_frames, spare_emb)
+                    except Exception as exc:
+                        self._logger.warning("VLM aday hareket izi alinamadi: %s", exc)
+                    if memory.counts(camera_name)[0] > 0 and vec is not None and memory.shift(camera_name, vec) >= 0.14:
+                        self.stats["learned_skips"] = int(self.stats.get("learned_skips", 0)) + 1
+                        self._logger.info("Uyari gonderilmedi (verdict_memory/vlm_candidate): %s", camera_name)
+                        return
                     feats = dict(calib_features)
                     feats["vlm_verdict"] = verdict
                     feats["vlm_conf"] = conf
@@ -4323,7 +4335,7 @@ class ShopliftingDetector:
                     self._focus_until[tid] = now + 5.0
                     prev_cam = self._camera_alert_times.get(camera_name, (float("-inf"), float("-inf")))
                     self._camera_alert_times[camera_name] = (max(prev_cam[0], now), max(prev_cam[1], now))
-                    self._emit_alert(
+                    ev = self._emit_alert(
                         frame=frame_copy,
                         bbox=bbox,
                         confidence=max(0.82, min(0.99, conf)),
@@ -4339,6 +4351,12 @@ class ShopliftingDetector:
                         at=at_ts,
                         before=before,
                     )
+                    aid = str(ev.get("id", ""))
+                    if aid and vec is not None:
+                        try:
+                            memory.remember(aid, camera_name, vec)
+                        except OSError as exc:
+                            self._logger.warning("VLM aday hareket izi kaydedilemedi: %s", exc)
             except Exception as exc:
                 self._logger.warning("Bulut VLM aday dogrulama hatasi: %s", exc)
             finally:
