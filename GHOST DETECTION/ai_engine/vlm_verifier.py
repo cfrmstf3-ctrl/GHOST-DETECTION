@@ -81,7 +81,7 @@ def apply_vlm_verdict(
         if (current_level != "alarm" and conf >= 0.80) or (current_level == "alarm" and conf >= 0.92):
             return None, reason_tr or verdict
     if verdict == "normal":
-        if (current_level != "alarm" and conf >= 0.88) or (current_level == "alarm" and conf >= 0.95):
+        if (current_level != "alarm" and conf >= 0.84) or (current_level == "alarm" and conf >= 0.95):
             return None, reason_tr or verdict
 
     return current_level, current_reason
@@ -103,8 +103,9 @@ class CloudVLMVerifier:
         license_id: str = "",
         hwid: str = "",
         blur_faces: bool = True,
+        max_frames: int = 8,
     ) -> Dict[str, Any]:
-        picks = _sample_chronological(tube_frames, max_frames=6)
+        picks = _sample_chronological(tube_frames, max_frames=max(4, min(8, int(max_frames))))
         if not picks or not self.url:
             return {"available": False, "verdict": "uncertain", "reason": "no_frames_or_url"}
 

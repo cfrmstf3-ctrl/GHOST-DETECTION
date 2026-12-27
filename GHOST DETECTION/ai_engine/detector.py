@@ -64,6 +64,7 @@ from alert_decision import (
     insertion_suspected,
     level_after_verdicts,
     phone_escalation,
+    placing_block,
     select_trigger,
     sustained_evidence,
     temporal_confirm,
@@ -264,6 +265,9 @@ class ShopliftingDetector:
         self._lost_tracks: Dict[int, PersonTrackState] = {}
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(url=str(getattr(config, "cloud_vlm_url", "") or ""))
+        self._vlm_rescue_inflight: set[int] = set()
+        self._vlm_rescue_lock = threading.Lock()
+        self._camera_vlm_rescue_ts: Dict[str, float] = {}
         self._default_preprocessor = FramePreprocessor(
             max_width=config.preprocess_max_width,
             enable_clahe=config.legacy_enhance,
@@ -3157,13 +3161,27 @@ class ShopliftingDetector:
             skel_hard_neg = bool(sg_res["phone_veto"] >= 0.62 or sg_res["return_veto"] >= 0.62)
 
             # High-res 112x112 person-tube ring buffer cropped directly from full-res raw_frame
-            if self._profile_key != "eco":
+            if self._profile_key != "eco" or self.config.vlm_check_enabled:
                 ex1, ey1, ex2, ey2 = expand_box_2x(bbox, fw, fh)
                 hx1, hy1 = max(0, int(ex1 * sx_hi)), max(0, int(ey1 * sy_hi))
                 hx2, hy2 = min(rw, int(ex2 * sx_hi)), min(rh, int(ey2 * sy_hi))
                 pcrop = hi_frame[hy1:hy2, hx1:hx2]
                 if pcrop.size > 0:
-                    state.crop_tube.append(cv2.resize(pcrop, (112, 112), interpolation=cv2.INTER_AREA))
+                    if self._profile_key != "eco":
+                        state.crop_tube.append(cv2.resize(pcrop, (112, 112), interpolation=cv2.INTER_AREA))
+                    if self.config.vlm_check_enabled:
+                        if now < state.last_vlm_sample_ts:
+                            state.last_vlm_sample_ts = -1e9
+                            state.vlm_tube.clear()
+                        if (now - state.last_vlm_sample_ts) >= 0.40 or len(state.vlm_tube) == 0:
+                            ph_v, pw_v = pcrop.shape[:2]
+                            if max(ph_v, pw_v) > 384:
+                                sc_v = 384.0 / float(max(ph_v, pw_v))
+                                vcrop = cv2.resize(pcrop, (max(16, int(pw_v * sc_v)), max(16, int(ph_v * sc_v))), interpolation=cv2.INTER_AREA)
+                            else:
+                                vcrop = pcrop.copy()
+                            state.vlm_tube.append(vcrop)
+                            state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
             has_usable_wrists = bool(
@@ -3611,7 +3629,9 @@ class ShopliftingDetector:
                 det_conf = max(0.60, min(0.75, self.calibrator.adjust_score(max(float(s_peak), float(mm_p or 0.0)), alert_feats)))
             now_seen = {  # of the alert, if there is one
                 "frame": frame, "bbox": bbox, "kps": kps_f, "confs": kcf_f, "bag_box": state.intake.candidate_bag_box,
-                "at": time.time(), "tube": list(state.crop_tube), "spare": state.last_emb_512,
+                "at": time.time(), "tube": list(state.crop_tube),
+                "vlm_tube": list(state.vlm_tube) if len(state.vlm_tube) >= 3 else list(state.crop_tube),
+                "spare": state.last_emb_512,
             }
             if is_alert or doubt:
                 alert_feats.update({
@@ -3757,6 +3777,45 @@ class ShopliftingDetector:
                     confs=kcf_f,
                     bag_box=None,
                     event_type="fall",
+                )
+            elif (
+                self.config.vlm_check_enabled
+                and not is_alert
+                and not chest_only
+                and not dec_in.in_cashier
+                and dec_in.own_ok
+                and dec_in.phone_ok
+                and not dec_in.skel_hard_neg
+                and not placing_block(dec_in)
+                and len(state.vlm_tube) >= 6
+                and (
+                    state.persistent.doubt
+                    or dec_in.rule_alert
+                    or dec_in.bag_alert
+                    or inserted_now
+                    or float(s_score) >= 0.44
+                    or float(t_shop) >= 0.40
+                    or (mm_p is not None and float(mm_p) >= 0.45)
+                )
+            ):
+                self._maybe_cloud_vlm_rescue(
+                    state=state,
+                    now=now,
+                    frame=frame,
+                    bbox=bbox,
+                    kps=kps_f,
+                    confs=kcf_f,
+                    bag_box=state.intake.candidate_bag_box,
+                    calib_features={
+                        **alert_feats,
+                        "trigger": "vlm_candidate",
+                        "t_shop": float(t_shop),
+                        "t_place": float(t_place),
+                        "s_peak": float(s_peak),
+                        "shop_ema": float(state.signals.shop_ema),
+                        "skel_prob": float(skel_prob),
+                    },
+                    camera_name=self._active_camera_name or self.config.camera_name,
                 )
 
         # Restricted-area entry & loitering dwell rules (zero-cost when no restricted/loitering zones drawn)
@@ -4109,6 +4168,7 @@ class ShopliftingDetector:
         `paced`: last alert times of this camera before this one; a dropped alert must not hold back the next person's.
         """
         tube, spare = alert.pop("tube"), alert.pop("spare")
+        vlm_tube = alert.pop("vlm_tube", None) or tube
         if self._profile_key == "eco":
             self._emit_alert(**alert)  # no video model, nothing to compare movements with
             return
@@ -4142,9 +4202,17 @@ class ShopliftingDetector:
                         self._camera_alert_times[cam] = before if level is None else (reserved[0], before[1])
                     if level is None:
                         sent.append("")
-                        state.silenced_at, state.alert_shown_until = inp.now, -1e9
+                        dropped_by_vlm = bool(use_cloud_vlm and vlm_res and vlm_res.get("available"))
+                        if dropped_by_vlm:
+                            if abs(state.last_alert_time - inp.now) < 1.0:
+                                state.last_alert_time = float("-inf")
+                            if abs(state.persistent.last_fired - inp.now) < 1.0:
+                                state.persistent.last_fired = float("-inf")
+                        else:
+                            state.silenced_at = inp.now
+                        state.alert_shown_until = -1e9
                         self.stats["learned_skips"] = int(self.stats.get("learned_skips", 0)) + 1
-                        skip_src = f"VLM:{(vlm_res or {}).get('verdict', 'normal')}" if (use_cloud_vlm and vlm_res and vlm_res.get("available")) else "verdict_memory"
+                        skip_src = f"VLM:{(vlm_res or {}).get('verdict', 'normal')}" if dropped_by_vlm else "verdict_memory"
                         self._logger.info("Uyari gonderilmedi (%s): %s, %s", skip_src, cam, trigger)
                         return
                     alert["level"] = level
@@ -4167,7 +4235,7 @@ class ShopliftingDetector:
             if use_cloud_vlm:
                 try:
                     vlm_res = self.vlm_verifier.verify(
-                        tube,
+                        vlm_tube,
                         trigger=trigger,
                         camera_name=cam,
                         blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
@@ -4177,8 +4245,9 @@ class ShopliftingDetector:
             _go_on(vec, True, vlm_res)
 
         if waits:
-            self._alarm_wait_until = time.time() + TRACE_WAIT_SEC
-            limit = threading.Timer(TRACE_WAIT_SEC, _go_on)
+            wait_limit = max(TRACE_WAIT_SEC, 7.5) if use_cloud_vlm else TRACE_WAIT_SEC
+            self._alarm_wait_until = time.time() + wait_limit
+            limit = threading.Timer(wait_limit, _go_on)
             limit.daemon = True
             limit.start()
         else:
@@ -4187,6 +4256,99 @@ class ShopliftingDetector:
             self._temporal_worker.submit_first(_ask)
         else:  # measuring tools
             _ask()
+
+    def _maybe_cloud_vlm_rescue(
+        self,
+        *,
+        state: PersonTrackState,
+        now: float,
+        frame: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        kps: Optional[np.ndarray],
+        confs: Optional[np.ndarray],
+        bag_box: Optional[Tuple[int, int, int, int]],
+        calib_features: Dict[str, float],
+        camera_name: str,
+    ) -> None:
+        """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite) about mid-confidence local cues.
+
+        Emits an `alarm` ONLY if Cloud VLM confirms `verdict == "theft"` with `confidence >= 0.72`;
+        otherwise produces zero alerts (boosts recall without adding false-alarm fatigue).
+        """
+        tid = int(state.track_id)
+        if now < state.last_vlm_rescue_ts:
+            state.last_vlm_rescue_ts = -1e9
+        if now - state.last_vlm_rescue_ts < 5.0:
+            return
+        if now - max(state.last_alert_time, state.last_alarm_time) < max(15.0, float(self.config.cooldown_seconds)):
+            return
+        with self._vlm_rescue_lock:
+            cam_last = self._camera_vlm_rescue_ts.get(camera_name, -1e9)
+            if now < cam_last:
+                cam_last = -1e9
+            if tid in self._vlm_rescue_inflight or (now - cam_last) < 4.5:
+                return
+            self._vlm_rescue_inflight.add(tid)
+            self._camera_vlm_rescue_ts[camera_name] = now
+        state.last_vlm_rescue_ts = now
+
+        vlm_frames = list(state.vlm_tube)
+        frame_copy = frame.copy()
+        kps_copy = None if kps is None else np.asarray(kps, dtype=np.float32).copy()
+        confs_copy = None if confs is None else np.asarray(confs, dtype=np.float32).copy()
+        at_ts = time.time()
+        cam_ref = self.camera
+        before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
+
+        def _worker() -> None:
+            try:
+                res = self.vlm_verifier.verify(
+                    vlm_frames,
+                    trigger="vlm_candidate",
+                    camera_name=camera_name,
+                    blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                )
+                verdict = str(res.get("verdict") or "").lower()
+                conf = float(res.get("confidence") or 0.0)
+                reason_tr = str(res.get("reason_tr") or "").strip()
+                if res.get("available") and verdict == "theft" and conf >= 0.72:
+                    feats = dict(calib_features)
+                    feats["vlm_verdict"] = verdict
+                    feats["vlm_conf"] = conf
+                    msg = f"{ALERT_MESSAGE} [AI Dogrulama: {reason_tr}]" if reason_tr else ALERT_MESSAGE
+                    state.last_alert_time = now
+                    state.last_alarm_time = now
+                    state.acts.reported(now)
+                    state.alert_shown_until = now + ALERT_SHOWN_SEC
+                    self._focus_until[tid] = now + 5.0
+                    prev_cam = self._camera_alert_times.get(camera_name, (float("-inf"), float("-inf")))
+                    self._camera_alert_times[camera_name] = (max(prev_cam[0], now), max(prev_cam[1], now))
+                    self._emit_alert(
+                        frame=frame_copy,
+                        bbox=bbox,
+                        confidence=max(0.82, min(0.99, conf)),
+                        reason=msg,
+                        track_id=tid,
+                        kps=kps_copy,
+                        confs=confs_copy,
+                        bag_box=bag_box,
+                        calib_features=feats,
+                        level="alarm",
+                        camera_name=camera_name,
+                        camera=cam_ref,
+                        at=at_ts,
+                        before=before,
+                    )
+            except Exception as exc:
+                self._logger.warning("Bulut VLM aday dogrulama hatasi: %s", exc)
+            finally:
+                with self._vlm_rescue_lock:
+                    self._vlm_rescue_inflight.discard(tid)
+
+        if self._async_temporal:
+            threading.Thread(target=_worker, name=f"vlm-rescue-{tid}", daemon=True).start()
+        else:
+            _worker()
 
     def _emit_alert(
         self,

@@ -252,6 +252,9 @@ class PersonTrackState:
     temp_shop_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_norm_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
     temp_place_hist: Deque[float] = field(default_factory=lambda: collections.deque(maxlen=8))
+    vlm_tube: Deque[np.ndarray] = field(default_factory=lambda: collections.deque(maxlen=14))
+    last_vlm_sample_ts: float = -1e9
+    last_vlm_rescue_ts: float = -1e9
     last_features: Dict[str, float] = field(default_factory=dict)
 
 
