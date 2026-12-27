@@ -15,14 +15,17 @@
  */
 
 const PROMPT_TEXT = [
-  "You are a retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest) of a store shopper.",
-  "Faces may be blurred for privacy (KVKK). Focus strictly on the shopper's hands, held items, shelves, pockets, jacket, and bags.",
-  "Classify the sequence into ONE verdict:",
-  '- "theft": Clearly takes an item from a shelf/rack/display/outside and conceals it into a pocket, jacket, waist, or bag (or consumes an unpaid store item).',
-  '- "own_item": Takes their own phone/wallet/keys from their own pocket or bag and puts it back into their own pocket or bag.',
-  '- "placing_back": Picks up an item and returns it onto a shelf, rack, or counter.',
-  '- "normal": Empty hands, waving, walking, browsing, adjusting clothes, or holding/using a phone without concealing store merchandise.',
-  '- "uncertain": Too blurry, too dark, occluded, or ambiguous to be sure.',
+  "You are an expert retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one store shopper.",
+  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full shopper and shelf context while the right half is a 2x close-up of the shopper's hands, held item, pockets, waistband, coat, or bag.",
+  "Track object continuity frame-by-frame carefully:",
+  "1) Did the shopper pick up a store item from a shelf, rack, fridge, or display?",
+  "2) Did that item then disappear into a pocket, jacket/coat, waistband, under clothing, or a personal bag (or get consumed), with hands emerging empty?",
+  "Classify into ONE verdict:",
+  '- "theft": Takes or holds a store item and conceals it into a pocket, jacket, under clothes, waistband, or bag (including quick sleight-of-hand pocket/bag drops), or consumes an unpaid item.',
+  '- "own_item": Clearly takes their own phone, wallet, or keys from their own pocket/bag and returns it to their own pocket/bag.',
+  '- "placing_back": Picks up a store item and places it back onto a shelf, rack, or counter.',
+  '- "normal": Empty hands throughout, normal walking/browsing, holding/using a phone, or holding merchandise openly in hand without concealing it.',
+  '- "uncertain": Too blurry, too dark, occluded, or ambiguous to tell whether an item was concealed.',
   'Return ONLY valid JSON: {"verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ].join("\n");
 
@@ -45,31 +48,42 @@ function parseJsonLoose(text) {
   }
 }
 
-async function callGemini(framesB64, contextNote) {
+async function callGeminiModel(framesB64, contextNote, model, extraInstruction = "", timeoutMs = 8000) {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
-  const model = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const parts = [{ text: `${PROMPT_TEXT}\nContext: ${contextNote}` }];
+  const prompt = extraInstruction
+    ? `${PROMPT_TEXT}\n${extraInstruction}\nContext: ${contextNote}`
+    : `${PROMPT_TEXT}\nContext: ${contextNote}`;
+  const parts = [{ text: prompt }];
   for (const b64 of framesB64) {
     parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
   }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts }],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 160,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
-  const data = await res.json();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res;
+  let data;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 180,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+    data = await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
-    return { ok: false, error: (data.error && data.error.message) || `gemini_http_${res.status}` };
+    return { ok: false, error: (data && data.error && data.error.message) || `gemini_http_${res.status}` };
   }
   const text =
     data.candidates &&
@@ -86,6 +100,49 @@ async function callGemini(framesB64, contextNote) {
     confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)),
     reason_tr: String(parsed.reason_tr || "").slice(0, 180),
   };
+}
+
+function shouldEscalateToPro(stage1, escalateBorderline) {
+  if (!stage1 || !stage1.ok) return false;
+  const v = stage1.verdict;
+  const c = Number(stage1.confidence || 0);
+  if (v === "uncertain") return true;
+  if (v === "theft" && c < 0.80) return true;
+  if (v === "normal" && c < 0.84) return true;
+  if (escalateBorderline && v === "normal" && c <= 0.86) return true;
+  return false;
+}
+
+async function callGemini(framesB64, contextNote, escalateBorderline = false) {
+  const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
+
+  const stage1 = await callGeminiModel(framesB64, contextNote, liteModel, "", 7500);
+  if (!stage1.ok) return stage1;
+
+  if (proModel && proModel !== liteModel && shouldEscalateToPro(stage1, escalateBorderline)) {
+    try {
+      const stage2 = await callGeminiModel(
+        framesB64,
+        contextNote,
+        proModel,
+        "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.",
+        8500
+      );
+      if (stage2.ok) {
+        return {
+          ...stage2,
+          provider: `${liteModel}->${proModel}`,
+          escalated: true,
+          stage1_verdict: stage1.verdict,
+          stage1_confidence: stage1.confidence,
+        };
+      }
+    } catch {
+      // Fall back gracefully to Stage 1 result
+    }
+  }
+  return { ...stage1, escalated: false };
 }
 
 async function callOpenAiCompatible(framesB64, contextNote) {
@@ -135,10 +192,13 @@ module.exports = async function handler(req, res) {
   const hasGemini = Boolean(String(process.env.GEMINI_API_KEY || "").trim());
 
   if (req.method === "GET") {
+    const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+    const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
     return res.status(200).json({
       ok: true,
       ready: hasCustom || hasGemini,
-      provider: hasCustom ? "custom-gpu-vlm" : hasGemini ? String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite") : "not_configured",
+      provider: hasCustom ? "custom-gpu-vlm" : hasGemini ? liteModel : "not_configured",
+      escalation_provider: hasCustom ? null : hasGemini ? proModel : null,
     });
   }
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
@@ -167,7 +227,7 @@ module.exports = async function handler(req, res) {
 
   const rawFrames = Array.isArray(body.frames_b64) ? body.frames_b64 : [];
   const frames = rawFrames
-    .filter((f) => typeof f === "string" && f.length > 100 && f.length < 350000)
+    .filter((f) => typeof f === "string" && f.length > 100 && f.length < 480000)
     .slice(0, 8);
   if (frames.length === 0) {
     return res.status(400).json({ ok: false, error: "No valid JPEG frames provided" });
@@ -175,10 +235,13 @@ module.exports = async function handler(req, res) {
 
   const trigger = String(body.trigger || "unknown").slice(0, 48);
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
+  const escalateBorderline = Boolean(body.escalate_borderline);
   const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}`;
 
   try {
-    const out = hasCustom ? await callOpenAiCompatible(frames, contextNote) : await callGemini(frames, contextNote);
+    const out = hasCustom
+      ? await callOpenAiCompatible(frames, contextNote)
+      : await callGemini(frames, contextNote, escalateBorderline);
     if (!out.ok) {
       return res.status(200).json({
         ok: true,
@@ -192,6 +255,7 @@ module.exports = async function handler(req, res) {
       ok: true,
       available: true,
       provider: out.provider,
+      escalated: Boolean(out.escalated),
       verdict: out.verdict,
       confidence: out.confidence,
       action: toAction(out.verdict, out.confidence),
