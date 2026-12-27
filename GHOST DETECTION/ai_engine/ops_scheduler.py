@@ -11,7 +11,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -129,8 +131,8 @@ class EdgeOpsScheduler:
                     self._logger.warning("Baslangic KVKK temizligi hatasi: %s", exc)
         while not self._stop.is_set():
             now = time.time()
-            # 1) 5-minute text-only health heartbeat
-            if now - self._last_heartbeat_ts >= 300.0:
+            # 1) 60-second text-only fleet health heartbeat to Ghost Central Hub (ZERO media)
+            if now - self._last_heartbeat_ts >= 60.0:
                 self._last_heartbeat_ts = now
                 try:
                     self.send_heartbeat()
@@ -309,17 +311,29 @@ class EdgeOpsScheduler:
             ram_gb = round(psutil.Process().memory_info().rss / (1024.0 ** 3), 2)
         except (ImportError, OSError):
             pass
+        disk_free_gb = 0.0
+        try:
+            disk_free_gb = round(shutil.disk_usage(str(self._alerts_dir)).free / (1024.0 ** 3), 1)
+        except OSError:
+            pass
+        today_str = datetime.now().strftime("%d.%m.%Y")
+        alerts_today = sum(1 for a in (self._get_alerts() or []) if str(a.get("timestamp", "")).startswith(today_str))
         return {
             "hwid": self._get_hwid(),
             "store_name": str(cfg.get("store_name", "Mağaza 1")),
+            "license_id": str(cfg.get("license_id", "") or "").strip().upper(),
+            "tier": str(cfg.get("license_tier") or cfg.get("license_edition") or "TRL").strip().upper(),
             "version": str(st.get("version", APP_VERSION)),
             "profile": str(st.get("performance_profile", "balanced")),
             "cpu_pct": float(hw.get("cpu_pct", 0.0)),
             "ram_pct": float(hw.get("ram_pct", 0.0)),
+            "disk_free_gb": disk_free_gb,
             "engine_ram_gb": ram_gb,
             "cameras_online": online,
             "cameras_total": len(cams),
             "analyze_fps": float(st.get("analyze_fps", 0.0)),
+            "alerts_today": alerts_today,
+            "visitors_today": int(st.get("visitors_today", 0) or 0),
             "license_status": "valid" if cfg.get("license_edition") else "trial",
             "uptime_sec": int(time.time() - self._started_at),
             "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -328,7 +342,8 @@ class EdgeOpsScheduler:
     def send_heartbeat(self) -> Dict[str, Any]:
         cfg = self._get_config() or {}
         payload = self.build_heartbeat_payload()
-        url = str(cfg.get("heartbeat_url", "") or "").strip()
+        default_hub = os.environ.get("GHOST_HUB_HEARTBEAT_URL", "http://93.177.102.28/api/heartbeat").strip()
+        url = str(cfg.get("heartbeat_url", "") or default_hub).strip()
         ok: Optional[bool] = None
         fb_ok: Optional[bool] = None
         if url.startswith(("http://", "https://")):

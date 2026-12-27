@@ -22,7 +22,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import cv2
 import numpy as np
 
-DEFAULT_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
+DEFAULT_CLOUD_VLM_URL = "http://93.177.102.28/api/vlm/verify"
+FALLBACK_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
 FocusRect = Tuple[float, float, float, float]  # normalized (x1, y1, x2, y2) inside person crop
 FrameItem = Union[
     np.ndarray,
@@ -375,28 +376,39 @@ class CloudVLMVerifier:
         if eff_hwid:
             headers["X-Ghost-HWID"] = eff_hwid
 
-        try:
-            req = urllib.request.Request(
-                self.url,
-                data=payload,
-                headers=headers,
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-                data = json.loads(resp.read().decode("utf-8", "ignore"))
-            if not isinstance(data, dict):
-                return {"available": False, "verdict": "uncertain", "reason": "bad_response"}
-            if data.get("available"):
-                self._bump_day_counter()
-            if isinstance(data.get("quota"), dict):
-                self.last_quota = dict(data["quota"])
-            return data
-        except urllib.error.HTTPError as exc:
-            err_body = ""
+        urls_to_try = [self.url]
+        if self.url == DEFAULT_CLOUD_VLM_URL and FALLBACK_CLOUD_VLM_URL != self.url:
+            urls_to_try.append(FALLBACK_CLOUD_VLM_URL)
+
+        last_err = "vlm_unreachable"
+        for target_url in urls_to_try:
             try:
-                err_body = exc.read().decode("utf-8", "ignore")[:180]
-            except Exception:
-                pass
-            return {"available": False, "verdict": "uncertain", "reason": f"HTTP {exc.code}: {err_body or exc.reason}"[:120]}
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            return {"available": False, "verdict": "uncertain", "reason": str(exc)[:100]}
+                req = urllib.request.Request(
+                    target_url,
+                    data=payload,
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                    data = json.loads(resp.read().decode("utf-8", "ignore"))
+                if not isinstance(data, dict):
+                    last_err = "bad_response"
+                    continue
+                if data.get("available"):
+                    self._bump_day_counter()
+                if isinstance(data.get("quota"), dict):
+                    self.last_quota = dict(data["quota"])
+                return data
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", "ignore")[:180]
+                except Exception:
+                    pass
+                # NEVER bypass explicit remote license revocation (403), auth denial (401), or quota cap (429)
+                if exc.code in (401, 403, 429):
+                    return {"available": False, "verdict": "uncertain", "reason": f"HTTP {exc.code}: {err_body or exc.reason}"[:120]}
+                last_err = f"HTTP {exc.code}: {err_body or exc.reason}"[:120]
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                last_err = str(exc)[:100]
+        return {"available": False, "verdict": "uncertain", "reason": last_err}
