@@ -77,9 +77,11 @@ def apply_vlm_verdict(
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
         return "alarm", reason
 
-    if verdict in ("own_item", "placing_back", "normal"):
-        # Strong VLM rejection clears suspect notes (>=0.78) and even alarms (>=0.90)
-        if (current_level != "alarm" and conf >= 0.78) or (current_level == "alarm" and conf >= 0.90):
+    if verdict in ("own_item", "placing_back"):
+        if (current_level != "alarm" and conf >= 0.80) or (current_level == "alarm" and conf >= 0.92):
+            return None, reason_tr or verdict
+    if verdict == "normal":
+        if (current_level != "alarm" and conf >= 0.88) or (current_level == "alarm" and conf >= 0.95):
             return None, reason_tr or verdict
 
     return current_level, current_reason
@@ -109,7 +111,7 @@ class CloudVLMVerifier:
         encoded: List[str] = []
         for fr in picks:
             safe_fr = _blur_head_band(fr) if blur_faces else fr
-            b64 = _encode_jpeg_b64(safe_fr, max_side=256, quality=76)
+            b64 = _encode_jpeg_b64(safe_fr, max_side=384, quality=80)
             if b64:
                 encoded.append(b64)
         if not encoded:
