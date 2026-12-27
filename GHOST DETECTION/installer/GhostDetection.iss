@@ -106,6 +106,7 @@ Source: "..\ai_engine\last_look.py"; DestDir: "{app}\ai_engine"; Flags: ignoreve
 Source: "..\ai_engine\clip_ai.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\vlm_verifier.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multi_thief.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\distant_cctv.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\store_watchdog.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fusion_engine.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\pipeline_utils.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion

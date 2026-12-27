@@ -24,7 +24,12 @@ import numpy as np
 
 DEFAULT_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
 FocusRect = Tuple[float, float, float, float]  # normalized (x1, y1, x2, y2) inside person crop
-FrameItem = Union[np.ndarray, Tuple[float, np.ndarray], Tuple[float, np.ndarray, Optional[FocusRect]]]
+FrameItem = Union[
+    np.ndarray,
+    Tuple[float, np.ndarray],
+    Tuple[float, np.ndarray, Optional[FocusRect]],
+    Tuple[float, np.ndarray, Optional[FocusRect], Optional[np.ndarray]],
+]
 
 
 def _blur_head_band(crop: np.ndarray) -> np.ndarray:
@@ -40,28 +45,84 @@ def _blur_head_band(crop: np.ndarray) -> np.ndarray:
     return out
 
 
-def _unpack_item(item: FrameItem) -> Tuple[Optional[float], Optional[np.ndarray], Optional[FocusRect]]:
+def _unpack_item(
+    item: FrameItem,
+) -> Tuple[Optional[float], Optional[np.ndarray], Optional[FocusRect], Optional[np.ndarray]]:
     if isinstance(item, tuple):
-        if len(item) >= 3:
-            return float(item[0]), item[1], item[2]
+        if len(item) >= 4:
+            ctx = item[3] if (item[3] is not None and getattr(item[3], "size", 0) > 0) else None
+            return float(item[0]), item[1], item[2], ctx
+        if len(item) == 3:
+            return float(item[0]), item[1], item[2], None
         if len(item) == 2:
-            return float(item[0]), item[1], None
-        return None, None, None
-    return None, item, None
+            return float(item[0]), item[1], None, None
+        return None, None, None, None
+    return None, item, None, None
 
 
-def _sample_chronological(frames: Sequence[Any], max_frames: int = 8) -> List[Any]:
+def _sharpness_score(img: np.ndarray) -> float:
+    """Fast Laplacian variance sharpness metric (<0.15 ms) to avoid motion-blurred VLM keyframes."""
+    if img is None or getattr(img, "size", 0) == 0:
+        return 0.0
+    h, w = img.shape[:2]
+    if max(h, w) > 256:
+        sc = 256.0 / float(max(h, w))
+        small = cv2.resize(img, (max(16, int(w * sc)), max(16, int(h * sc))), interpolation=cv2.INTER_AREA)
+    else:
+        small = img
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def _enhance_distant_crop(img: np.ndarray) -> np.ndarray:
+    """Gentle LAB CLAHE (low-light/backlight rescue) + subtle unsharp mask for distant CCTV crops."""
+    if img is None or img.size == 0 or img.ndim != 3:
+        return img
+    out = img.copy()
+    lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    mean_l = float(np.mean(l_ch))
+    std_l = float(np.std(l_ch))
+    if mean_l < 110.0 or std_l < 44.0:
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4))
+        l_ch = clahe.apply(l_ch)
+        out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+    blur = cv2.GaussianBlur(out, (0, 0), 1.0)
+    return cv2.addWeighted(out, 1.32, blur, -0.32, 0)
+
+
+def _sample_chronological(frames: Sequence[Any], max_frames: int = 8, pick_sharpest: bool = True) -> List[Any]:
+    """Chronological sampling with sharpest-keyframe selection per time bin (Upgrade #6)."""
     seq = []
     for f in frames:
-        _, img, _ = _unpack_item(f)
+        _, img, _, _ = _unpack_item(f)
         if img is not None and getattr(img, "size", 0) > 0:
             seq.append(f)
     if not seq:
         return []
     if len(seq) <= max_frames:
         return seq
-    idxs = np.linspace(0, len(seq) - 1, max_frames, dtype=int)
-    return [seq[int(i)] for i in idxs]
+    if not pick_sharpest:
+        idxs = np.linspace(0, len(seq) - 1, max_frames, dtype=int)
+        return [seq[int(i)] for i in idxs]
+
+    bins = np.array_split(np.arange(len(seq)), max_frames)
+    picked: List[Any] = []
+    for b_idx, idx_arr in enumerate(bins):
+        cand_idxs = [int(i) for i in idx_arr]
+        if not cand_idxs:
+            continue
+        if len(cand_idxs) == 1:
+            picked.append(seq[cand_idxs[0]])
+            continue
+        # Anchor start/end bins slightly toward edges while still dodging blurred frames
+        if b_idx == 0 and len(cand_idxs) > 2:
+            cand_idxs = cand_idxs[: max(2, len(cand_idxs) // 2 + 1)]
+        elif b_idx == len(bins) - 1 and len(cand_idxs) > 2:
+            cand_idxs = cand_idxs[-(max(2, len(cand_idxs) // 2 + 1)) :]
+        best_i = max(cand_idxs, key=lambda idx: _sharpness_score(_unpack_item(seq[idx])[1]))
+        picked.append(seq[best_i])
+    return picked
 
 
 def _stamp_badge(img: np.ndarray, text: str, bg: Tuple[int, int, int] = (18, 18, 18), fg: Tuple[int, int, int] = (255, 255, 255)) -> None:
@@ -79,20 +140,59 @@ def _compose_vlm_frame(
     idx: int,
     rel_sec: Optional[float] = None,
     focus_rel: Optional[FocusRect] = None,
+    ctx_crop: Optional[np.ndarray] = None,
+    distant_mode: bool = False,
     blur_faces: bool = True,
     hand_zoom: bool = True,
     max_side: int = 512,
 ) -> np.ndarray:
-    """Build a KVKK-safe 512px timestamped frame with optional side-by-side 2x hand/waist zoom."""
+    """Build a KVKK-safe timestamped frame:
+    - Close-up shoppers: 512px person view + side-by-side 2x 'EL/CEP ZOOM'.
+    - Distant ceiling CCTV (`distant_mode=True`): side-by-side 'GENIS RAF' aisle context
+      + CLAHE/Unsharp enhanced 'HD YAKIN' shopper zoom.
+    """
     safe = _blur_head_band(crop) if blur_faces else crop.copy()
     h, w = safe.shape[:2]
+    ts_lbl = f"#{idx + 1} t=+{rel_sec:.1f}s" if (rel_sec is not None and rel_sec > 0.04) else (f"#{idx + 1} t=0.0s" if rel_sec is not None else f"#{idx + 1}")
+
+    # Upgrade #3: Distant CCTV dual-panel ('GENIS RAF' wide aisle context + enhanced 'HD YAKIN' shopper)
+    if distant_mode and ctx_crop is not None and getattr(ctx_crop, "size", 0) > 0:
+        ch_c, cw_c = ctx_crop.shape[:2]
+        ctx_max_h = 360
+        ctx_max_w = 400
+        c_scale = min(1.0, float(ctx_max_h) / float(max(1, ch_c)), float(ctx_max_w) / float(max(1, cw_c)))
+        mw = max(80, int(round(cw_c * c_scale)))
+        mh = max(80, int(round(ch_c * c_scale)))
+        left_panel = cv2.resize(ctx_crop, (mw, mh), interpolation=cv2.INTER_AREA) if c_scale < 0.999 else ctx_crop.copy()
+        _stamp_badge(left_panel, f"{ts_lbl} RAF")
+
+        enh = _enhance_distant_crop(safe)
+        eh, ew = enh.shape[:2]
+        z_scale = float(mh) / float(max(1, eh))
+        zw = max(64, min(int(round(ew * z_scale)), max(120, 676 - mw)))
+        interp = cv2.INTER_CUBIC if z_scale > 1.05 else cv2.INTER_AREA
+        right_panel = cv2.resize(enh, (zw, mh), interpolation=interp)
+        _stamp_badge(right_panel, "HD YAKIN", bg=(15, 95, 70), fg=(255, 255, 255))
+
+        divider = np.full((mh, 2, 3), (40, 185, 255), dtype=np.uint8)
+        return cv2.hconcat([left_panel, divider, right_panel])
+
+    if distant_mode and (h < 200 or w < 120):
+        enh = _enhance_distant_crop(safe)
+        target_h = min(300, max(h, 240))
+        sc_d = float(target_h) / float(max(1, h))
+        dw, dh = max(64, int(round(w * sc_d))), max(64, int(round(h * sc_d)))
+        interp = cv2.INTER_CUBIC if sc_d > 1.05 else cv2.INTER_AREA
+        out_d = cv2.resize(enh, (dw, dh), interpolation=interp)
+        _stamp_badge(out_d, f"{ts_lbl} HD")
+        return out_d
+
     # Scale main panel cleanly (cap height at 420 and max_side at 512)
     main_h = min(420, max_side)
     scale = min(1.0, float(max_side) / float(max(h, w)), float(main_h) / float(max(1, h)))
     mw, mh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
     main = cv2.resize(safe, (mw, mh), interpolation=cv2.INTER_AREA) if scale < 0.999 else safe.copy()
 
-    ts_lbl = f"#{idx + 1} t=+{rel_sec:.1f}s" if (rel_sec is not None and rel_sec > 0.04) else (f"#{idx + 1} t=0.0s" if rel_sec is not None else f"#{idx + 1}")
     _stamp_badge(main, ts_lbl)
 
     if not hand_zoom or h < 200 or w < 120:
@@ -216,17 +316,19 @@ class CloudVLMVerifier:
         max_frames: int = 8,
         hand_zoom: bool = True,
         escalate_borderline: bool = False,
+        distant_cctv: bool = False,
     ) -> Dict[str, Any]:
-        picks = _sample_chronological(tube_frames, max_frames=max(4, min(8, int(max_frames))))
+        picks = _sample_chronological(tube_frames, max_frames=max(4, min(8, int(max_frames))), pick_sharpest=True)
         if not picks or not self.url:
             return {"available": False, "verdict": "uncertain", "reason": "no_frames_or_url"}
 
         unpacked = [_unpack_item(p) for p in picks]
-        ts_vals = [t for t, _, _ in unpacked if t is not None]
+        ts_vals = [t for t, _, _, _ in unpacked if t is not None]
         t0 = ts_vals[0] if ts_vals else None
+        eff_distant = bool(distant_cctv or trigger == "overhead_conceal" or any(ctx is not None for _, _, _, ctx in unpacked))
 
         encoded: List[str] = []
-        for idx, (ts, img, focus_rel) in enumerate(unpacked):
+        for idx, (ts, img, focus_rel, ctx_crop) in enumerate(unpacked):
             if img is None:
                 continue
             rel_s = max(0.0, ts - t0) if (ts is not None and t0 is not None) else None
@@ -235,6 +337,8 @@ class CloudVLMVerifier:
                 idx=idx,
                 rel_sec=rel_s,
                 focus_rel=focus_rel,
+                ctx_crop=ctx_crop,
+                distant_mode=eff_distant,
                 blur_faces=blur_faces,
                 hand_zoom=hand_zoom,
                 max_side=512,
@@ -257,6 +361,7 @@ class CloudVLMVerifier:
             "license_id": eff_id,
             "hwid": eff_hwid,
             "escalate_borderline": bool(escalate_borderline),
+            "distant_cctv": eff_distant,
         }).encode("utf-8")
 
         headers = {

@@ -263,6 +263,7 @@ class ShopliftingDetector:
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
+        from distant_cctv import MotionAdaptiveZoomer, OverheadBehaviorMonitor
         from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
@@ -271,6 +272,8 @@ class ShopliftingDetector:
             license_id=str(getattr(config, "license_id", "") or ""),
             hwid=str(getattr(config, "hwid", "") or ""),
         )
+        self.motion_zoomer = MotionAdaptiveZoomer()
+        self.overhead_monitor = OverheadBehaviorMonitor()
         self._visitors_day_key: str = ""
         self._seen_visitors_today: set[Tuple[str, int]] = set()
         self._vlm_rescue_inflight: set[int] = set()
@@ -1088,20 +1091,36 @@ class ShopliftingDetector:
 
         self._zoom_tick = getattr(self, "_zoom_tick", 0) + 1
         auto_tile = False
+        motion_driven = False
+        motion_zoomer = getattr(self, "motion_zoomer", None)
         if not zones:
-            # Wide/distant ceiling CCTV without a drawn shelf ROI: rotate 1 distant-aisle tile on full-res raw_frame
-            if raw_frame.shape[1] < 640:
+            # Upgrade #1: Motion-Guided Adaptive HD Zoom (Smart SAHI) on wide/distant CCTV.
+            # Keeps background fresh every tick (<0.3 ms) and zooms directly onto tiny movers.
+            if raw_frame.shape[1] < 480:
                 return result
-            auto_every = 2 if self._profile_key == "pro" else 3
-            if self._zoom_tick % auto_every:
-                return result
-            from zone_zoom import AUTO_DISTANT_TILES, should_auto_distant_zoom
+            motion_crops: List[Any] = []
+            if motion_zoomer is not None:
+                motion_crops = motion_zoomer.propose_crops(cam, raw_frame, result, frame.shape[:2])
+            if motion_crops:
+                motion_every = 1 if self._profile_key == "pro" else 2
+                if self._zoom_tick % motion_every:
+                    return result
+                zones = motion_crops
+                auto_tile = True
+                motion_driven = True
+            else:
+                if raw_frame.shape[1] < 640:
+                    return result
+                auto_every = 2 if self._profile_key == "pro" else 3
+                if self._zoom_tick % auto_every:
+                    return result
+                from zone_zoom import AUTO_DISTANT_TILES, has_distant_people
 
-            if not should_auto_distant_zoom(result, frame.shape[:2]):
-                return result
-            tile_idx = (self._zoom_tick // auto_every) % len(AUTO_DISTANT_TILES)
-            zones = [AUTO_DISTANT_TILES[tile_idx]]
-            auto_tile = True
+                if not has_distant_people(result, frame.shape[:2]):
+                    return result
+                tile_idx = (self._zoom_tick // auto_every) % len(AUTO_DISTANT_TILES)
+                zones = [AUTO_DISTANT_TILES[tile_idx]]
+                auto_tile = True
         elif self._zoom_tick % zoom_every:
             return result
 
@@ -1109,7 +1128,7 @@ class ShopliftingDetector:
             from fast_backend import predict
             from zone_zoom import zone_zoom_pass
 
-            zoom_conf = max(0.20, float(self.config.conf_threshold) - (0.04 if auto_tile else 0.06))
+            zoom_conf = max(0.18, float(self.config.conf_threshold) - (0.06 if motion_driven else (0.04 if auto_tile else 0.06)))
             merged, ran = zone_zoom_pass(
                 lambda crop: predict(
                     self.model, [crop], self.config.imgsz, zoom_conf,
@@ -1122,6 +1141,8 @@ class ShopliftingDetector:
             )
             if ran:
                 self.stats["zone_zoom_runs"] = int(self.stats.get("zone_zoom_runs", 0)) + ran
+                if motion_driven:
+                    self.stats["motion_zoom_runs"] = int(self.stats.get("motion_zoom_runs", 0)) + ran
                 return merged
         except Exception as exc:
             self._log_suppressed("Raf yakinlastirma hatasi", exc)
@@ -2866,6 +2887,23 @@ class ShopliftingDetector:
                 best_score = comb
                 best_lost_id = lid
 
+        # Upgrade #5: Distant-CCTV Velocity + HSV Clothing Bridge across 3.8s shelf/shopper occlusions
+        bridged_distant = False
+        if best_lost_id is None and new_hist is not None:
+            from distant_cctv import find_distant_track_bridge
+
+            bridge_id = find_distant_track_bridge(
+                bbox=bbox,
+                frame_shape=frame.shape[:2],
+                now=now,
+                new_hist=new_hist,
+                candidates=list(self._lost_tracks.items()) + missing,
+                max_gap_sec=3.8,
+            )
+            if bridge_id is not None:
+                best_lost_id = bridge_id
+                bridged_distant = True
+
         if best_lost_id is not None:
             restored = self._lost_tracks.pop(best_lost_id, None) or self.tracks.pop(best_lost_id)
             restored.track_id = tid
@@ -2874,6 +2912,11 @@ class ShopliftingDetector:
             if new_hist is not None:
                 restored.torso_hist = new_hist
             self.tracks[tid] = restored
+            ov_mon = getattr(self, "overhead_monitor", None)
+            if ov_mon is not None:
+                ov_mon.transfer_track(self._active_camera_name or self.config.camera_name, best_lost_id, tid)
+            if bridged_distant:
+                self.stats["distant_track_bridges"] = int(self.stats.get("distant_track_bridges", 0)) + 1
             return restored
 
         created = PersonTrackState(track_id=tid, first_seen=now, last_seen=now, torso_hist=new_hist)
@@ -2884,7 +2927,12 @@ class ShopliftingDetector:
         stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > 8.0]
         for tid in stale:
             st = self.tracks.pop(tid, None)
-            if st is not None and (st.signals.shop_ema >= 0.15 or st.intake.source or len(st.crop_tube) >= 3):
+            if st is not None and (
+                st.signals.shop_ema >= 0.15
+                or st.intake.source
+                or len(st.crop_tube) >= 3
+                or len(st.vlm_tube) >= 2
+            ):
                 self._lost_tracks[tid] = st
             self._focus_until.pop(tid, None)
         for lid in list(self._lost_tracks.keys()):
@@ -3272,7 +3320,27 @@ class ShopliftingDetector:
                                 fy2 = min(1.0, max(pts_y) + pad_r)
                                 if (fx2 - fx1) >= 0.18 and (fy2 - fy1) >= 0.18:
                                     focus_rel = (fx1, fy1, fx2, fy2)
-                            state.vlm_tube.append((float(now), vcrop, focus_rel))
+                            # Upgrade #3: For distant shoppers (<28% height), also attach a wide KVKK-safe
+                            # aisle/shelf context crop so Cloud VLM sees shelf + shopper side-by-side.
+                            is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.28
+                            if is_distant_vlm:
+                                from distant_cctv import build_distant_context_crop
+
+                                hi_pbox = (
+                                    max(0, int(x1 * sx_hi)),
+                                    max(0, int(y1 * sy_hi)),
+                                    min(rw, int(x2 * sx_hi)),
+                                    min(rh, int(y2 * sy_hi)),
+                                )
+                                ctx_crop = build_distant_context_crop(
+                                    hi_frame,
+                                    hi_pbox,
+                                    blur_face=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                                    max_side=384,
+                                )
+                                state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop))
+                            else:
+                                state.vlm_tube.append((float(now), vcrop, focus_rel))
                             state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
@@ -3901,6 +3969,41 @@ class ShopliftingDetector:
             )
 
             cam_active_name = self._active_camera_name or self.config.camera_name
+            # --- Upgrade #2: Overhead / Distant Ceiling CCTV Behavioral VLM Trigger ---
+            # Detects top-down shelf dwell + internal torso tuck motion + departure when wrists are occluded.
+            # NEVER fires a raw local alarm; only nominates a silent Cloud VLM check (`overhead_conceal`).
+            is_distant_person = ((y2 - y1) / float(max(1, fh))) < 0.28
+            overhead_triggered = False
+            overhead_score = 0.0
+            ov_mon = getattr(self, "overhead_monitor", None)
+            if ov_mon is not None and self.config.vlm_check_enabled and not chest_only:
+                hi_pbox_ov = (
+                    max(0, int(x1 * sx_hi)),
+                    max(0, int(y1 * sy_hi)),
+                    min(rw, int(x2 * sx_hi)),
+                    min(rh, int(y2 * sy_hi)),
+                )
+                ov_cue = ov_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    hi_frame,
+                    hi_pbox_ov,
+                    bbox,
+                    (fh, fw),
+                    kps_f,
+                    kcf_f,
+                    near_shelf=bool(near_shelf_roi),
+                    in_cashier=bool(in_cashier_roi),
+                    on_phone=bool(on_phone),
+                )
+                if ov_cue.triggered:
+                    overhead_triggered = True
+                    overhead_score = float(ov_cue.score)
+                    alert_feats["overhead_score"] = overhead_score
+                    alert_feats["overhead_dwell"] = float(ov_cue.dwell_sec)
+                    alert_feats["overhead_burst"] = float(ov_cue.torso_burst)
+
             # --- Feature #4: Organized Bulk Shelf-Sweep Tracker (>= 3 rapid shelf->body/bag cycles in 8s) ---
             shelf_reach_now = bool(
                 not in_cashier_roi
@@ -4024,9 +4127,10 @@ class ShopliftingDetector:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (5 if shelf_reach_conceal else 6)
+                and len(state.vlm_tube) >= (4 if overhead_triggered else (5 if shelf_reach_conceal else 6))
                 and (
-                    shelf_reach_conceal
+                    overhead_triggered
+                    or shelf_reach_conceal
                     or state.persistent.doubt
                     or dec_in.rule_alert
                     or dec_in.bag_alert
@@ -4036,8 +4140,19 @@ class ShopliftingDetector:
                     or (mm_p is not None and float(mm_p) >= 0.45)
                 )
             ):
-                rescue_trig = "shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate"
-                high_prio = bool(shelf_reach_conceal or inserted_now or dec_in.bag_alert or float(s_score) >= 0.55 or float(t_shop) >= 0.48)
+                rescue_trig = (
+                    "overhead_conceal"
+                    if overhead_triggered
+                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                )
+                high_prio = bool(
+                    overhead_triggered
+                    or shelf_reach_conceal
+                    or inserted_now
+                    or dec_in.bag_alert
+                    or float(s_score) >= 0.55
+                    or float(t_shop) >= 0.48
+                )
                 self._maybe_cloud_vlm_rescue(
                     state=state,
                     now=now,
@@ -4058,6 +4173,7 @@ class ShopliftingDetector:
                     camera_name=self._active_camera_name or self.config.camera_name,
                     trigger_kind=rescue_trig,
                     escalate_borderline=high_prio,
+                    distant_cctv=bool(is_distant_person or overhead_triggered),
                 )
 
         # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---
@@ -4117,6 +4233,9 @@ class ShopliftingDetector:
             self._active_propagator.update(propagator_items, now)
         self._settle_waiting(now, self._active_camera_name)
         self._save_and_prune_tracks(now)
+        ov_mon_prune = getattr(self, "overhead_monitor", None)
+        if ov_mon_prune is not None:
+            ov_mon_prune.prune(now)
         self.fall_detector.prune(set(self.tracks.keys()))
         self.stats["person_count"] = len(xyxy_list)
         return annotated
@@ -4496,6 +4615,7 @@ class ShopliftingDetector:
                         camera_name=cam,
                         blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                         escalate_borderline=True,
+                        distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.28),
                     )
                 except Exception as exc:
                     self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
@@ -4529,6 +4649,7 @@ class ShopliftingDetector:
         trigger_kind: str = "vlm_candidate",
         escalate_borderline: bool = False,
         custom_prefix: str = "",
+        distant_cctv: bool = False,
     ) -> None:
         """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite -> Flash) about mid-confidence local cues.
 
@@ -4568,6 +4689,7 @@ class ShopliftingDetector:
                     camera_name=camera_name,
                     blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                     escalate_borderline=escalate_borderline,
+                    distant_cctv=distant_cctv,
                 )
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)

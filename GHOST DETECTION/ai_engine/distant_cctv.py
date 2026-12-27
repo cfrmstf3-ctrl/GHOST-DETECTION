@@ -1,0 +1,548 @@
+"""Distant / Overhead Ceiling CCTV Detection Upgrades (Upgrades #1, #2, #3-helper, #5).
+
+Zero-dependency (OpenCV + NumPy) lightweight helpers designed specifically to raise recall
+on wide / ceiling-mounted store CCTV cameras without hurting close-up FPS or raising false alarms:
+
+  1. MotionAdaptiveZoomer (Upgrade #1):
+     <0.4 ms background-motion tracker on a 320x180 grid that proposes tight native-HD crops
+     around tiny moving shoppers (missed by full-frame 320px pass OR height < 24% with weak wrists).
+  2. OverheadBehaviorMonitor (Upgrade #2):
+     Detects top-down/distant shelf-dwell + internal torso/pocket-tuck pixel activity + posture
+     hunch/departure when wrists are self-occluded from ceiling angles. NEVER fires a raw alarm;
+     only nominates a silent Cloud VLM rescue check.
+  3. build_distant_context_crop (Upgrade #3 helper):
+     Produces a KVKK-safe wide aisle/shelf context crop with a subtle green target box around
+     the tracked shopper so Gemini Vision sees shelf + item + body context side-by-side.
+  4. find_distant_track_bridge (Upgrade #5):
+     Velocity-predicted + KVKK-safe HSV clothing Re-ID bridge across 3.5s shelf/shopper occlusions
+     so distant track IDs keep their vlm_tube, crop_tube, and shelf_reach timeline intact.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
+
+import cv2
+import numpy as np
+
+NormRect = Tuple[float, float, float, float]
+BBox = Tuple[int, int, int, int]
+
+# COCO keypoint indices
+_KP_L_SHOULDER = 5
+_KP_R_SHOULDER = 6
+_KP_L_WRIST = 9
+_KP_R_WRIST = 10
+
+
+def _rect_iou_norm(a: NormRect, b: NormRect) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / max(ua, 1e-6))
+
+
+def _clamp_norm_crop(
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    *,
+    min_w: float = 0.18,
+    min_h: float = 0.24,
+    max_w: float = 0.48,
+    max_h: float = 0.62,
+) -> NormRect:
+    w = max(min_w, min(max_w, float(w)))
+    h = max(min_h, min(max_h, float(h)))
+    x1 = max(0.0, min(1.0 - w, float(cx) - 0.5 * w))
+    y1 = max(0.0, min(1.0 - h, float(cy) - 0.5 * h))
+    return (round(x1, 4), round(y1, 4), round(min(1.0, x1 + w), 4), round(min(1.0, y1 + h), 4))
+
+
+class MotionAdaptiveZoomer:
+    """Motion-guided Smart SAHI zoomer for distant ceiling CCTV (<0.4 ms/frame on CPU)."""
+
+    def __init__(
+        self,
+        grid_w: int = 320,
+        grid_h: int = 180,
+        bg_alpha: float = 0.06,
+        diff_thr: int = 18,
+        max_crops: int = 2,
+    ) -> None:
+        self.grid_w = max(96, int(grid_w))
+        self.grid_h = max(64, int(grid_h))
+        self.bg_alpha = float(bg_alpha)
+        self.diff_thr = int(diff_thr)
+        self.max_crops = max(1, int(max_crops))
+        self._bg: Dict[str, np.ndarray] = {}
+        self._frames_seen: Dict[str, int] = {}
+        self._kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    def reset(self, camera_name: Optional[str] = None) -> None:
+        if camera_name is None:
+            self._bg.clear()
+            self._frames_seen.clear()
+        else:
+            self._bg.pop(camera_name, None)
+            self._frames_seen.pop(camera_name, None)
+
+    def propose_crops(
+        self,
+        camera_name: str,
+        raw_frame: np.ndarray,
+        main_result: Any,
+        work_shape: Tuple[int, int],
+        *,
+        small_height_frac: float = 0.25,
+    ) -> List[NormRect]:
+        """Return up to `max_crops` normalized HD crop rectangles around distant/missed movers."""
+        if raw_frame is None or raw_frame.size == 0 or raw_frame.shape[1] < 480:
+            return []
+
+        cam = str(camera_name or "Kamera 1")
+        small = cv2.resize(raw_frame, (self.grid_w, self.grid_h), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+        gray = cv2.GaussianBlur(gray, (5, 5), 0).astype(np.float32)
+
+        n_seen = self._frames_seen.get(cam, 0) + 1
+        self._frames_seen[cam] = n_seen
+        prev_bg = self._bg.get(cam)
+        if prev_bg is None or prev_bg.shape != gray.shape:
+            self._bg[cam] = gray.copy()
+            return []
+
+        diff = cv2.absdiff(gray, prev_bg).astype(np.uint8)
+        # Scene cut / new video clip reset: prevent huge full-frame motion artifact
+        if float(np.mean(diff)) > 42.0:
+            self._bg[cam] = gray.copy()
+            self._frames_seen[cam] = 1
+            return []
+        cv2.accumulateWeighted(gray, prev_bg, self.bg_alpha)
+        if n_seen < 3:
+            return []
+
+        # Extract existing detections in normalized coords + wrist confidence
+        wh = float(max(1, work_shape[0]))
+        ww = float(max(1, work_shape[1]))
+        existing_boxes: List[NormRect] = []
+        small_people: List[Tuple[float, NormRect]] = []
+        boxes_obj = getattr(main_result, "boxes", None) if main_result is not None else None
+        kps_obj = getattr(main_result, "keypoints", None) if main_result is not None else None
+        if boxes_obj is not None and len(boxes_obj) > 0:
+            xyxy = np.asarray(boxes_obj.xyxy.cpu().numpy(), dtype=np.float32).reshape(-1, 4)
+            kcf = None
+            if kps_obj is not None and getattr(kps_obj, "conf", None) is not None and len(kps_obj.conf) == len(xyxy):
+                kcf = np.asarray(kps_obj.conf.cpu().numpy(), dtype=np.float32)
+            for idx, b in enumerate(xyxy):
+                nr = (
+                    max(0.0, min(1.0, float(b[0]) / ww)),
+                    max(0.0, min(1.0, float(b[1]) / wh)),
+                    max(0.0, min(1.0, float(b[2]) / ww)),
+                    max(0.0, min(1.0, float(b[3]) / wh)),
+                )
+                existing_boxes.append(nr)
+                bh_f = nr[3] - nr[1]
+                bw_f = nr[2] - nr[0]
+                if 0.025 <= bh_f <= small_height_frac:
+                    wrist_c = 0.0
+                    if kcf is not None and kcf.shape[1] > _KP_R_WRIST:
+                        wrist_c = 0.5 * (float(kcf[idx, _KP_L_WRIST]) + float(kcf[idx, _KP_R_WRIST]))
+                    # Prioritize smaller people with weak wrist visibility
+                    prio = (1.0 - wrist_c) * 1.4 + (small_height_frac - bh_f) * 2.0
+                    crop_r = _clamp_norm_crop(
+                        0.5 * (nr[0] + nr[2]),
+                        0.5 * (nr[1] + nr[3]),
+                        max(bw_f * 3.2, bh_f * 1.7),
+                        max(bh_f * 2.4, 0.24),
+                    )
+                    small_people.append((prio, crop_r))
+
+        # Motion blobs in grid coordinates -> missed tiny distant shoppers
+        _, mask = cv2.threshold(diff, self.diff_thr, 255, cv2.THRESH_BINARY)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._kernel)
+        mask = cv2.dilate(mask, self._kernel, iterations=1)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        grid_area = float(self.grid_w * self.grid_h)
+        motion_candidates: List[Tuple[float, NormRect]] = []
+        for cnt in contours:
+            area = float(cv2.contourArea(cnt))
+            area_frac = area / grid_area
+            if area_frac < 0.0012 or area_frac > 0.10:
+                continue
+            bx, by, bw, bh = cv2.boundingRect(cnt)
+            nr = (
+                bx / float(self.grid_w),
+                by / float(self.grid_h),
+                (bx + bw) / float(self.grid_w),
+                (by + bh) / float(self.grid_h),
+            )
+            # Ignore blobs already covered by a close-up person (height > small_height_frac)
+            covered_by_existing = False
+            for eb in existing_boxes:
+                if _rect_iou_norm(nr, eb) >= 0.14 or (
+                    eb[0] <= 0.5 * (nr[0] + nr[2]) <= eb[2] and eb[1] <= 0.5 * (nr[1] + nr[3]) <= eb[3]
+                ):
+                    covered_by_existing = True
+                    break
+            if covered_by_existing:
+                continue
+            # Prefer mid/upper aisle movers (distant background CCTV region)
+            cy = 0.5 * (nr[1] + nr[3])
+            depth_bonus = 1.25 if cy < 0.72 else 0.85
+            crop_r = _clamp_norm_crop(
+                0.5 * (nr[0] + nr[2]),
+                cy,
+                max((nr[2] - nr[0]) * 3.0, 0.22),
+                max((nr[3] - nr[1]) * 2.8, 0.28),
+            )
+            motion_candidates.append((depth_bonus * (1.0 + area_frac * 20.0), crop_r))
+
+        # Rank: missed distant movers first, then detected tiny shoppers needing crisp pose zoom
+        ranked: List[Tuple[float, NormRect]] = []
+        for sc, r in sorted(motion_candidates, key=lambda x: x[0], reverse=True):
+            ranked.append((sc + 2.0, r))
+        for sc, r in sorted(small_people, key=lambda x: x[0], reverse=True):
+            ranked.append((sc, r))
+
+        chosen: List[NormRect] = []
+        for _, cand in ranked:
+            if any(_rect_iou_norm(cand, prev) >= 0.45 for prev in chosen):
+                continue
+            chosen.append(cand)
+            if len(chosen) >= self.max_crops:
+                break
+        return chosen
+
+
+@dataclass
+class OverheadCue:
+    triggered: bool = False
+    score: float = 0.0
+    reason: str = ""
+    dwell_sec: float = 0.0
+    torso_burst: float = 0.0
+
+
+@dataclass
+class _OverheadState:
+    samples: Deque[Tuple[float, float, float, float, float]] = field(default_factory=lambda: deque(maxlen=48))
+    prev_torso_gray: Optional[np.ndarray] = None
+    prev_torso_ts: float = -1e9
+    dwell_start_ts: float = -1e9
+    dwell_anchor: Tuple[float, float] = (0.0, 0.0)
+    torso_burst_peaks: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=16))
+    baseline_aspect: float = 0.0
+    last_trigger_ts: float = -1e9
+    last_seen: float = 0.0
+
+
+class OverheadBehaviorMonitor:
+    """Detects overhead/distant ceiling shoplifting behavior when wrists are occluded.
+
+    Looks for the classic top-down pattern:
+      1) Shopper pauses at a shelf/aisle spot (dwell >= 1.8 s, low centroid drift),
+      2) Significant internal torso/chest/bag pixel motion while standing still
+         (tucking an item inside jacket, waistband, or bag even when shoulders hide wrists),
+      3) Optional posture compression / turn-away departure transition.
+
+    NEVER fires a direct alarm — only nominates a silent Cloud VLM check (`overhead_conceal`).
+    """
+
+    def __init__(self, cooldown_sec: float = 12.0, max_height_frac: float = 0.36) -> None:
+        self.cooldown_sec = float(cooldown_sec)
+        self.max_height_frac = float(max_height_frac)
+        self._states: Dict[Tuple[str, int], _OverheadState] = {}
+
+    def transfer_track(self, camera_name: str, old_tid: int, new_tid: int) -> None:
+        key_old = (str(camera_name or "Kamera 1"), int(old_tid))
+        key_new = (str(camera_name or "Kamera 1"), int(new_tid))
+        st = self._states.pop(key_old, None)
+        if st is not None:
+            self._states[key_new] = st
+
+    def prune(self, now: float, ttl_sec: float = 15.0) -> None:
+        stale = [k for k, st in self._states.items() if (now - st.last_seen) > ttl_sec]
+        for k in stale:
+            self._states.pop(k, None)
+
+    def reset(self) -> None:
+        self._states.clear()
+
+    def update(
+        self,
+        camera_name: str,
+        tid: int,
+        now: float,
+        hi_frame: np.ndarray,
+        hi_bbox: BBox,
+        work_bbox: BBox,
+        work_shape: Tuple[int, int],
+        kps: Optional[np.ndarray],
+        confs: Optional[np.ndarray],
+        *,
+        near_shelf: bool = False,
+        in_cashier: bool = False,
+        on_phone: bool = False,
+    ) -> OverheadCue:
+        if in_cashier or on_phone or hi_frame is None or hi_frame.size == 0:
+            return OverheadCue()
+
+        wh = float(max(1, work_shape[0]))
+        x1, y1, x2, y2 = work_bbox
+        bw = float(max(1, x2 - x1))
+        bh = float(max(1, y2 - y1))
+        height_frac = bh / wh
+
+        wrists_hidden = True
+        if confs is not None and len(confs) > _KP_R_WRIST:
+            wrists_hidden = max(float(confs[_KP_L_WRIST]), float(confs[_KP_R_WRIST])) < 0.34
+
+        # Only run on distant shoppers (height <= 36% of frame) OR overhead angles where wrists are occluded
+        if height_frac > self.max_height_frac and not wrists_hidden:
+            return OverheadCue()
+
+        key = (str(camera_name or "Kamera 1"), int(tid))
+        st = self._states.get(key)
+        if st is None:
+            st = _OverheadState(last_seen=now)
+            self._states[key] = st
+        if now < st.last_seen:
+            st.samples.clear()
+            st.torso_burst_peaks.clear()
+            st.dwell_start_ts = -1e9
+            st.prev_torso_gray = None
+            st.last_trigger_ts = -1e9
+        st.last_seen = now
+
+        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        aspect = bw / max(1.0, bh)
+        if st.baseline_aspect <= 0.0:
+            st.baseline_aspect = aspect
+        else:
+            st.baseline_aspect = 0.92 * st.baseline_aspect + 0.08 * aspect
+
+        # Compute instantaneous normalized speed
+        speed = 0.0
+        if st.samples:
+            pt, pcx, pcy, _, _ = st.samples[-1]
+            dt_s = max(0.03, now - pt)
+            speed = float(np.hypot(cx - pcx, cy - pcy)) / (max(12.0, bw) * dt_s)
+        st.samples.append((now, cx, cy, bw, bh))
+
+        # Dwell tracking: shopper stays within ~0.95 body widths of anchor
+        if st.dwell_start_ts < 0.0:
+            st.dwell_start_ts = now
+            st.dwell_anchor = (cx, cy)
+            dwell_sec = 0.0
+            departing = False
+        else:
+            drift = float(np.hypot(cx - st.dwell_anchor[0], cy - st.dwell_anchor[1])) / max(14.0, bw)
+            if drift <= 0.95 and speed <= 1.35:
+                dwell_sec = now - st.dwell_start_ts
+                departing = False
+            else:
+                dwell_sec = now - st.dwell_start_ts
+                departing = dwell_sec >= 1.5 and drift >= 0.75
+                if not departing:
+                    st.dwell_start_ts = now
+                    st.dwell_anchor = (cx, cy)
+                    dwell_sec = 0.0
+
+        # Internal torso pixel-change energy (24x24 patch of mid-torso/waist/bag zone — <0.08 ms)
+        hx1, hy1, hx2, hy2 = hi_bbox
+        hbw, hbh = max(1, hx2 - hx1), max(1, hy2 - hy1)
+        tx1 = max(0, int(hx1 + 0.14 * hbw))
+        tx2 = min(hi_frame.shape[1], int(hx2 - 0.14 * hbw))
+        ty1 = max(0, int(hy1 + 0.24 * hbh))
+        ty2 = min(hi_frame.shape[0], int(hy1 + 0.86 * hbh))
+        torso_energy = 0.0
+        if (tx2 - tx1) >= 8 and (ty2 - ty1) >= 8:
+            tpatch = hi_frame[ty1:ty2, tx1:tx2]
+            tgray = cv2.cvtColor(tpatch, cv2.COLOR_BGR2GRAY) if tpatch.ndim == 3 else tpatch
+            tgray = cv2.resize(tgray, (24, 24), interpolation=cv2.INTER_AREA)
+            if st.prev_torso_gray is not None and 0.04 <= (now - st.prev_torso_ts) <= 1.5:
+                # Only count torso-internal change when the person is NOT rapidly walking across the background
+                if speed <= 0.95:
+                    torso_energy = float(np.mean(cv2.absdiff(tgray, st.prev_torso_gray)))
+                    if torso_energy >= 10.5:
+                        st.torso_burst_peaks.append((now, torso_energy))
+            st.prev_torso_gray = tgray
+            st.prev_torso_ts = now
+
+        # Prune torso bursts older than 6.0s
+        while st.torso_burst_peaks and (now - st.torso_burst_peaks[0][0]) > 6.0:
+            st.torso_burst_peaks.popleft()
+
+        recent_bursts = len(st.torso_burst_peaks)
+        peak_burst = max((v for _, v in st.torso_burst_peaks), default=0.0)
+        hunch_shift = abs(aspect - st.baseline_aspect) / max(0.15, st.baseline_aspect)
+
+        # Require enough observation history and per-track cooldown
+        if (now - st.last_trigger_ts) < self.cooldown_sec:
+            if departing:
+                st.dwell_start_ts = now
+                st.dwell_anchor = (cx, cy)
+            return OverheadCue(triggered=False, dwell_sec=dwell_sec, torso_burst=peak_burst)
+
+        # Trigger criteria (feeds SILENT Cloud VLM only, never a raw alarm):
+        #   Path A: Paused >= 1.8s at shelf/aisle + >= 2 distinct internal torso-motion bursts (tucking item)
+        #   Path B: Paused >= 1.5s + internal torso burst + now turning/departing from shelf
+        #   Path C: Near drawn shelf >= 2.2s + visible posture hunch/twist + internal torso burst
+        triggered = False
+        reason = ""
+        score = 0.0
+        if dwell_sec >= 1.8 and recent_bursts >= 2 and peak_burst >= 12.0:
+            triggered = True
+            reason = "overhead_dwell_torso_tuck"
+            score = min(0.90, 0.55 + 0.015 * peak_burst + 0.06 * min(4, recent_bursts))
+        elif departing and recent_bursts >= 1 and peak_burst >= 11.5:
+            triggered = True
+            reason = "overhead_dwell_depart"
+            score = min(0.88, 0.52 + 0.016 * peak_burst + 0.05 * min(3.0, dwell_sec))
+        elif near_shelf and dwell_sec >= 2.2 and recent_bursts >= 1 and hunch_shift >= 0.14:
+            triggered = True
+            reason = "overhead_shelf_hunch"
+            score = min(0.86, 0.50 + 0.014 * peak_burst + 0.4 * hunch_shift)
+
+        if departing:
+            st.dwell_start_ts = now
+            st.dwell_anchor = (cx, cy)
+
+        if triggered:
+            st.last_trigger_ts = now
+            st.torso_burst_peaks.clear()
+            return OverheadCue(
+                triggered=True,
+                score=round(score, 3),
+                reason=reason,
+                dwell_sec=round(dwell_sec, 2),
+                torso_burst=round(peak_burst, 2),
+            )
+        return OverheadCue(triggered=False, dwell_sec=round(dwell_sec, 2), torso_burst=round(peak_burst, 2))
+
+
+def build_distant_context_crop(
+    hi_frame: np.ndarray,
+    hi_bbox: BBox,
+    *,
+    blur_face: bool = True,
+    max_side: int = 384,
+) -> Optional[np.ndarray]:
+    """Build a wide aisle/shelf context crop (~3.8x person size) with target marker + KVKK head blur."""
+    if hi_frame is None or hi_frame.size == 0:
+        return None
+    rh, rw = hi_frame.shape[:2]
+    x1, y1, x2, y2 = hi_bbox
+    bw = max(8, x2 - x1)
+    bh = max(8, y2 - y1)
+    cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+
+    ctx_w = int(min(rw, max(bw * 4.0, bh * 2.4, 240)))
+    ctx_h = int(min(rh, max(bh * 3.0, bw * 2.6, 200)))
+    cx1 = max(0, min(rw - ctx_w, int(cx - 0.5 * ctx_w)))
+    cy1 = max(0, min(rh - ctx_h, int(cy - 0.5 * ctx_h)))
+    cx2 = min(rw, cx1 + ctx_w)
+    cy2 = min(rh, cy1 + ctx_h)
+    if (cx2 - cx1) < 32 or (cy2 - cy1) < 32:
+        return None
+
+    patch = hi_frame[cy1:cy2, cx1:cx2].copy()
+    rx1, ry1 = max(0, x1 - cx1), max(0, y1 - cy1)
+    rx2, ry2 = min(patch.shape[1] - 1, x2 - cx1), min(patch.shape[0] - 1, y2 - cy1)
+
+    if blur_face and (rx2 - rx1) >= 6 and (ry2 - ry1) >= 8:
+        head_y2 = min(ry2, ry1 + max(6, int((ry2 - ry1) * 0.28)))
+        roi = patch[ry1:head_y2, rx1:rx2]
+        if roi.size > 0:
+            k = max(9, (min(roi.shape[0], roi.shape[1]) // 2) | 1)
+            patch[ry1:head_y2, rx1:rx2] = cv2.GaussianBlur(roi, (k, k), 0)
+
+    # Subtle green target marker so Gemini immediately knows which shopper in the wide aisle is tracked
+    cv2.rectangle(patch, (rx1, ry1), (rx2, ry2), (60, 235, 110), 2)
+
+    ph, pw = patch.shape[:2]
+    if max(ph, pw) > max_side:
+        sc = float(max_side) / float(max(ph, pw))
+        patch = cv2.resize(patch, (max(32, int(round(pw * sc))), max(32, int(round(ph * sc)))), interpolation=cv2.INTER_AREA)
+    return patch
+
+
+def find_distant_track_bridge(
+    *,
+    bbox: BBox,
+    frame_shape: Tuple[int, int],
+    now: float,
+    new_hist: Optional[np.ndarray],
+    candidates: Sequence[Tuple[int, Any]],
+    max_gap_sec: float = 3.8,
+) -> Optional[int]:
+    """Velocity-predicted + HSV clothing Re-ID track bridge for distant occluded shoppers.
+
+    When a small/distant shopper passes behind a shelf gondola or another shopper for up to
+    `max_gap_sec` seconds, their track_id often resets. This bridges the old state onto the
+    reappearing detection using damped velocity extrapolation + stronger HSV clothing match.
+    """
+    if new_hist is None or not candidates:
+        return None
+    fh, fw = max(1, int(frame_shape[0])), max(1, int(frame_shape[1]))
+    x1, y1, x2, y2 = bbox
+    cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+    sz = max(16.0, float(max(x2 - x1, y2 - y1)))
+    if (y2 - y1) / float(fh) > 0.34:
+        return None  # Only widen bridge for distant/small shoppers
+
+    best_lid: Optional[int] = None
+    best_score = -1.0
+    for lid, lst in candidates:
+        dt = float(now - getattr(lst, "last_seen", 0.0))
+        if dt <= 0.0 or dt > max_gap_sec:
+            continue
+        lhist = getattr(lst, "torso_hist", None)
+        if lhist is None:
+            continue
+        app_sim = float(np.dot(new_hist, lhist))
+        if app_sim < 0.64:
+            continue
+
+        lx1, ly1, lx2, ly2 = getattr(lst, "last_bbox", (0, 0, 0, 0))
+        lsz = max(16.0, float(max(lx2 - lx1, ly2 - ly1)))
+        ratio = sz / max(1.0, lsz)
+        if ratio < 0.45 or ratio > 2.25:
+            continue
+
+        lcx, lcy = 0.5 * (lx1 + lx2), 0.5 * (ly1 + ly2)
+        # Estimate damped velocity from recent path if available
+        vx, vy = 0.0, 0.0
+        path = getattr(lst, "path", None)
+        if path and len(path) >= 2:
+            t0, b0 = path[max(0, len(path) - 5)]
+            t1, b1 = path[-1]
+            pdt = float(t1 - t0)
+            if 0.08 <= pdt <= 2.5:
+                vx = ((0.5 * (b1[0] + b1[2]) - 0.5 * (b0[0] + b0[2])) * fw) / pdt
+                vy = ((0.5 * (b1[1] + b1[3]) - 0.5 * (b0[1] + b0[3])) * fh) / pdt
+        extrap_dt = min(dt, 1.8)
+        pred_cx = lcx + vx * extrap_dt * 0.65
+        pred_cy = lcy + vy * extrap_dt * 0.65
+
+        dist_raw = float(np.hypot(cx - lcx, cy - lcy))
+        dist_pred = float(np.hypot(cx - pred_cx, cy - pred_cy))
+        dist = min(dist_raw, dist_pred)
+
+        max_dist = max(2.8 * max(sz, lsz), 0.17 * float(fw))
+        if dist > max_dist:
+            continue
+
+        score = app_sim - 0.22 * (dist / max(1.0, max_dist)) - 0.03 * dt
+        if score > best_score:
+            best_score = score
+            best_lid = int(lid)
+
+    return best_lid

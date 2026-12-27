@@ -212,31 +212,34 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
   };
 }
 
-function shouldEscalateToPro(stage1, escalateBorderline) {
+function shouldEscalateToPro(stage1, escalateBorderline, distantCctv = false) {
   if (!stage1 || !stage1.ok) return false;
   const v = stage1.verdict;
   const c = Number(stage1.confidence || 0);
   if (v === "uncertain") return true;
-  if (v === "theft" && c < 0.80) return true;
-  if (v === "normal" && c < 0.80) return true;
-  if (escalateBorderline && v === "normal" && c < 0.83) return true;
+  if (v === "theft" && c < (distantCctv ? 0.85 : 0.80)) return true;
+  if (v === "normal" && c < (distantCctv ? 0.85 : 0.80)) return true;
+  if (escalateBorderline && v === "normal" && c < (distantCctv ? 0.88 : 0.83)) return true;
   return false;
 }
 
-async function callGemini(framesB64, contextNote, escalateBorderline = false) {
+async function callGemini(framesB64, contextNote, escalateBorderline = false, distantCctv = false) {
   const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
 
   const stage1 = await callGeminiModel(framesB64, contextNote, liteModel, "", 5500, null);
   if (!stage1.ok) return stage1;
 
-  if (proModel && proModel !== liteModel && shouldEscalateToPro(stage1, escalateBorderline)) {
+  if (proModel && proModel !== liteModel && shouldEscalateToPro(stage1, escalateBorderline, distantCctv)) {
     try {
+      const stage2Note = distantCctv
+        ? "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it); otherwise choose 'normal', 'placing_back', 'own_item', or 'uncertain'."
+        : "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.";
       const stage2 = await callGeminiModel(
         framesB64,
         contextNote,
         proModel,
-        "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.",
+        stage2Note,
         5000,
         0
       );
@@ -392,6 +395,7 @@ module.exports = async function handler(req, res) {
   const trigger = String(body.trigger || "unknown").slice(0, 48);
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
   const escalateBorderline = Boolean(body.escalate_borderline);
+  const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal");
   let extraScene = "";
   if (trigger === "team_handoff") {
     extraScene = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag.";
@@ -399,13 +403,15 @@ module.exports = async function handler(req, res) {
     extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
   } else if (trigger === "shelf_sweep") {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  } else if (distantCctv) {
+    extraScene = " | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.";
   }
   const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}${extraScene}`;
 
   try {
     const out = hasCustom
       ? await callOpenAiCompatible(frames, contextNote)
-      : await callGemini(frames, contextNote, escalateBorderline);
+      : await callGemini(frames, contextNote, escalateBorderline, distantCctv);
     if (!out.ok) {
       return res.status(200).json({
         ok: true,

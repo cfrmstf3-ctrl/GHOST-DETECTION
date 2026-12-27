@@ -25,10 +25,12 @@ Rect = Tuple[int, int, int, int]
 MAX_CROP_AREA_FRACTION = 0.68
 MIN_CROP_SIDE_PX = 96
 
-# Rotating distant-aisle tiles used automatically on wide ceiling CCTV when no shelf ROI is drawn.
+# Rotating distant-aisle tiles used automatically on wide ceiling CCTV when no shelf ROI is drawn
+# and no motion-adaptive crop fired (3 overlapping 44%x68% tiles = +27% finer zoom than 2 halves).
 AUTO_DISTANT_TILES: Tuple[Tuple[float, float, float, float], ...] = (
-    (0.00, 0.04, 0.56, 0.74),
-    (0.44, 0.04, 1.00, 0.74),
+    (0.00, 0.04, 0.44, 0.72),
+    (0.28, 0.04, 0.72, 0.72),
+    (0.56, 0.04, 1.00, 0.72),
 )
 
 
@@ -173,6 +175,20 @@ def should_auto_distant_zoom(main_result: Any, work_shape: Tuple[int, int]) -> b
         return True
     heights = (mx[:, 3] - mx[:, 1]) / float(wh)
     return bool(float(np.median(heights)) < 0.28)
+
+
+def has_distant_people(main_result: Any, work_shape: Tuple[int, int], max_height_frac: float = 0.28) -> bool:
+    """True if nobody is detected yet OR at least one shopper in the frame is small/distant (<28% height).
+
+    Unlike median-only checks, this still catches a thief at the far end of an aisle even when
+    another customer is walking close to the camera in the foreground.
+    """
+    wh = max(1, int(work_shape[0]))
+    mx, _, _, _, _ = _arrays(main_result)
+    if len(mx) == 0:
+        return True
+    heights = (mx[:, 3] - mx[:, 1]) / float(wh)
+    return bool(float(np.min(heights)) < float(max_height_frac))
 
 
 def zone_zoom_pass(

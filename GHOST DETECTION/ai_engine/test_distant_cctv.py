@@ -1,0 +1,237 @@
+"""Unit tests for Distant / Overhead Ceiling CCTV Upgrades (#1, #2, #3, #5, #6)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from collections import deque
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from distant_cctv import (
+    MotionAdaptiveZoomer,
+    OverheadBehaviorMonitor,
+    build_distant_context_crop,
+    find_distant_track_bridge,
+)
+from vlm_verifier import _compose_vlm_frame, _enhance_distant_crop, _sample_chronological, _sharpness_score
+from zone_zoom import AUTO_DISTANT_TILES, has_distant_people
+
+
+class _FakeTensor:
+    def __init__(self, arr: np.ndarray) -> None:
+        self._arr = np.asarray(arr, dtype=np.float32)
+
+    def cpu(self):
+        return self
+
+    def numpy(self) -> np.ndarray:
+        return self._arr
+
+    def __len__(self) -> int:
+        return len(self._arr)
+
+
+class _FakeBoxes:
+    def __init__(self, xyxy: np.ndarray, conf: np.ndarray, cls: np.ndarray) -> None:
+        self.xyxy = _FakeTensor(xyxy)
+        self.conf = _FakeTensor(conf)
+        self.cls = _FakeTensor(cls)
+
+    def __len__(self) -> int:
+        return len(self.xyxy)
+
+
+class DistantCCTVUpgradesTests(unittest.TestCase):
+    def test_upgrade1_motion_adaptive_zoom_targets_missed_distant_mover(self) -> None:
+        zoomer = MotionAdaptiveZoomer(max_crops=2)
+        bg = np.full((720, 1280, 3), 90, dtype=np.uint8)
+        empty_res = SimpleNamespace(boxes=None, keypoints=None)
+
+        # Warm up background for 3 frames
+        for _ in range(3):
+            self.assertEqual(zoomer.propose_crops("Cam1", bg, empty_res, (360, 640)), [])
+
+        # Inject a tiny distant shopper (45x90 px) in the upper-right aisle
+        moved = bg.copy()
+        cv2.rectangle(moved, (920, 140), (965, 230), (220, 220, 220), -1)
+        crops = zoomer.propose_crops("Cam1", moved, empty_res, (360, 640))
+        self.assertGreaterEqual(len(crops), 1)
+        x1, y1, x2, y2 = crops[0]
+        # Normalized center of mover is (942/1280=0.736, 185/720=0.257)
+        self.assertLessEqual(x1, 0.736)
+        self.assertGreaterEqual(x2, 0.736)
+        self.assertLessEqual(y1, 0.257)
+        self.assertGreaterEqual(y2, 0.257)
+        # Tight HD crop area must be smaller than a half-frame
+        self.assertLess((x2 - x1) * (y2 - y1), 0.35)
+
+        # Scene cut (bright white flash) must reset cleanly instead of proposing garbage crops
+        flash = np.full((720, 1280, 3), 240, dtype=np.uint8)
+        self.assertEqual(zoomer.propose_crops("Cam1", flash, empty_res, (360, 640)), [])
+
+    def test_upgrade1_has_distant_people_even_with_foreground_shopper(self) -> None:
+        self.assertEqual(len(AUTO_DISTANT_TILES), 3)
+        # One huge foreground person (65% height) + one tiny background shopper (14% height)
+        boxes = _FakeBoxes(
+            xyxy=np.array([[20, 40, 180, 274], [480, 50, 515, 100]], dtype=np.float32),
+            conf=np.array([0.9, 0.6], dtype=np.float32),
+            cls=np.array([0, 0], dtype=np.float32),
+        )
+        res = SimpleNamespace(boxes=boxes, keypoints=None)
+        self.assertTrue(has_distant_people(res, (360, 640)))
+
+        # Only huge foreground shoppers -> False
+        boxes_big = _FakeBoxes(
+            xyxy=np.array([[20, 40, 180, 274]], dtype=np.float32),
+            conf=np.array([0.9], dtype=np.float32),
+            cls=np.array([0], dtype=np.float32),
+        )
+        self.assertFalse(has_distant_people(SimpleNamespace(boxes=boxes_big, keypoints=None), (360, 640)))
+
+    def test_upgrade2_overhead_behavior_triggers_on_dwell_plus_torso_tuck_only(self) -> None:
+        mon = OverheadBehaviorMonitor(cooldown_sec=10.0)
+        work_shape = (360, 640)
+        work_bbox = (300, 80, 336, 152)  # 72/360 = 20% height (distant ceiling shopper)
+        hi_bbox = (600, 160, 672, 304)
+
+        # 1) Normal calm standing with no torso motion -> never triggers
+        calm_frame = np.full((720, 1280, 3), 80, dtype=np.uint8)
+        triggered_calm = False
+        for i in range(12):
+            cue = mon.update(
+                "Cam1", 1, 100.0 + i * 0.35, calm_frame, hi_bbox, work_bbox, work_shape, None, None, near_shelf=True
+            )
+            triggered_calm = triggered_calm or cue.triggered
+        self.assertFalse(triggered_calm)
+
+        # 2) Distant shopper pauses >= 1.8s at shelf with repeated internal torso/pocket tuck pixel bursts
+        triggered_tuck = False
+        for i in range(10):
+            frm = np.full((720, 1280, 3), 75, dtype=np.uint8)
+            if i in (4, 5, 6, 7):
+                # Alternating dark/bright internal torso activity (tucking item into jacket/bag)
+                val = 210 if (i % 2 == 0) else 35
+                cv2.rectangle(frm, (612, 205), (660, 275), (val, val, val), -1)
+            cue = mon.update(
+                "Cam1", 2, 200.0 + i * 0.35, frm, hi_bbox, work_bbox, work_shape, None, None, near_shelf=True
+            )
+            if cue.triggered:
+                triggered_tuck = True
+                self.assertIn(cue.reason, ("overhead_dwell_torso_tuck", "overhead_shelf_hunch", "overhead_dwell_depart"))
+        self.assertTrue(triggered_tuck)
+
+        # 3) Cashier & phone users are always ignored
+        cue_cashier = mon.update(
+            "Cam1", 3, 300.0, calm_frame, hi_bbox, work_bbox, work_shape, None, None, in_cashier=True
+        )
+        self.assertFalse(cue_cashier.triggered)
+
+    def test_upgrade3_dual_panel_and_clahe_distant_vlm(self) -> None:
+        # Dim ceiling frame (luma ~35) with bright target marker area
+        hi_frame = np.full((720, 1280, 3), 35, dtype=np.uint8)
+        cv2.rectangle(hi_frame, (500, 180), (550, 280), (65, 55, 50), -1)
+        # Put high-contrast face pattern inside upper head band to verify KVKK blur
+        hi_frame[182:205, 510:540:2] = 240
+
+        ctx = build_distant_context_crop(hi_frame, (500, 180, 550, 280), blur_face=True, max_side=384)
+        self.assertIsNotNone(ctx)
+        self.assertLessEqual(max(ctx.shape[:2]), 384)
+
+        small_person = hi_frame[170:290, 490:560].copy()  # 120x70 (< 200px tall)
+        enh = _enhance_distant_crop(small_person)
+        self.assertGreater(float(np.mean(enh)), float(np.mean(small_person)))
+
+        composed = _compose_vlm_frame(
+            small_person,
+            idx=2,
+            rel_sec=1.4,
+            ctx_crop=ctx,
+            distant_mode=True,
+            blur_faces=True,
+        )
+        # Dual-panel must be noticeably wider than either single panel
+        self.assertGreater(composed.shape[1], ctx.shape[1] + 40)
+
+    def test_upgrade5_distant_track_bridge_velocity_and_hsv(self) -> None:
+        # Simulate a tiny distant shopper (height=60px on 360px frame) moving right behind a shelf for 2.2s
+        hist_blue = np.zeros(24, dtype=np.float32)
+        hist_blue[5] = 0.8
+        hist_blue[14] = 0.6
+        hist_blue /= float(np.linalg.norm(hist_blue))
+
+        hist_red = np.zeros(24, dtype=np.float32)
+        hist_red[0] = 0.9
+        hist_red[18] = 0.435
+        hist_red /= float(np.linalg.norm(hist_red))
+
+        # Walking right at ~60 px/s -> vanishes at x=200 (t=10.0), reappears at x=310 (t=12.2)
+        old_path = deque([
+            (9.0, (120 / 640.0, 90 / 360.0, 152 / 640.0, 150 / 360.0)),
+            (10.0, (184 / 640.0, 90 / 360.0, 216 / 640.0, 150 / 360.0)),
+        ])
+        lost_blue = SimpleNamespace(
+            last_seen=10.0,
+            last_bbox=(184, 90, 216, 150),
+            torso_hist=hist_blue,
+            path=old_path,
+        )
+        lost_red = SimpleNamespace(
+            last_seen=10.0,
+            last_bbox=(270, 90, 302, 150),
+            torso_hist=hist_red,
+            path=deque(),
+        )
+
+        # New detection at x=294..326 (110px away from old x=184..216; old 1.75*60=105px threshold missed!)
+        bridged = find_distant_track_bridge(
+            bbox=(294, 90, 326, 150),
+            frame_shape=(360, 640),
+            now=12.2,
+            new_hist=hist_blue,
+            candidates=[(11, lost_blue), (12, lost_red)],
+        )
+        self.assertEqual(bridged, 11)
+
+        # Different clothing color must NEVER bridge
+        mismatch = find_distant_track_bridge(
+            bbox=(294, 90, 326, 150),
+            frame_shape=(360, 640),
+            now=12.2,
+            new_hist=np.eye(24, dtype=np.float32)[9],
+            candidates=[(11, lost_blue), (12, lost_red)],
+        )
+        self.assertIsNone(mismatch)
+
+    def test_upgrade6_sharpest_keyframe_selection_beats_blur(self) -> None:
+        # Sharp checkerboard vs heavily blurred version
+        sharp = np.zeros((160, 160, 3), dtype=np.uint8)
+        for r in range(0, 160, 16):
+            for c in range(0, 160, 16):
+                if ((r // 16) + (c // 16)) % 2 == 0:
+                    sharp[r : r + 16, c : c + 16] = 230
+        blurred = cv2.GaussianBlur(sharp, (31, 31), 9.0)
+        self.assertGreater(_sharpness_score(sharp), _sharpness_score(blurred) * 10.0)
+
+        # Build 16-frame tube divided into 4 bins of 4 frames; put sharp frame at index 1, 6, 10, 14
+        frames = []
+        sharp_indices = {1, 6, 10, 14}
+        for i in range(16):
+            img = sharp.copy() if i in sharp_indices else blurred.copy()
+            frames.append((float(i) * 0.25, img, None))
+
+        picked = _sample_chronological(frames, max_frames=4, pick_sharpest=True)
+        self.assertEqual(len(picked), 4)
+        picked_ts = [p[0] for p in picked]
+        # Strictly chronological AND picked every single sharp frame instead of blurred neighbors
+        self.assertEqual(picked_ts, sorted(picked_ts))
+        self.assertEqual(set(int(round(t / 0.25)) for t in picked_ts), sharp_indices)
+
+
+if __name__ == "__main__":
+    unittest.main()
