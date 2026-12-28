@@ -756,6 +756,8 @@ def make_handler(ctx: HubContext):
                     extra = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag."
                 elif trigger == "shelf_sweep":
                     extra = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat."
+                elif trigger == "object_tracked_conceal":
+                    extra = " | TRACKED OBJECT CONCEALMENT: The persistent object tracker locked onto a specific item held in the shopper's hand across multiple frames, tracked its trajectory into a pocket/jacket/bag, and verified the item vanished from both hands and was NOT left behind on the shelf or table. Verify concealment carefully."
                 elif trigger == "item_vanish_conceal":
                     extra = " | ITEM-IN-HAND VANISH CHECK: Local palm analysis detected an object visibly held in the shopper's hand that disappeared right after the hand went into a pocket, jacket, hoodie, waistband, or bag and emerged empty. Verify carefully across timestamps."
                 elif trigger == "departure_final_check":

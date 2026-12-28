@@ -696,7 +696,7 @@ class DetectorAlertDispatchMixin:
 
         next_ep_idx = int(state.episode.episode_num) + 1
         job_key = (str(camera_name), tid, next_ep_idx)
-        if trigger_kind == "shelf_sweep":
+        if trigger_kind in ("shelf_sweep", "object_tracked_conceal"):
             prio = 0
         elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule", "item_vanish_conceal"):
             prio = 1

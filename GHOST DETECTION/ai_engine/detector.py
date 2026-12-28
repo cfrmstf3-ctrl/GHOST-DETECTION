@@ -222,6 +222,7 @@ class ShopliftingDetector(
             ShelfSweepTracker,
             TeamBehaviorDetector,
         )
+        from object_tracker import ObjectInHandTracker
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
             url=str(getattr(config, "cloud_vlm_url", "") or ""),
@@ -230,6 +231,7 @@ class ShopliftingDetector(
             hwid=str(getattr(config, "hwid", "") or ""),
         )
         self.item_vanish = ClassAgnosticItemVanishDetector()
+        self.object_tracker = ObjectInHandTracker()
         self.vlm_context = StoreVLMContextBuilder(self._data_dirs["config"])
         self.motion_zoomer = MotionAdaptiveZoomer()
         self.overhead_monitor = OverheadBehaviorMonitor()

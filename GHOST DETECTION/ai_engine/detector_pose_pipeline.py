@@ -530,6 +530,8 @@ class DetectorPosePipelineMixin:
             # --- Phase 1: Pose intake rule (runs whenever crisp pose OR usable wrists) ---
             rule_alert = False
             bag_direct_alert = False
+            yolo_item_box_work: Optional[Tuple[int, int, int, int]] = None
+            yolo_item_side: str = "R"
             out: Dict[str, Any] = {"state": "BOS", "display_label": "Normal", "alert": False, "needs_bag_check": False, "needs_item_check": False}
             if use_pose or has_usable_wrists:
                 out = state.intake.update(
@@ -561,7 +563,16 @@ class DetectorPosePipelineMixin:
                         out["alert"] = False
                         out["display_label"] = "Normal"
                     elif cand_it["item_found"] or cand_it["bag_box"] is not None:
-                        state.intake.mark_external_source(str(out.get("active_item_side") or "R"), now)
+                        yolo_item_side = str(out.get("active_item_side") or "R")
+                        if cand_it.get("item_box") is not None:
+                            ix1, iy1, ix2, iy2 = cand_it["item_box"]
+                            yolo_item_box_work = (
+                                int(round(ix1 / max(1e-6, sx_hi))),
+                                int(round(iy1 / max(1e-6, sy_hi))),
+                                int(round(ix2 / max(1e-6, sx_hi))),
+                                int(round(iy2 / max(1e-6, sy_hi))),
+                            )
+                        state.intake.mark_external_source(yolo_item_side, now)
                         if cand_it["bag_box"] is not None:
                             bx1, by1, bx2, by2 = cand_it["bag_box"]
                             state.intake.set_episode_bag_box(
@@ -873,6 +884,9 @@ class DetectorPosePipelineMixin:
                 iv_det = getattr(self, "item_vanish", None)
                 if iv_det is not None:
                     iv_det.reset_track(cam_ep_name, tid)
+                obj_tr = getattr(self, "object_tracker", None)
+                if obj_tr is not None:
+                    obj_tr.reset_track(cam_ep_name, tid)
                 state.departure_vlm_checked = False
                 state.pinned_shelf_vlm_frame = None
             alert_trigger = select_trigger(dec_in, state.shop_crop)
@@ -1156,6 +1170,43 @@ class DetectorPosePipelineMixin:
             )
 
             cam_active_name = self._active_camera_name or self.config.camera_name
+            h_in_l = bool(state.intake.left.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.left.state != "BOS"))
+            h_in_r = bool(state.intake.right.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.right.state != "BOS"))
+
+            # --- Persistent Object-in-Hand Tracker (locks onto & follows the ACTUAL item + trajectory) ---
+            object_conceal_triggered = False
+            obj_tr = getattr(self, "object_tracker", None)
+            if obj_tr is not None and kps_f is not None and kcf_f is not None and not chest_only:
+                from object_tracker import draw_tracked_items
+
+                obj_upd = obj_tr.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    frame,
+                    bbox,
+                    kps_f,
+                    kcf_f,
+                    bag_box=state.intake.candidate_bag_box,
+                    yolo_item_box=yolo_item_box_work,
+                    yolo_item_side=yolo_item_side,
+                    hand_inside_l=h_in_l,
+                    hand_inside_r=h_in_r,
+                    shelf_polys=shelf_polys,
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
+                )
+                if obj_upd.holding_item:
+                    state.item_state.has_item = True
+                if obj_upd.placed_back:
+                    alert_feats["obj_placed_back"] = 1.0
+                if obj_upd.concealment is not None:
+                    object_conceal_triggered = True
+                    alert_feats["obj_tracked_conceal"] = 1.0
+                    alert_feats["obj_conceal_conf"] = float(obj_upd.concealment.confidence)
+                    alert_feats["obj_frames_tracked"] = float(obj_upd.concealment.frames_tracked)
+                if obj_upd.active_items or obj_upd.concealment is not None:
+                    draw_tracked_items(annotated, obj_upd.active_items, obj_upd.concealment)
+
             # --- Booster #2: Class-Agnostic Item-in-Hand Vanish Detector (catches non-COCO retail SKUs!) ---
             item_vanish_triggered = False
             iv_mon = getattr(self, "item_vanish", None)
@@ -1167,8 +1218,6 @@ class DetectorPosePipelineMixin:
                     min(rw, int(x2 * sx_hi)),
                     min(rh, int(y2 * sy_hi)),
                 )
-                h_in_l = bool(state.intake.left.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.left.state != "BOS"))
-                h_in_r = bool(state.intake.right.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.right.state != "BOS"))
                 vanish_ev = iv_mon.update(
                     cam_active_name,
                     tid,
@@ -1405,9 +1454,10 @@ class DetectorPosePipelineMixin:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (4 if (overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
+                and len(state.vlm_tube) >= (4 if (object_conceal_triggered or overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
                 and (
-                    item_vanish_triggered
+                    object_conceal_triggered
+                    or item_vanish_triggered
                     or departure_triggered
                     or overhead_triggered
                     or shelf_delta_triggered
@@ -1422,24 +1472,29 @@ class DetectorPosePipelineMixin:
                 )
             ):
                 rescue_trig = (
-                    "item_vanish_conceal"
-                    if item_vanish_triggered
+                    "object_tracked_conceal"
+                    if object_conceal_triggered
                     else (
-                        "departure_final_check"
-                        if departure_triggered
+                        "item_vanish_conceal"
+                        if item_vanish_triggered
                         else (
-                            "shelf_delta_conceal"
-                            if shelf_delta_triggered
+                            "departure_final_check"
+                            if departure_triggered
                             else (
-                                "overhead_conceal"
-                                if overhead_triggered
-                                else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                "shelf_delta_conceal"
+                                if shelf_delta_triggered
+                                else (
+                                    "overhead_conceal"
+                                    if overhead_triggered
+                                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                )
                             )
                         )
                     )
                 )
                 high_prio = bool(
-                    item_vanish_triggered
+                    object_conceal_triggered
+                    or item_vanish_triggered
                     or departure_triggered
                     or shelf_delta_triggered
                     or overhead_triggered

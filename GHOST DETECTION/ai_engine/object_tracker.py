@@ -1,0 +1,777 @@
+"""Persistent Object-in-Hand Tracker & Trajectory Concealment Detector (`object_tracker.py`).
+
+Instead of watching only the shopper's hands, this module acquires, locks onto, and tracks
+the ACTUAL OBJECT held in hand frame-by-frame (`TrackedItem` with persistent `item_id`,
+bounding box, appearance template, HSV color signature, and spatial trajectory):
+
+  1. Dual-Source Acquisition:
+     - YOLO box lock when the 256px retail object detector spots a COCO item near a hand.
+     - Class-agnostic visual object segmenter around the palm (filters out skin, background
+       ring, and person's torso clothing) to lock onto ANY non-COCO retail SKU (chocolate,
+       chips, cosmetics, cheese, cigarette pack, detergent, boxed item).
+  2. Frame-by-Frame Object Tracking (< 1.0 ms / person, pure OpenCV + NumPy):
+     - Normalized Cross-Correlation (`TM_CCOEFF_NORMED`) + HSV histogram matching follows
+       the object itself across frames, including seamless Left <-> Right hand transfers.
+  3. Physical Outcome Verification:
+     - Openly carried -> stays `HELD` (zero false alarm).
+     - Left behind on shelf/table (`_is_left_on_shelf_or_table`) -> `PLACED_BACK` (explicit veto!).
+     - Trajectory enters pocket/waist/coat/bag AND object physically vanishes from both hands
+       and shelf -> fires `ObjectConcealmentEvent` for Priority-0 Cloud VLM + local boost.
+  4. Live HUD Renderer (`draw_tracked_items`):
+     - Draws the locked object box (`ESYA #1`) and motion trail directly on live video.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import math
+import threading
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+
+BBox = Tuple[int, int, int, int]
+
+KP_L_ELBOW = 7
+KP_R_ELBOW = 8
+KP_L_WRIST = 9
+KP_R_WRIST = 10
+KP_L_HIP = 11
+KP_R_HIP = 12
+
+
+@dataclass
+class TrackedItem:
+    item_id: int
+    track_id: int
+    side: str  # "L" or "R"
+    bbox: BBox
+    template_gray: np.ndarray  # 24x24 float32
+    hsv_hist: np.ndarray       # 24-bin L2-normalized float32
+    source: str                # "yolo" or "visual"
+    created_ts: float
+    last_seen_ts: float
+    frames_tracked: int = 1
+    outside_frames: int = 0
+    last_outside_bbox: Optional[BBox] = None
+    last_outside_ts: float = -1e9
+    entered_zone: str = ""     # "", "pocket_waist", "torso_coat", "bag"
+    entered_ts: float = -1e9
+    missing_streak: int = 0
+    last_match_score: float = 1.0
+    state: str = "HELD"        # "HELD" | "ENTERING_CONCEAL" | "CONCEALED" | "PLACED_BACK"
+    path: Deque[Tuple[float, int, int]] = field(default_factory=lambda: deque(maxlen=24))
+
+
+@dataclass
+class ObjectConcealmentEvent:
+    item_id: int
+    track_id: int
+    target_zone: str
+    last_item_bbox: BBox
+    frames_tracked: int
+    confidence: float
+    source: str
+    path: List[Tuple[int, int]]
+
+
+@dataclass
+class ObjectTrackUpdate:
+    active_items: List[TrackedItem] = field(default_factory=list)
+    concealment: Optional[ObjectConcealmentEvent] = None
+    placed_back: bool = False
+    holding_item: bool = False
+
+
+def _clamp_box(box: BBox, fw: int, fh: int) -> Optional[BBox]:
+    x1, y1, x2, y2 = (int(round(v)) for v in box)
+    x1 = max(0, min(fw - 1, x1))
+    y1 = max(0, min(fh - 1, y1))
+    x2 = max(x1 + 1, min(fw, x2))
+    y2 = max(y1 + 1, min(fh, y2))
+    if (x2 - x1) < 8 or (y2 - y1) < 8:
+        return None
+    return (x1, y1, x2, y2)
+
+
+def _box_center(b: BBox) -> Tuple[int, int]:
+    return (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+
+
+def _project_palm(
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+    wrist_idx: int,
+    elbow_idx: int,
+    min_conf: float = 0.28,
+) -> Optional[Tuple[float, float]]:
+    if kps is None or confs is None or len(kps) <= wrist_idx or len(confs) <= wrist_idx:
+        return None
+    if float(confs[wrist_idx]) < min_conf:
+        return None
+    wx, wy = float(kps[wrist_idx][0]), float(kps[wrist_idx][1])
+    if wx <= 1.0 or wy <= 1.0:
+        return None
+    if len(kps) > elbow_idx and len(confs) > elbow_idx and float(confs[elbow_idx]) >= min_conf:
+        ex, ey = float(kps[elbow_idx][0]), float(kps[elbow_idx][1])
+        if ex > 1.0 and ey > 1.0:
+            vx, vy = wx - ex, wy - ey
+            flen = math.hypot(vx, vy)
+            if 5.0 <= flen <= 280.0:
+                return wx + 0.28 * vx, wy + 0.28 * vy
+    return wx, wy
+
+
+def _extract_torso_bgr(frame: np.ndarray, person_bbox: BBox) -> Optional[np.ndarray]:
+    fh, fw = frame.shape[:2]
+    x1, y1, x2, y2 = person_bbox
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    tx1 = max(0, min(fw - 1, int(x1 + bw * 0.28)))
+    tx2 = max(tx1 + 1, min(fw, int(x2 - bw * 0.28)))
+    ty1 = max(0, min(fh - 1, int(y1 + bh * 0.24)))
+    ty2 = max(ty1 + 1, min(fh, int(y1 + bh * 0.56)))
+    patch = frame[ty1:ty2, tx1:tx2]
+    if patch.size == 0:
+        return None
+    return np.median(patch.reshape(-1, 3), axis=0).astype(np.float32)
+
+
+def _extract_template_and_hist(frame: np.ndarray, bbox: BBox) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    fh, fw = frame.shape[:2]
+    cb = _clamp_box(bbox, fw, fh)
+    if cb is None:
+        return None
+    x1, y1, x2, y2 = cb
+    patch = frame[y1:y2, x1:x2]
+    if patch.size == 0:
+        return None
+    small = cv2.resize(patch, (24, 24), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).reshape(-1)
+    s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).reshape(-1)
+    vec = np.concatenate([h_hist, s_hist]).astype(np.float32)
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-6:
+        vec /= norm
+    return gray, vec
+
+
+def _hsv_cosine(a: np.ndarray, b: np.ndarray) -> float:
+    na = float(np.linalg.norm(a))
+    nb = float(np.linalg.norm(b))
+    if na < 1e-6 or nb < 1e-6:
+        return 0.0
+    return float(np.clip(float(np.dot(a, b)) / (na * nb), 0.0, 1.0))
+
+
+def segment_held_object_bbox(
+    frame: np.ndarray,
+    palm_x: float,
+    palm_y: float,
+    palm_size: int,
+    torso_bgr: Optional[np.ndarray] = None,
+) -> Optional[Tuple[BBox, float]]:
+    """Segment the tight bounding box of ANY non-skin, non-background object held in the palm.
+
+    Works on non-COCO retail items (snacks, chocolate, cosmetics, packets, small boxes).
+    Returns `(bbox_in_frame, confidence)` or `None` if the palm appears bare/empty.
+    """
+    if frame is None or getattr(frame, "size", 0) == 0 or frame.ndim != 3:
+        return None
+    fh, fw = frame.shape[:2]
+    sz = max(20, min(80, int(palm_size)))
+    roi_half = max(16, int(round(sz * 0.95)))
+    cx, cy = int(round(palm_x)), int(round(palm_y))
+
+    rx1, ry1 = max(0, cx - roi_half), max(0, cy - roi_half)
+    rx2, ry2 = min(fw, cx + roi_half), min(fh, cy + roi_half)
+    rw, rh = rx2 - rx1, ry2 - ry1
+    if rw < 18 or rh < 18:
+        return None
+
+    roi = frame[ry1:ry2, rx1:rx2]
+    # Compute immediate border background color around the hand ROI
+    border_pixels = np.concatenate([
+        roi[0:3, :, :].reshape(-1, 3),
+        roi[-3:, :, :].reshape(-1, 3),
+        roi[:, 0:3, :].reshape(-1, 3),
+        roi[:, -3:, :].reshape(-1, 3),
+    ], axis=0).astype(np.float32)
+    bg_med = np.median(border_pixels, axis=0)
+
+    # 1) Mask out human skin (YCrCb)
+    ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+    cr, cb = ycrcb[:, :, 1], ycrcb[:, :, 2]
+    is_skin = (cr >= 133) & (cr <= 173) & (cb >= 77) & (cb <= 127)
+
+    # 2) Foreground pixels distinctly different from surrounding wall/shelf border
+    roi_f = roi.astype(np.float32)
+    bg_diff = np.linalg.norm(roi_f - bg_med[None, None, :], axis=2)
+    fg = (~is_skin) & (bg_diff >= 34.0)
+
+    # 3) Also suppress pixels matching the shopper's own shirt/jacket color (prevents sleeve false locks)
+    if torso_bgr is not None:
+        t_diff = np.linalg.norm(roi_f - torso_bgr[None, None, :], axis=2)
+        fg = fg & (t_diff >= 24.0)
+
+    mask = (fg.astype(np.uint8)) * 255
+    kern = np.ones((3, 3), dtype=np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kern)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kern)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    # Local palm center inside ROI
+    lcx, lcy = cx - rx1, cy - ry1
+    palm_reach = max(10.0, 0.52 * sz)
+    roi_area = float(rw * rh)
+
+    best_box: Optional[BBox] = None
+    best_score = 0.0
+    for cnt in contours:
+        area = float(cv2.contourArea(cnt))
+        frac = area / max(1.0, roi_area)
+        if frac < 0.045 or frac > 0.72:
+            continue
+        bx, by, bw_c, bh_c = cv2.boundingRect(cnt)
+        if bw_c < 8 or bh_c < 8:
+            continue
+        aspect = max(bw_c, bh_c) / float(max(1, min(bw_c, bh_c)))
+        if aspect > 4.8:
+            continue
+        # Object must touch or sit right inside the palm grasp radius
+        dx = max(bx - lcx, 0, lcx - (bx + bw_c))
+        dy = max(by - lcy, 0, lcy - (by + bh_c))
+        if math.hypot(dx, dy) > palm_reach:
+            continue
+        # Score by solid fill + contrast + printed edge density inside the segmented box
+        patch_g = cv2.cvtColor(roi[by:by + bh_c, bx:bx + bw_c], cv2.COLOR_BGR2GRAY)
+        gx = cv2.Sobel(patch_g, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(patch_g, cv2.CV_32F, 0, 1, ksize=3)
+        edge_d = float(np.mean(cv2.magnitude(gx, gy) > 38.0))
+        fill = area / float(max(1, bw_c * bh_c))
+        c_contrast = float(np.mean(bg_diff[by:by + bh_c, bx:bx + bw_c])) / 110.0
+        score = min(0.98, 0.42 * min(1.0, c_contrast) + 0.33 * min(1.0, edge_d * 1.8) + 0.25 * min(1.0, fill * 1.25))
+        if score > best_score:
+            best_score = score
+            best_box = (rx1 + bx, ry1 + by, rx1 + bx + bw_c, ry1 + by + bh_c)
+
+    if best_box is None or best_score < 0.44:
+        return None
+    return best_box, round(best_score, 3)
+
+
+def _match_item_in_window(
+    frame: np.ndarray,
+    item: TrackedItem,
+    center_xy: Tuple[float, float],
+    search_half: int,
+) -> Tuple[Optional[BBox], float]:
+    """Fast NCC template + HSV histogram re-localization of `item` inside a local search window."""
+    fh, fw = frame.shape[:2]
+    iw = max(10, item.bbox[2] - item.bbox[0])
+    ih = max(10, item.bbox[3] - item.bbox[1])
+    cx, cy = int(round(center_xy[0])), int(round(center_xy[1]))
+    rad = max(int(search_half), max(iw, ih) // 2 + 10)
+
+    sx1, sy1 = max(0, cx - rad), max(0, cy - rad)
+    sx2, sy2 = min(fw, cx + rad), min(fh, cy + rad)
+    sw, sh = sx2 - sx1, sy2 - sy1
+    if sw < iw + 2 or sh < ih + 2:
+        return None, 0.0
+
+    win = frame[sy1:sy2, sx1:sx2]
+    # Scale window & template down so template size is 24x24 -> sub-millisecond TM_CCOEFF_NORMED
+    scale_x = 24.0 / float(iw)
+    scale_y = 24.0 / float(ih)
+    tw_s = max(25, int(round(sw * scale_x)))
+    th_s = max(25, int(round(sh * scale_y)))
+    if tw_s > 160 or th_s > 160:
+        return None, 0.0
+
+    win_s = cv2.resize(win, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+    win_g = cv2.cvtColor(win_s, cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+    # Guard against flat/zero-variance template or window
+    if float(np.std(item.template_gray)) < 4.0 or float(np.std(win_g)) < 3.0:
+        # Fall back to direct HSV check at expected center
+        cand_box = _clamp_box((cx - iw // 2, cy - ih // 2, cx + iw // 2, cy + ih // 2), fw, fh)
+        if cand_box is None:
+            return None, 0.0
+        th_pair = _extract_template_and_hist(frame, cand_box)
+        if th_pair is None:
+            return None, 0.0
+        hsim = _hsv_cosine(item.hsv_hist, th_pair[1])
+        return (cand_box, round(hsim * 0.85, 3)) if hsim >= 0.65 else (None, round(hsim * 0.5, 3))
+
+    res = cv2.matchTemplate(win_g, item.template_gray, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, max_loc = cv2.minMaxLoc(res)
+    ncc = float(max_val)
+    if not math.isfinite(ncc) or ncc < 0.28:
+        return None, max(0.0, ncc)
+
+    gx1 = sx1 + int(round(max_loc[0] / scale_x))
+    gy1 = sy1 + int(round(max_loc[1] / scale_y))
+    cand_box = _clamp_box((gx1, gy1, gx1 + iw, gy1 + ih), fw, fh)
+    if cand_box is None:
+        return None, 0.0
+
+    th_pair = _extract_template_and_hist(frame, cand_box)
+    if th_pair is None:
+        return None, 0.0
+    hsim = _hsv_cosine(item.hsv_hist, th_pair[1])
+    if hsim < 0.48:
+        return None, round(0.4 * ncc + 0.6 * hsim, 3)
+
+    combined = 0.58 * max(0.0, ncc) + 0.42 * hsim
+    return cand_box, round(combined, 3)
+
+
+def _classify_item_zone(
+    cx: float,
+    cy: float,
+    person_bbox: BBox,
+    bag_box: Optional[BBox],
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+) -> str:
+    """Return which concealment zone contains the object center `(cx, cy)`, or '' if outside."""
+    if bag_box is not None:
+        bx1, by1, bx2, by2 = bag_box
+        pad_x = max(8, int((bx2 - bx1) * 0.16))
+        pad_y = max(8, int((by2 - by1) * 0.16))
+        if (bx1 - pad_x) <= cx <= (bx2 + pad_x) and (by1 - pad_y) <= cy <= (by2 + pad_y):
+            return "bag"
+
+    x1, y1, x2, y2 = person_bbox
+    bw, bh = max(1.0, float(x2 - x1)), max(1.0, float(y2 - y1))
+
+    hip_ys: List[float] = []
+    if kps is not None and confs is not None and len(confs) > KP_R_HIP:
+        for idx in (KP_L_HIP, KP_R_HIP):
+            if float(confs[idx]) >= 0.30 and float(kps[idx][1]) > 1.0:
+                hip_ys.append(float(kps[idx][1]))
+    hip_y = float(np.mean(hip_ys)) if hip_ys else (y1 + 0.56 * bh)
+
+    # Pocket / waist band
+    if (x1 + 0.08 * bw) <= cx <= (x2 - 0.08 * bw) and (hip_y - 0.10 * bh) <= cy <= min(y2, hip_y + 0.28 * bh):
+        return "pocket_waist"
+    # Upper torso / jacket / hoodie interior
+    if (x1 + 0.12 * bw) <= cx <= (x2 - 0.12 * bw) and (y1 + 0.20 * bh) <= cy < (hip_y - 0.06 * bh):
+        return "torso_coat"
+    return ""
+
+
+class ObjectInHandTracker:
+    """Tracks actual objects in shoppers' hands across frames and detects object concealment."""
+
+    def __init__(
+        self,
+        *,
+        match_keep_thr: float = 0.50,
+        placed_back_thr: float = 0.56,
+        min_outside_frames: int = 2,
+        vanish_frames_required: int = 2,
+        cooldown_sec: float = 4.0,
+    ) -> None:
+        self.match_keep_thr = float(match_keep_thr)
+        self.placed_back_thr = float(placed_back_thr)
+        self.min_outside_frames = max(1, int(min_outside_frames))
+        self.vanish_frames_required = max(1, int(vanish_frames_required))
+        self.cooldown_sec = float(cooldown_sec)
+        self._lock = threading.Lock()
+        self._next_item_id: int = 1
+        # (camera, track_id) -> list of active TrackedItem (up to 2, one per hand)
+        self._items: Dict[Tuple[str, int], List[TrackedItem]] = {}
+        # Pending visual candidate before locking (requires 2 consistent frames so 1 noisy frame never locks)
+        self._candidates: Dict[Tuple[str, int, str], Tuple[float, int, BBox, np.ndarray]] = {}
+        self._last_fired: Dict[Tuple[str, int], float] = {}
+
+    def _new_id(self) -> int:
+        iid = self._next_item_id
+        self._next_item_id += 1
+        return iid
+
+    def _check_left_behind(
+        self,
+        frame: np.ndarray,
+        item: TrackedItem,
+        palm_l: Optional[Tuple[float, float]],
+        palm_r: Optional[Tuple[float, float]],
+        person_bbox: BBox,
+    ) -> bool:
+        """True if the object is still sitting at its previous outside/shelf spot while hands moved away."""
+        if item.last_outside_bbox is None:
+            return False
+        ocx, ocy = _box_center(item.last_outside_bbox)
+        iw = max(14, item.last_outside_bbox[2] - item.last_outside_bbox[0])
+        ih = max(14, item.last_outside_bbox[3] - item.last_outside_bbox[1])
+        # Hands must have moved away from the outside spot
+        min_away = max(18.0, 0.75 * max(iw, ih))
+        for palm in (palm_l, palm_r):
+            if palm is not None and math.hypot(palm[0] - ocx, palm[1] - ocy) < min_away:
+                return False
+        # And the spot itself must not be inside the person's current body
+        px1, py1, px2, py2 = person_bbox
+        if px1 <= ocx <= px2 and py1 <= ocy <= py2:
+            return False
+        _, score = _match_item_in_window(frame, item, (float(ocx), float(ocy)), max(iw, ih) // 2 + 12)
+        return score >= self.placed_back_thr
+
+    def update(
+        self,
+        camera_name: str,
+        track_id: int,
+        now: float,
+        frame: np.ndarray,
+        person_bbox: BBox,
+        kps: Optional[np.ndarray],
+        confs: Optional[np.ndarray],
+        *,
+        bag_box: Optional[BBox] = None,
+        yolo_item_box: Optional[BBox] = None,
+        yolo_item_side: str = "R",
+        hand_inside_l: bool = False,
+        hand_inside_r: bool = False,
+        shelf_polys: Sequence[np.ndarray] = (),
+        eligible: bool = True,
+    ) -> ObjectTrackUpdate:
+        """Update tracked objects for one person on the current frame and check concealment."""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return ObjectTrackUpdate()
+        cam = str(camera_name or "Kamera 1")
+        tid = int(track_id)
+        key = (cam, tid)
+        fh, fw = frame.shape[:2]
+        bw = max(20, person_bbox[2] - person_bbox[0])
+        bh = max(24, person_bbox[3] - person_bbox[1])
+        palm_sz = max(22, min(72, int(round(bh * 0.16))))
+
+        palm_l = _project_palm(kps, confs, KP_L_WRIST, KP_L_ELBOW)
+        palm_r = _project_palm(kps, confs, KP_R_WRIST, KP_R_ELBOW)
+        palms = {"L": palm_l, "R": palm_r}
+        hand_inside = {"L": bool(hand_inside_l), "R": bool(hand_inside_r)}
+        torso_bgr = _extract_torso_bgr(frame, person_bbox)
+
+        concealment_ev: Optional[ObjectConcealmentEvent] = None
+        placed_back_flag = False
+
+        with self._lock:
+            items = self._items.setdefault(key, [])
+            # Clock rewind reset (Test Lab replay / reconnect)
+            if items and any(now < it.last_seen_ts for it in items):
+                items.clear()
+
+            # 1) Track EVERY existing locked object first
+            surviving: List[TrackedItem] = []
+            occupied_sides: set[str] = set()
+            for it in items:
+                if (now - it.last_seen_ts) > 6.0:
+                    continue
+
+                cur_palm = palms.get(it.side)
+                other_side = "R" if it.side == "L" else "L"
+                other_palm = palms.get(other_side)
+                last_cx, last_cy = _box_center(it.bbox)
+                iw = max(12, it.bbox[2] - it.bbox[0])
+                ih = max(12, it.bbox[3] - it.bbox[1])
+                search_r = max(28, int(max(iw, ih) * 1.45), int(0.18 * max(bw, bh)))
+
+                matched_box: Optional[BBox] = None
+                matched_score = 0.0
+                matched_side = it.side
+
+                # Search around the carrying hand first, then last object position, then opposite hand (transfer!)
+                search_targets: List[Tuple[str, Tuple[float, float]]] = []
+                if cur_palm is not None:
+                    search_targets.append((it.side, cur_palm))
+                search_targets.append((it.side, (float(last_cx), float(last_cy))))
+                if other_palm is not None:
+                    search_targets.append((other_side, other_palm))
+
+                for cand_side, center_pt in search_targets:
+                    bx, sc = _match_item_in_window(frame, it, center_pt, search_r)
+                    if bx is not None and sc > matched_score:
+                        matched_box, matched_score, matched_side = bx, sc, cand_side
+                    if matched_score >= 0.72:
+                        break
+
+                if matched_box is not None and matched_score >= self.match_keep_thr:
+                    mcx, mcy = _box_center(matched_box)
+                    zone = _classify_item_zone(float(mcx), float(mcy), person_bbox, bag_box, kps, confs)
+                    # Physical detach check: if the object is still sitting clearly OUTSIDE the shopper's body
+                    # while BOTH hands have moved away from it, the shopper placed it back on the shelf/table!
+                    detach_r = max(46.0, 1.45 * float(max(iw, ih)), 0.34 * float(bw))
+                    has_any_palm = (palm_l is not None) or (palm_r is not None)
+                    both_hands_away = has_any_palm and all(
+                        (p is None or math.hypot(p[0] - mcx, p[1] - mcy) > detach_r)
+                        for p in (palm_l, palm_r)
+                    )
+                    px1_p, py1_p, px2_p, py2_p = person_bbox
+                    outside_body = not (px1_p <= mcx <= px2_p and py1_p <= mcy <= py2_p)
+                    if not zone and outside_body and both_hands_away:
+                        it.state = "PLACED_BACK"
+                        placed_back_flag = True
+                        continue
+
+                    it.bbox = matched_box
+                    it.side = matched_side
+                    it.last_seen_ts = now
+                    it.frames_tracked += 1
+                    it.missing_streak = 0
+                    it.last_match_score = matched_score
+                    it.path.append((now, mcx, mcy))
+
+                    # Gently blend template appearance while clearly matched outside occlusion
+                    if matched_score >= 0.68:
+                        th_new = _extract_template_and_hist(frame, matched_box)
+                        if th_new is not None:
+                            it.template_gray = (0.85 * it.template_gray + 0.15 * th_new[0]).astype(np.float32)
+                            blended_h = 0.85 * it.hsv_hist + 0.15 * th_new[1]
+                            nh = float(np.linalg.norm(blended_h))
+                            if nh > 1e-6:
+                                it.hsv_hist = (blended_h / nh).astype(np.float32)
+
+                    if zone or hand_inside.get(it.side, False):
+                        it.entered_zone = zone or ("bag" if bag_box is not None else "pocket_waist")
+                        it.entered_ts = now
+                        it.state = "ENTERING_CONCEAL"
+                    else:
+                        # Check if item moved into a drawn shelf polygon (kept as outside reference)
+                        it.outside_frames += 1
+                        it.last_outside_bbox = matched_box
+                        it.last_outside_ts = now
+                        it.state = "HELD"
+                        # If clearly outside again for > 1.2s after touching torso, clear old conceal arm
+                        if it.entered_zone and (now - it.entered_ts) > 1.2:
+                            it.entered_zone = ""
+                    occupied_sides.add(it.side)
+                    surviving.append(it)
+                    continue
+
+                # Object was NOT matched on this frame!
+                # Check if the carrying hand itself is currently inside a concealment zone
+                c_palm = palms.get(it.side)
+                if c_palm is not None:
+                    p_zone = _classify_item_zone(c_palm[0], c_palm[1], person_bbox, bag_box, kps, confs)
+                    if p_zone or hand_inside.get(it.side, False):
+                        it.entered_zone = p_zone or it.entered_zone or ("bag" if bag_box is not None else "pocket_waist")
+                        it.entered_ts = now
+                        it.state = "ENTERING_CONCEAL"
+                elif hand_inside.get(it.side, False):
+                    it.entered_zone = it.entered_zone or ("bag" if bag_box is not None else "pocket_waist")
+                    it.entered_ts = now
+
+                it.missing_streak += 1
+
+                # CRITICAL FALSE-ALARM GUARD: Did the person simply put the item back on the shelf/table?
+                if self._check_left_behind(frame, it, palm_l, palm_r, person_bbox):
+                    it.state = "PLACED_BACK"
+                    placed_back_flag = True
+                    continue  # cleanly retire item — zero alarm!
+
+                # Also veto if item's last seen position was directly inside a drawn shelf polygon & never entered body
+                if not it.entered_zone and shelf_polys and it.last_outside_bbox is not None:
+                    scx, scy = _box_center(it.last_outside_bbox)
+                    if any(len(sp) >= 3 and cv2.pointPolygonTest(sp, (float(scx), float(scy)), False) >= 0 for sp in shelf_polys):
+                        if it.missing_streak >= self.vanish_frames_required:
+                            placed_back_flag = True
+                            continue
+
+                # Check physical concealment verdict!
+                entered_recently = bool(it.entered_zone) and 0.0 <= (now - it.entered_ts) <= 3.8
+                if (
+                    eligible
+                    and entered_recently
+                    and it.outside_frames >= self.min_outside_frames
+                    and it.missing_streak >= self.vanish_frames_required
+                ):
+                    last_f = self._last_fired.get(key, -1e9)
+                    if (now - last_f) >= self.cooldown_sec:
+                        self._last_fired[key] = now
+                        it.state = "CONCEALED"
+                        base_c = 0.86 if it.source == "yolo" else 0.78
+                        bonus = min(0.11, 0.02 * max(0, it.outside_frames - 2))
+                        ev = ObjectConcealmentEvent(
+                            item_id=it.item_id,
+                            track_id=tid,
+                            target_zone=it.entered_zone,
+                            last_item_bbox=it.bbox,
+                            frames_tracked=it.frames_tracked,
+                            confidence=round(min(0.98, base_c + bonus), 3),
+                            source=it.source,
+                            path=[(px, py) for _, px, py in it.path],
+                        )
+                        if concealment_ev is None or ev.confidence > concealment_ev.confidence:
+                            concealment_ev = ev
+                    continue  # item concealed & reported; retire so Episode #2 starts fresh!
+
+                # Keep briefly while occluded (up to 4 frames) in case item reappears
+                if it.missing_streak <= 4:
+                    surviving.append(it)
+
+            # 2) Acquire NEW object from YOLO detection box (highest priority!)
+            if eligible and yolo_item_box is not None and len(surviving) < 2:
+                cb = _clamp_box(yolo_item_box, fw, fh)
+                if cb is not None:
+                    ycx, ycy = _box_center(cb)
+                    z_now = _classify_item_zone(float(ycx), float(ycy), person_bbox, bag_box, kps, confs)
+                    # Only lock a fresh object OUTSIDE concealment zones (never lock an item pulled out of own pocket)
+                    if not z_now:
+                        already = any(
+                            math.hypot(_box_center(it.bbox)[0] - ycx, _box_center(it.bbox)[1] - ycy) < max(20.0, 0.5 * max(cb[2] - cb[0], cb[3] - cb[1]))
+                            for it in surviving
+                        )
+                        if not already:
+                            th_pair = _extract_template_and_hist(frame, cb)
+                            if th_pair is not None:
+                                side = "L" if str(yolo_item_side).upper().startswith("L") else "R"
+                                new_it = TrackedItem(
+                                    item_id=self._new_id(),
+                                    track_id=tid,
+                                    side=side,
+                                    bbox=cb,
+                                    template_gray=th_pair[0],
+                                    hsv_hist=th_pair[1],
+                                    source="yolo",
+                                    created_ts=now,
+                                    last_seen_ts=now,
+                                    frames_tracked=2,
+                                    outside_frames=2,
+                                    last_outside_bbox=cb,
+                                    last_outside_ts=now,
+                                )
+                                new_it.path.append((now, ycx, ycy))
+                                surviving.append(new_it)
+                                occupied_sides.add(side)
+
+            # 3) Acquire NEW object via class-agnostic palm segmenter (catches non-COCO snacks/cosmetics/boxes!)
+            if eligible and len(surviving) < 2:
+                for side in ("L", "R"):
+                    if side in occupied_sides or hand_inside.get(side, False):
+                        continue
+                    palm = palms.get(side)
+                    if palm is None:
+                        continue
+                    # Only acquire new objects when hand is OUTSIDE concealment zones (prevents own-pocket lock)
+                    if _classify_item_zone(palm[0], palm[1], person_bbox, bag_box, kps, confs):
+                        self._candidates.pop((cam, tid, side), None)
+                        continue
+                    seg = segment_held_object_bbox(frame, palm[0], palm[1], palm_sz, torso_bgr=torso_bgr)
+                    ckey = (cam, tid, side)
+                    if seg is None:
+                        prev_c = self._candidates.get(ckey)
+                        if prev_c is not None and (now - prev_c[0]) > 1.0:
+                            self._candidates.pop(ckey, None)
+                        continue
+                    sbox, _ = seg
+                    th_pair = _extract_template_and_hist(frame, sbox)
+                    if th_pair is None:
+                        continue
+                    prev_c = self._candidates.get(ckey)
+                    if prev_c is not None and 0.0 <= (now - prev_c[0]) <= 1.2 and _hsv_cosine(prev_c[3], th_pair[1]) >= 0.62:
+                        streak = prev_c[1] + 1
+                    else:
+                        streak = 1
+                    self._candidates[ckey] = (now, streak, sbox, th_pair[1])
+                    if streak >= 2:
+                        scx, scy = _box_center(sbox)
+                        new_it = TrackedItem(
+                            item_id=self._new_id(),
+                            track_id=tid,
+                            side=side,
+                            bbox=sbox,
+                            template_gray=th_pair[0],
+                            hsv_hist=th_pair[1],
+                            source="visual",
+                            created_ts=now,
+                            last_seen_ts=now,
+                            frames_tracked=streak,
+                            outside_frames=streak,
+                            last_outside_bbox=sbox,
+                            last_outside_ts=now,
+                        )
+                        new_it.path.append((now, scx, scy))
+                        surviving.append(new_it)
+                        occupied_sides.add(side)
+                        self._candidates.pop(ckey, None)
+
+            self._items[key] = surviving
+            # Prune stale tracks cleanly
+            if len(self._items) > 160:
+                stale_k = [k for k, v in self._items.items() if not v or all((now - it.last_seen_ts) > 20.0 for it in v)]
+                for k in stale_k:
+                    self._items.pop(k, None)
+
+            active_snapshot = list(surviving)
+
+        return ObjectTrackUpdate(
+            active_items=active_snapshot,
+            concealment=concealment_ev,
+            placed_back=placed_back_flag,
+            holding_item=bool(active_snapshot),
+        )
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        cam = str(camera_name or "Kamera 1")
+        with self._lock:
+            self._items.pop((cam, int(tid)), None)
+            self._candidates.pop((cam, int(tid), "L"), None)
+            self._candidates.pop((cam, int(tid), "R"), None)
+            self._last_fired.pop((cam, int(tid)), None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._candidates.clear()
+            self._last_fired.clear()
+
+
+def draw_tracked_items(
+    annotated: np.ndarray,
+    items: Sequence[TrackedItem],
+    concealment: Optional[ObjectConcealmentEvent] = None,
+) -> None:
+    """Draw tracked object bounding boxes (`ESYA #1`) and motion trails on the live preview."""
+    if annotated is None or annotated.size == 0:
+        return
+    fh, fw = annotated.shape[:2]
+
+    for it in items:
+        x1, y1, x2, y2 = it.bbox
+        x1, y1 = max(0, min(fw - 1, x1)), max(0, min(fh - 1, y1))
+        x2, y2 = max(x1 + 1, min(fw, x2)), max(y1 + 1, min(fh, y2))
+        col = (0, 145, 255) if it.state == "ENTERING_CONCEAL" else (0, 225, 255)
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+
+        # Draw item center trajectory trail
+        pts = [(px, py) for _, px, py in it.path]
+        for j in range(1, len(pts)):
+            cv2.line(annotated, pts[j - 1], pts[j], col, 2, cv2.LINE_AA)
+        if pts:
+            cv2.circle(annotated, pts[-1], 3, (255, 255, 255), -1, cv2.LINE_AA)
+
+        tag = f"ESYA #{it.item_id}" if it.source == "visual" else f"URUN #{it.item_id}"
+        (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        by1 = max(2, y1 - th - 6)
+        cv2.rectangle(annotated, (x1, by1), (min(fw - 2, x1 + tw + 8), by1 + th + 5), col, -1)
+        cv2.putText(annotated, tag, (x1 + 4, by1 + th + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (12, 12, 12), 1, cv2.LINE_AA)
+
+    if concealment is not None:
+        x1, y1, x2, y2 = concealment.last_item_bbox
+        x1, y1 = max(0, min(fw - 1, x1)), max(0, min(fh - 1, y1))
+        x2, y2 = max(x1 + 1, min(fw, x2)), max(y1 + 1, min(fh, y2))
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), (40, 40, 255), 2, cv2.LINE_AA)
+        pts = concealment.path
+        for j in range(1, len(pts)):
+            cv2.line(annotated, pts[j - 1], pts[j], (40, 40, 255), 2, cv2.LINE_AA)
+        tag = f"ESYA #{concealment.item_id} GIZLENDI!"
+        (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+        by1 = max(2, y1 - th - 6)
+        cv2.rectangle(annotated, (x1, by1), (min(fw - 2, x1 + tw + 8), by1 + th + 5), (30, 30, 230), -1)
+        cv2.putText(annotated, tag, (x1 + 4, by1 + th + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA)
