@@ -17,7 +17,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import numpy as np
 
 from active_learning import CameraQualityMonitor
-from alert_decision import ActWatch, PersistentCue, SustainedScore
+from alert_decision import ActWatch, EpisodeStateMachine, PersistentCue, SustainedScore
 from behavior_analyzer import PersonBehaviorTrack
 from body_intake_rule import BodyIntakeState, InsertionTracker, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
@@ -217,6 +217,7 @@ class PersonTrackState:
     sustained: SustainedScore = field(default_factory=SustainedScore)
     persistent: PersistentCue = field(default_factory=PersistentCue)
     acts: ActWatch = field(default_factory=ActWatch)
+    episode: EpisodeStateMachine = field(default_factory=EpisodeStateMachine)
     tube_eval_countdown: int = 0
     hand_origin: str = ""
     quiet_frames: int = 0

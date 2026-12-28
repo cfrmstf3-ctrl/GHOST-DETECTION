@@ -58,6 +58,7 @@ from alert_decision import (
     alert_level,
     covered_share,
     effective_mm_threshold,
+    format_episode_reason,
     hands_matter,
     held_back,
     insertion_confirmed,
@@ -68,6 +69,7 @@ from alert_decision import (
     select_trigger,
     sustained_evidence,
     temporal_confirm,
+    visual_thresholds,
 )
 from camera_adapter import LegacyCameraAdapter, restart_engine
 from clip_ai import BEFORE_SEC, CONFIRMED, HARMLESS, Check, ClipChecks, find_folder
@@ -266,7 +268,13 @@ class ShopliftingDetector:
         self._lost_tracks: Dict[int, PersonTrackState] = {}
         from distant_cctv import MainStreamHDGrabber, MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
         from enterprise_scale import PriorityCameraScheduler
-        from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
+        from multi_thief import (
+            ActiveThiefTracker,
+            ConcurrentVLMDispatcher,
+            CrossCameraTracker,
+            ShelfSweepTracker,
+            TeamBehaviorDetector,
+        )
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
             url=str(getattr(config, "cloud_vlm_url", "") or ""),
@@ -283,8 +291,11 @@ class ShopliftingDetector:
         self._seen_visitors_today: set[Tuple[str, int]] = set()
         self._vlm_rescue_inflight: set[int] = set()
         self._vlm_rescue_lock = threading.Lock()
+        self._vlm_dispatcher = ConcurrentVLMDispatcher(max_workers=6, max_queued=16)
         self._camera_vlm_rescue_ts: Dict[str, float] = {}
         self._camera_last_alert_tid: Dict[str, int] = {}
+        self._camera_recent_alarms: Dict[str, List[Tuple[float, Optional[int], Optional[Tuple[int, int, int, int]]]]] = {}
+        self._frame_co_present: Dict[str, set[int]] = {}
         self._team_vlm_inflight: set[Tuple[str, int, int, str]] = set()
         self.active_thieves = ActiveThiefTracker(window_sec=25.0)
         self.shelf_sweep = ShelfSweepTracker()
@@ -1052,14 +1063,35 @@ class ShopliftingDetector:
         return max(0.38, min(0.90, base + self.calibrator.get_threshold_offset(self._active_camera_name)))
 
     def _camera_paced_level(
-        self, level: str, now: float, trigger: str = "", merge_sec: Optional[float] = None, cam: str = "",
+        self,
+        level: str,
+        now: float,
+        trigger: str = "",
+        merge_sec: Optional[float] = None,
+        cam: str = "",
+        *,
+        track_id: Optional[int] = None,
+        bbox: Optional[Tuple[int, int, int, int]] = None,
+        next_episode: bool = False,
     ) -> Optional[str]:
-        """Per-camera pacing; None means the alert merges into the previous one (alert_decision.CameraPacer)."""
+        """Per-camera pacing with spatial multi-thief separation and consecutive-episode bypass."""
         cam = cam or self._active_camera_name or self.config.camera_name
-        pacer = CameraPacer(times=self._camera_alert_times)
+        recent_alarms = getattr(self, "_camera_recent_alarms", None)
+        if recent_alarms is None:
+            recent_alarms = {}
+            self._camera_recent_alarms = recent_alarms
+        pacer = CameraPacer(times=self._camera_alert_times, recent_alarms=recent_alarms)
         if trigger == INSERT_TRIGGER:
             pacer.alarm_gap_sec = INSERT_GAP_SEC
-        return pacer.pace(cam, level, now, merge_sec)
+        return pacer.pace(
+            cam,
+            level,
+            now,
+            merge_sec,
+            track_id=track_id,
+            bbox=bbox,
+            next_episode=next_episode,
+        )
 
     def _merge_window(self, state: PersonTrackState, moment: bool, cam: str = "") -> Optional[float]:
         """How soon after the last alert on this camera this person may be reported; None = the usual time."""
@@ -1248,6 +1280,9 @@ class ShopliftingDetector:
             self._report(check.person, check.held, check.at)
         self._temporal_worker.stop(timeout=1.5)
         self._io_worker.stop(timeout=1.5)
+        vlm_disp = getattr(self, "_vlm_dispatcher", None)
+        if vlm_disp is not None:
+            vlm_disp.shutdown(wait=False)
         for slot in self.slots:
             slot.camera.stop()
         self.slots = []
@@ -3195,11 +3230,24 @@ class ShopliftingDetector:
         level = alert_level(trigger, alert["calib_features"], held.inp.conf_t)
         if alert.get("check") is not None and alert["check"].verdict == CONFIRMED:
             level = "alarm"  # the rules saw it, and the AI that watched the whole clip as well
+        next_ep = bool(
+            state.episode.is_consecutive_episode(now)
+            or (state.acts.over and state.acts.last > 0.0 and (now - state.acts.last) >= REARM_GAP_SEC)
+        )
         window = self._merge_window(state, held.moment, cam)
         if 0.0 <= now - state.silenced_at < (INSERT_MERGE_SEC if level == "alarm" else window or CAMERA_ALERT_MERGE_SEC):
             level = None  # still the movement that was compared and dropped a moment ago
         else:
-            level = self._camera_paced_level(level, now, trigger, window, cam)
+            level = self._camera_paced_level(
+                level,
+                now,
+                trigger,
+                window,
+                cam,
+                track_id=int(state.track_id),
+                bbox=alert.get("bbox"),
+                next_episode=next_ep,
+            )
         state.acts.reported(now)
         if level is not None or held.moment:  # merged: the video of the alert just before shows the hand going in
             state.insertion.reported(now, 2 if level == "alarm" or trigger == INSERT_TRIGGER else 1)
@@ -3208,6 +3256,15 @@ class ShopliftingDetector:
         if level == "alarm":
             state.last_alarm_time = now
         if level is not None:
+            # Slice vlm_tube to the current episode BEFORE advancing episode_start_ts
+            raw_vlm_tube = alert.get("vlm_tube")
+            if raw_vlm_tube is not None and state.episode.episode_num >= 1:
+                sliced_vlm = state.episode.slice_vlm_frames(raw_vlm_tube, getattr(state, "pinned_shelf_vlm_frame", None))
+                if len(sliced_vlm) >= 2:
+                    alert["vlm_tube"] = sliced_vlm
+            ep_num = state.episode.record_alert(now)
+            alert["episode_num"] = ep_num
+            alert["reason"] = format_episode_reason(str(alert.get("reason", "")), ep_num)
             last_tids = getattr(self, "_camera_last_alert_tid", None)
             if isinstance(last_tids, dict):
                 last_tids[cam] = int(state.track_id)
@@ -3304,6 +3361,9 @@ class ShopliftingDetector:
 
         person_order = sorted(range(len(xyxy_list)), key=_person_priority, reverse=True)
         on_screen = {int(t) for t in ids}
+        cam_co_key = self._active_camera_name or self.config.camera_name
+        if hasattr(self, "_frame_co_present"):
+            self._frame_co_present[cam_co_key] = set(on_screen)
         for i in person_order:  # whoever got a new number from the tracker takes over what was known about them
             self._get_or_restore_track(int(ids[i]), frame, tuple(int(v) for v in xyxy_list[i]), now, on_screen)
         self._watch_hands(now, frame, ids, xyxy_list, kp_xy, kp_conf)
@@ -3484,7 +3544,7 @@ class ShopliftingDetector:
             disp_lbl = "Normal"
             det_conf = float(confs_box[i]) if i < len(confs_box) else 0.85
             wait_sec = max(20.0, float(self.config.cooldown_seconds))
-            cooldown_ok = state.acts.ready(now, state.last_alert_time, wait_sec)
+            cooldown_ok = state.acts.ready(now, state.last_alert_time, wait_sec) or state.episode.can_fire_next(now)
             # Reported a moment ago: what comes out of the pocket now is what went in, not the person's own item
             reported_lately = 0.0 <= now - state.acts.last <= OWN_ITEM_DISTRUST_SEC
             alert_feats: Dict[str, float] = {
@@ -3841,6 +3901,28 @@ class ShopliftingDetector:
                 dec_in.empty_hands = self.hand_watch.empty(self._active_camera_name, tid, now)
             eff_mm_thr = effective_mm_threshold(mm_thr)
             state.acts.update(dec_in)
+            _, ep_ema_thr = visual_thresholds(self.config.sensitivity)
+            ep_hand_inside = bool(
+                dec_in.inserted
+                or dec_in.bag_now
+                or out.get("state") == "GIZLI"
+                or state.intake.left.state == "GIZLI"
+                or state.intake.right.state == "GIZLI"
+            )
+            ep_shelf_reach = bool(
+                out.get("state") == "DISARDAN"
+                or (near_shelf_roi and float(getattr(state.intake, "outside_duration", 0.0)) >= 0.25)
+            )
+            if state.episode.update(
+                now,
+                hand_inside=ep_hand_inside,
+                active_cue=bool(dec_in.bag_now or state.signals.shop_ema >= ep_ema_thr),
+                shelf_reach=ep_shelf_reach,
+            ):
+                # Hands cleanly exited pocket/bag and settled -> re-arm repeat shelf sweep & departure checks
+                self.shelf_sweep.reset_track(self._active_camera_name or self.config.camera_name, tid)
+                state.departure_vlm_checked = False
+                state.pinned_shelf_vlm_frame = None
             alert_trigger = select_trigger(dec_in, state.shop_crop)
             first_trigger = alert_trigger
             if alert_trigger == "pose_rule":
@@ -3905,7 +3987,9 @@ class ShopliftingDetector:
             elif held_back(dec_in, alert_trigger):
                 is_alert, alert_trigger, lasting = False, "", ""
                 disp_lbl = "Elinde"
-            elif not chest_only and not dec_in.only_approach and phone_escalation(dec_in, state.last_alarm_time):
+            elif not chest_only and not dec_in.only_approach and phone_escalation(
+                dec_in, state.last_alarm_time, episode_ready=state.episode.is_consecutive_episode(now)
+            ):
                 if not is_alert:
                     is_alert = True
                     alert_trigger = SUSTAINED_TRIGGER
@@ -3935,6 +4019,7 @@ class ShopliftingDetector:
                 held = Held(float(now), alert_trigger, lasting, dec_in, moment, {
                     **now_seen, "confidence": det_conf, "reason": alert_reason, "track_id": tid, "calib_features": alert_feats,
                     "camera_name": self._active_camera_name or self.config.camera_name, "camera": self.camera,
+                    "co_present_tids": sorted(t for t in on_screen if t != tid),
                 })
             if doubt:
                 self._wonder(state, held)
@@ -4791,6 +4876,10 @@ class ShopliftingDetector:
                                 state.last_alert_time = float("-inf")
                             if abs(state.persistent.last_fired - inp.now) < 1.0:
                                 state.persistent.last_fired = float("-inf")
+                            if abs(state.episode.last_alert_ts - inp.now) < 1.0:
+                                state.episode.episode_num = max(0, state.episode.episode_num - 1)
+                                state.episode.rearmed = True
+                                state.episode.last_alert_ts = float("-inf") if state.episode.episode_num == 0 else state.episode.last_alert_ts
                         else:
                             state.silenced_at = inp.now
                         state.alert_shown_until = -1e9
@@ -4862,46 +4951,59 @@ class ShopliftingDetector:
     ) -> None:
         """Silently asks Cloud VLM (2-stage Gemini with Pro reasoning) about mid-confidence local cues.
 
-        Parallel per-track lock allows up to 4 simultaneous shoppers on the same camera to be
-        verified concurrently without blocking Thief #2 behind Thief #1.
+        Uses the lossless prioritized `ConcurrentVLMDispatcher` (6 parallel workers + 16-slot queue
+        keyed by `(camera, track_id, episode_num)`) so simultaneous thieves and back-to-back episodes
+        after hand reset are NEVER dropped and NEVER contaminated with Episode #1's stale frames.
         """
         tid = int(state.track_id)
         if now < state.last_vlm_rescue_ts:
             state.last_vlm_rescue_ts = -1e9
         if now - state.last_vlm_rescue_ts < float(min_gap_sec):
             return
-        if now - max(state.last_alert_time, state.last_alarm_time) < max(15.0, float(self.config.cooldown_seconds)):
-            return
-        with self._vlm_rescue_lock:
-            if tid in self._vlm_rescue_inflight or len(self._vlm_rescue_inflight) >= 4:
+        ep_gap = min(REARM_GAP_SEC, float(min_gap_sec))
+        ep_ready = state.episode.can_fire_next(now, min_gap_sec=ep_gap)
+        long_cd = max(15.0, float(self.config.cooldown_seconds))
+        since_last = now - max(state.last_alert_time, state.last_alarm_time)
+        if state.episode.episode_num > 0:
+            if not ep_ready and since_last < long_cd:
                 return
-            self._vlm_rescue_inflight.add(tid)
-            self._camera_vlm_rescue_ts[camera_name] = now
-        state.last_vlm_rescue_ts = now
+        elif since_last < long_cd and not state.acts.again(now):
+            return
 
-        vlm_frames = list(state.vlm_tube)
-        # Keep the pinned shelf-grab frame at the front so 12s delayed concealments keep full context
+        # Slice vlm_tube strictly to the current episode so Episode #2 never sees Episode #1's frames
         pinned_f = getattr(state, "pinned_shelf_vlm_frame", None)
-        if (
-            pinned_f is not None
-            and isinstance(pinned_f, tuple)
-            and vlm_frames
-            and isinstance(vlm_frames[0], tuple)
-            and float(pinned_f[0]) < float(vlm_frames[0][0]) - 0.5
-            and (float(vlm_frames[-1][0]) - float(pinned_f[0])) <= 16.0
-        ):
-            vlm_frames = [pinned_f] + vlm_frames
+        vlm_frames = state.episode.slice_vlm_frames(list(state.vlm_tube), pinned_f)
+        if len(vlm_frames) < 2:
+            return
+
+        next_ep_idx = int(state.episode.episode_num) + 1
+        job_key = (str(camera_name), tid, next_ep_idx)
+        if trigger_kind == "shelf_sweep":
+            prio = 0
+        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule"):
+            prio = 1
+        elif distant_cctv:
+            prio = 2
+        else:
+            prio = 3
+
         crop_frames = list(state.crop_tube)
         spare_emb = state.last_emb_512
         frame_copy = frame.copy()
         kps_copy = None if kps is None else np.asarray(kps, dtype=np.float32).copy()
         confs_copy = None if confs is None else np.asarray(confs, dtype=np.float32).copy()
+        co_present_copy = sorted(
+            t for t in getattr(self, "_frame_co_present", {}).get(camera_name, set()) if int(t) != tid
+        )
         at_ts = time.time()
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
         memory = self.calibrator.memory
 
         def _worker() -> None:
+            with self._vlm_rescue_lock:
+                self._vlm_rescue_inflight.add(tid)
+                self._camera_vlm_rescue_ts[camera_name] = now
             try:
                 eff_frames = list(vlm_frames)
                 # Upgrade #3: On low-res RTSP Sub-Stream cameras, grab 1 crisp 1080p/4K Main-Stream HD keyframe on demand
@@ -4950,16 +5052,20 @@ class ShopliftingDetector:
                     feats = dict(calib_features)
                     feats["vlm_verdict"] = verdict
                     feats["vlm_conf"] = conf
+                    ep_num = state.episode.record_alert(now)
                     base_msg = f"{custom_prefix} {ALERT_MESSAGE}".strip() if custom_prefix else ALERT_MESSAGE
                     msg = f"{base_msg} [AI Dogrulama: {reason_tr}]" if reason_tr else base_msg
+                    msg = format_episode_reason(msg, ep_num)
                     state.last_alert_time = now
                     state.last_alarm_time = now
                     state.acts.reported(now)
                     state.alert_shown_until = now + ALERT_SHOWN_SEC
                     self._focus_until[tid] = now + 5.0
                     self._camera_last_alert_tid[camera_name] = tid
-                    prev_cam = self._camera_alert_times.get(camera_name, (float("-inf"), float("-inf")))
-                    self._camera_alert_times[camera_name] = (max(prev_cam[0], now), max(prev_cam[1], now))
+                    CameraPacer(
+                        times=self._camera_alert_times,
+                        recent_alarms=self._camera_recent_alarms,
+                    ).record_external_alarm(camera_name, now, track_id=tid, bbox=bbox)
                     ev = self._emit_alert(
                         frame=frame_copy,
                         bbox=bbox,
@@ -4975,6 +5081,8 @@ class ShopliftingDetector:
                         camera=cam_ref,
                         at=at_ts,
                         before=before,
+                        episode_num=ep_num,
+                        co_present_tids=co_present_copy,
                     )
                     aid = str(ev.get("id", ""))
                     if aid and vec is not None:
@@ -4988,10 +5096,18 @@ class ShopliftingDetector:
                 with self._vlm_rescue_lock:
                     self._vlm_rescue_inflight.discard(tid)
 
-        if self._async_temporal:
-            threading.Thread(target=_worker, name=f"vlm-rescue-{tid}", daemon=True).start()
+        dispatcher = getattr(self, "_vlm_dispatcher", None)
+        if dispatcher is not None:
+            submitted = dispatcher.submit(job_key, _worker, priority=prio, async_mode=bool(self._async_temporal))
+            if submitted:
+                state.last_vlm_rescue_ts = now
+                self.stats["vlm_queue"] = dispatcher.stats()
         else:
-            _worker()
+            state.last_vlm_rescue_ts = now
+            if self._async_temporal:
+                threading.Thread(target=_worker, name=f"vlm-rescue-{tid}", daemon=True).start()
+            else:
+                _worker()
 
     def _verify_team_event(self, tev: Any, frame: np.ndarray, camera_name: str, now: float) -> None:
         """Silently verifies a 2-person coordinated handoff or shielding event via Cloud VLM."""
@@ -5075,6 +5191,8 @@ class ShopliftingDetector:
         before: Optional[List[Tuple[float, np.ndarray]]] = None,
         after: Optional[List[Tuple[float, np.ndarray]]] = None,
         check: Optional[Check] = None,
+        episode_num: int = 1,
+        co_present_tids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """`camera_name`, `camera`, `at` (clock time), `before` and `after` (pictures up to then and since): for an alert
         that waited; by default the camera analysed now. `check`: the AI has watched its clip."""
@@ -5161,12 +5279,24 @@ class ShopliftingDetector:
             "calib_features": dict(calib_features) if calib_features else {},
             "level": level,
             "event_type": str(event_type or "theft"),
+            "episode_num": int(max(1, episode_num)),
+            "co_present_tids": sorted(
+                {
+                    int(t)
+                    for t in (
+                        co_present_tids
+                        if co_present_tids is not None
+                        else getattr(self, "_frame_co_present", {}).get(cam_emit_name, ())
+                    )
+                    if int(t) > 0 and int(t) != int(track_id)
+                }
+            ),
             "detect_latency_ms": float(self.stats.get("latency_ms", 0.0)),
         }
 
-        # Group into KVKK-safe Incident Case (same shopper across aisles/session)
+        # Group into KVKK-safe Incident Case (same shopper across aisles/session; NEVER merges co-present distinct people)
         torso_sig = compute_torso_signature(body_crop)
-        self.incidents.assign_case(event, torso_sig=torso_sig)
+        self.incidents.assign_case(event, torso_sig=torso_sig, co_present_tids=event["co_present_tids"])
 
         self.alerts_history.insert(0, event)
         if len(self.alerts_history) > 100:

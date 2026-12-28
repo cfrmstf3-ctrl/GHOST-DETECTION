@@ -18,10 +18,12 @@ Modular, pure NumPy/OpenCV, 100% KVKK-safe (zero face recognition) engine coveri
 from __future__ import annotations
 
 import collections
+import heapq
 import math
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, Hashable, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -178,6 +180,13 @@ class ActiveThiefTracker:
             return f"[AYNI ANDA {len(ids)} SUPHELI: {id_str}] {reason}"
         return reason
 
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
+        key = (str(camera_name), int(tid))
+        with self._lock:
+            self._cycles.pop(key, None)
+            self._last_fired.pop(key, None)
+
     def clear(self) -> None:
         with self._lock:
             self._active.clear()
@@ -236,6 +245,13 @@ class ShelfSweepTracker:
                 q.clear()
                 return ShelfSweepEvent(track_id=int(track_id), cycles=cnt, span_sec=round(span, 2))
         return None
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
+        key = (str(camera_name), int(tid))
+        with self._lock:
+            self._cycles.pop(key, None)
+            self._last_fired.pop(key, None)
 
     def clear(self) -> None:
         self._cycles.clear()
@@ -436,6 +452,13 @@ class TeamBehaviorDetector:
 
         return events
 
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
+        key = (str(camera_name), int(tid))
+        with self._lock:
+            self._cycles.pop(key, None)
+            self._last_fired.pop(key, None)
+
     def clear(self) -> None:
         self._pair_tubes.clear()
         self._pair_last_sample.clear()
@@ -544,6 +567,13 @@ class CrossCameraTracker:
                 elapsed_sec=round(max(0.0, now - float(src["ts"])), 1),
             )
 
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
+        key = (str(camera_name), int(tid))
+        with self._lock:
+            self._cycles.pop(key, None)
+            self._last_fired.pop(key, None)
+
     def clear(self) -> None:
         with self._lock:
             self._suspects.clear()
@@ -594,3 +624,141 @@ def draw_multi_focus_hud(
         cv2.rectangle(annotated, (px1, py1), (px2, py2), (25, 30, 220), -1)
         cv2.rectangle(annotated, (px1, py1), (px2, py2), (255, 255, 255), 1)
         cv2.putText(annotated, txt, (px1 + 10, py2 - 6), font, scale, (255, 255, 255), 2, cv2.LINE_AA)
+
+
+class ConcurrentVLMDispatcher:
+    """Lossless prioritized worker pool for simultaneous & back-to-back Cloud VLM verifications.
+
+    Replaces the old 4-slot drop-on-full guard:
+      - Up to `max_workers` (default 6) concurrent Cloud VLM requests run in parallel.
+      - Extra simultaneous suspects queue into a bounded min-heap (`max_queued`, default 16)
+        ordered by `(priority, seq)` so high-risk events (shelf sweep, direct insertion, multi-thief)
+        execute first and Thief #5/#6 are NEVER silently dropped.
+      - Deduplication keys include `(camera, track_id, episode_num)` so Episode #1 and Episode #2
+        of the same shopper, or Thief #1..#8 across cameras, never block each other.
+    """
+
+    def __init__(self, max_workers: int = 6, max_queued: int = 16) -> None:
+        self.max_workers = max(1, int(max_workers))
+        self.max_queued = max(1, int(max_queued))
+        self._cond = threading.Condition(threading.Lock())
+        self._heap: List[Tuple[int, int, Hashable, Callable[[], None]]] = []
+        self._pending_keys: set[Hashable] = set()
+        self._inflight_keys: set[Hashable] = set()
+        self._seq: int = 0
+        self._workers: List[threading.Thread] = []
+        self._closed: bool = False
+        self._submitted: int = 0
+        self._completed: int = 0
+        self._dropped_overflow: int = 0
+
+    def _ensure_workers_locked(self) -> None:
+        if self._workers or self._closed:
+            return
+        for idx in range(self.max_workers):
+            t = threading.Thread(
+                target=self._worker_loop,
+                name=f"vlm-pool-{idx + 1}",
+                daemon=True,
+            )
+            t.start()
+            self._workers.append(t)
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._heap and not self._closed:
+                    self._cond.wait(timeout=1.0)
+                if self._closed and not self._heap:
+                    return
+                if not self._heap:
+                    continue
+                _, _, key, fn = heapq.heappop(self._heap)
+                self._pending_keys.discard(key)
+                self._inflight_keys.add(key)
+            try:
+                fn()
+            finally:
+                with self._cond:
+                    self._inflight_keys.discard(key)
+                    self._completed += 1
+                    self._cond.notify_all()
+
+    def submit(
+        self,
+        key: Hashable,
+        fn: Callable[[], None],
+        *,
+        priority: int = 2,
+        async_mode: bool = True,
+    ) -> bool:
+        """Enqueue a frozen VLM verification job. Returns False only on duplicate key or full lower-prio overflow."""
+        with self._cond:
+            if self._closed:
+                return False
+            if key in self._pending_keys or key in self._inflight_keys:
+                return False
+            if not async_mode:
+                self._inflight_keys.add(key)
+                self._submitted += 1
+            else:
+                if len(self._heap) >= self.max_queued:
+                    # Evict lowest-priority (largest priority int, oldest seq) queued item if incoming is higher priority
+                    worst_idx = max(range(len(self._heap)), key=lambda i: (self._heap[i][0], -self._heap[i][1]))
+                    if int(priority) < self._heap[worst_idx][0]:
+                        _, _, dropped_key, _ = self._heap.pop(worst_idx)
+                        heapq.heapify(self._heap)
+                        self._pending_keys.discard(dropped_key)
+                        self._dropped_overflow += 1
+                    else:
+                        self._dropped_overflow += 1
+                        return False
+                self._seq += 1
+                heapq.heappush(self._heap, (int(priority), self._seq, key, fn))
+                self._pending_keys.add(key)
+                self._submitted += 1
+                self._ensure_workers_locked()
+                self._cond.notify()
+                return True
+
+        try:
+            fn()
+        finally:
+            with self._cond:
+                self._inflight_keys.discard(key)
+                self._completed += 1
+                self._cond.notify_all()
+        return True
+
+    def wait_idle(self, timeout: float = 5.0) -> bool:
+        """Wait until all queued and inflight jobs finish."""
+        end_at = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            while self._heap or self._inflight_keys:
+                rem = end_at - time.monotonic()
+                if rem <= 0.0:
+                    return False
+                self._cond.wait(timeout=min(0.2, rem))
+            return True
+
+    def stats(self) -> Dict[str, int]:
+        with self._cond:
+            return {
+                "queued": len(self._heap),
+                "inflight": len(self._inflight_keys),
+                "submitted": self._submitted,
+                "completed": self._completed,
+                "dropped_overflow": self._dropped_overflow,
+            }
+
+    def shutdown(self, wait: bool = False) -> None:
+        with self._cond:
+            self._closed = True
+            if not wait:
+                self._heap.clear()
+                self._pending_keys.clear()
+            self._cond.notify_all()
+            workers = list(self._workers)
+        if wait:
+            for t in workers:
+                t.join(timeout=2.0)

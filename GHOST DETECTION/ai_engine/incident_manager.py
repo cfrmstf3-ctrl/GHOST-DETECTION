@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import zipfile
 
 import cv2
@@ -100,12 +100,23 @@ class IncidentCaseManager:
         event: Dict[str, Any],
         torso_sig: Optional[List[float]] = None,
         now_ts: Optional[float] = None,
+        co_present_tids: Optional[Sequence[int]] = None,
     ) -> str:
-        """Attach a new alert to an existing repeat-person Incident Case or create a new one."""
+        """Attach a new alert to an existing repeat-person Incident Case or create a new one.
+
+        `co_present_tids`: other `track_id`s simultaneously visible in the SAME camera frame.
+        Two shoppers standing in the same frame are strictly forbidden from merging via clothing
+        HSV similarity (so two thieves both wearing black jackets always get separate cases),
+        while consecutive back-to-back thefts by the SAME `track_id` still group cleanly under
+        one case with individual clips and `case_episode_index` = 1, 2, 3...
+        """
         now = float(now_ts if now_ts is not None else time.time())
         aid = str(event.get("id", ""))
         cam = str(event.get("camera_name", "Kamera 1"))
         tid = int(event.get("track_id", 0) or 0)
+        raw_co = co_present_tids if co_present_tids is not None else event.get("co_present_tids", ())
+        co_set = {int(t) for t in (raw_co or ()) if int(t) > 0 and int(t) != tid}
+        cur_track_key = f"{cam}:{tid}" if tid > 0 else ""
 
         with self._lock:
             matched_case_id: Optional[str] = None
@@ -113,16 +124,26 @@ class IncidentCaseManager:
             for cid, c in self._state["cases"].items():
                 if (now - float(c.get("last_ts", 0.0))) > self.session_window_sec:
                     continue
-                # 1) Same camera & same tracker ID within session
-                if tid > 0 and c.get("last_camera") == cam and int(c.get("last_track_id", -1)) == tid:
+                c_cam = str(c.get("last_camera", ""))
+                c_tid = int(c.get("last_track_id", -1))
+                # 1) Same camera & same tracker ID within session -> same shopper (Episode #2, #3...)
+                if tid > 0 and c_cam == cam and c_tid == tid:
                     matched_case_id = cid
                     break
-                # 2) Cross-camera repeat shopper clothing signature match (KVKK-safe, no face ID)
+                # 2) Co-presence guard: two different tracks simultaneously in the SAME camera frame
+                #    are guaranteed to be distinct people — NEVER merge them via clothing HSV!
+                excluded = set(c.get("excluded_tracks", ()))
+                if cur_track_key and cur_track_key in excluded:
+                    continue
+                if c_cam == cam and c_tid > 0 and c_tid in co_set:
+                    continue
+                # 3) Cross-camera repeat shopper clothing signature match (KVKK-safe, no face ID)
                 sim = _cosine_sim(torso_sig, c.get("torso_sig"))
                 if sim >= 0.80 and sim > best_sim:
                     best_sim = sim
                     matched_case_id = cid
 
+            new_exclusions = [f"{cam}:{ot}" for ot in sorted(co_set)]
             if matched_case_id is None:
                 self._state["seq"] = int(self._state.get("seq", 0)) + 1
                 day = datetime.now().strftime("%Y%m%d")
@@ -137,6 +158,7 @@ class IncidentCaseManager:
                     "last_track_id": tid,
                     "cameras": [cam],
                     "alert_ids": [aid],
+                    "excluded_tracks": new_exclusions[-40:],
                     "torso_sig": torso_sig,
                     "claimed_by": "",
                     "claimed_at": "",
@@ -153,6 +175,12 @@ class IncidentCaseManager:
                     c["cameras"].append(cam)
                 if aid and aid not in c["alert_ids"]:
                     c["alert_ids"].append(aid)
+                if new_exclusions:
+                    ex_list = list(c.get("excluded_tracks", ()))
+                    for exk in new_exclusions:
+                        if exk not in ex_list:
+                            ex_list.append(exk)
+                    c["excluded_tracks"] = ex_list[-40:]
                 if torso_sig and not c.get("torso_sig"):
                     c["torso_sig"] = torso_sig
 
@@ -162,8 +190,10 @@ class IncidentCaseManager:
                 for k in oldest_keys:
                     self._state["cases"].pop(k, None)
 
+            ep_idx = len(self._state["cases"][matched_case_id]["alert_ids"])
             self._state["alert_meta"][aid] = {
                 "case_id": matched_case_id,
+                "episode_num": int(event.get("episode_num") or ep_idx),
                 "claimed_by": self._state["cases"][matched_case_id].get("claimed_by", ""),
                 "claimed_at": self._state["cases"][matched_case_id].get("claimed_at", ""),
                 "false_alarm_reason": "",
@@ -174,6 +204,7 @@ class IncidentCaseManager:
 
         event["case_id"] = matched_case_id
         event["case_alert_count"] = len(self._state["cases"][matched_case_id]["alert_ids"])
+        event["case_episode_index"] = int(event["case_alert_count"])
         event["claimed_by"] = self._state["alert_meta"][aid]["claimed_by"]
         event["claimed_at"] = self._state["alert_meta"][aid]["claimed_at"]
         event["keep_evidence"] = self._state["alert_meta"][aid]["keep_evidence"]

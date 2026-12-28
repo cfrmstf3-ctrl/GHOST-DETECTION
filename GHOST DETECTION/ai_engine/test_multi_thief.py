@@ -167,6 +167,272 @@ def test_6_multi_focus_hud_rendering() -> None:
     print("OK test_6_multi_focus_hud_rendering")
 
 
+def test_7_smart_camera_pacer_parallel_and_consecutive() -> None:
+    from alert_decision import CameraPacer
+
+    pacer = CameraPacer()
+    # 3 distinct simultaneous thieves on the SAME camera (non-overlapping boxes) -> ALL 3 get red "alarm"!
+    assert pacer.pace("Kamera 1", "alarm", 100.0, track_id=10, bbox=(40, 100, 160, 380)) == "alarm"
+    assert pacer.pace("Kamera 1", "alarm", 101.5, track_id=20, bbox=(360, 100, 480, 380)) == "alarm"
+    assert pacer.pace("Kamera 1", "alarm", 102.5, track_id=30, bbox=(700, 100, 820, 380)) == "alarm"
+
+    # Jittery ID switch at the EXACT same overlapping spot (IoU > 0.25):
+    # - Within 10s merge window (104.0): completely suppressed (None)
+    assert pacer.pace("Kamera 1", "alarm", 104.0, track_id=99, bbox=(45, 102, 165, 382)) is None
+    # - After 10s merge window but inside 60s alarm gap (115.0): downgraded to panel-only "suspect"
+    assert pacer.pace("Kamera 1", "alarm", 115.0, track_id=99, bbox=(45, 102, 165, 382)) == "suspect"
+
+    # Same person (track_id=10) WITHOUT next_episode reset after 10s -> downgraded to "suspect"
+    assert pacer.pace("Kamera 1", "alarm", 126.0, track_id=10, bbox=(40, 100, 160, 380), next_episode=False) == "suspect"
+
+    # Same person (track_id=10) WITH clean Episode #2 re-arm (`next_episode=True`) -> full red "alarm"!
+    assert pacer.pace("Kamera 1", "alarm", 128.0, track_id=10, bbox=(40, 100, 160, 380), next_episode=True) == "alarm"
+    print("OK test_7_smart_camera_pacer_parallel_and_consecutive")
+
+
+def test_8_episode_state_machine_and_vlm_tube_slicing() -> None:
+    from alert_decision import EpisodeStateMachine, format_episode_reason
+
+    ep = EpisodeStateMachine()
+    assert ep.can_fire_next(10.0) is True
+    assert ep.is_consecutive_episode(10.0) is False
+
+    # Episode #1 fires at t=10.0
+    assert ep.record_alert(10.0) == 1
+    assert ep.can_fire_next(11.0) is False
+    assert ep.can_fire_next(15.5) is False  # hands never exited pocket!
+
+    # Hands remain inside pocket until t=12.0 -> still not rearmed
+    ep.update(11.0, hand_inside=True, active_cue=True)
+    ep.update(12.0, hand_inside=True, active_cue=False)
+    assert ep.rearmed is False
+
+    # Hands exit pocket and stay clear for >= 0.8s (12.5 -> 13.4) -> cleanly rearms!
+    assert ep.update(12.5, hand_inside=False, active_cue=False) is False
+    assert ep.update(13.4, hand_inside=False, active_cue=False) is True
+    assert ep.rearmed is True
+
+    # Reaches back to shelf at t=13.8 -> faster 4.0s re-arm window unlocks at t=14.1
+    ep.update(13.8, hand_inside=False, active_cue=False, shelf_reach=True)
+    assert ep.can_fire_next(13.8) is False
+    assert ep.can_fire_next(14.1) is True
+    assert ep.is_consecutive_episode(14.1) is True
+
+    # VLM frame slicing must EXCLUDE Episode #1 frames (t=6..10) and stale Episode #1 pinned frame!
+    stale_pinned = (6.0, "ep1_shelf")
+    tube = [(7.0, "ep1_a"), (9.5, "ep1_b"), (10.0, "ep1_c"), (12.6, "ep2_a"), (13.8, "ep2_b"), (14.1, "ep2_c")]
+    sliced = ep.slice_vlm_frames(tube, pinned_frame=stale_pinned)
+    ts_list = [t for t, _ in sliced]
+    assert all(t >= 12.0 for t in ts_list), f"Stale Ep1 frames leaked into Ep2: {ts_list}"
+    assert len(sliced) == 3
+
+    # Fire Episode #2 and Episode #3 back-to-back
+    assert ep.record_alert(14.1) == 2
+    assert format_episode_reason("Urun bedene alindi.", 2).startswith("[2. Eylem - Ardisik Tekrar]")
+    assert format_episode_reason("Urun bedene alindi.", 1) == "Urun bedene alindi."
+    ep.update(15.5, hand_inside=False, active_cue=False)
+    assert ep.update(16.5, hand_inside=False, active_cue=False) is True
+    assert ep.can_fire_next(19.2) is True
+    assert ep.record_alert(19.2) == 3
+    print("OK test_8_episode_state_machine_and_vlm_tube_slicing")
+
+
+def test_9_incident_manager_co_present_exclusion_same_jacket() -> None:
+    import tempfile
+    from pathlib import Path
+    from incident_manager import IncidentCaseManager
+
+    with tempfile.TemporaryDirectory() as td:
+        mgr = IncidentCaseManager(Path(td) / "cfg", Path(td) / "alerts")
+        # Identical black-jacket HSV signature (cosine similarity == 1.0)
+        black_jacket = [0.5, 0.5, 0.5, 0.5] + [0.0] * 20
+
+        # Thief #1 (tid=11) and Thief #2 (tid=22) are BOTH in the same frame on Kamera 1!
+        ev1 = {"id": "a1", "camera_name": "Kamera 1", "track_id": 11, "timestamp": "28.12.2026 11:00:00", "episode_num": 1}
+        cid1 = mgr.assign_case(ev1, torso_sig=black_jacket, now_ts=1000.0, co_present_tids=[22])
+
+        ev2 = {"id": "a2", "camera_name": "Kamera 1", "track_id": 22, "timestamp": "28.12.2026 11:00:02", "episode_num": 1}
+        cid2 = mgr.assign_case(ev2, torso_sig=black_jacket, now_ts=1002.0, co_present_tids=[11])
+
+        assert cid1 != cid2, f"Co-present distinct thieves merged into same case: {cid1} == {cid2}"
+
+        # Same Thief #1 commits Episode #2 six seconds later -> attaches to cid1 with count=2!
+        ev1_ep2 = {"id": "a3", "camera_name": "Kamera 1", "track_id": 11, "timestamp": "28.12.2026 11:00:08", "episode_num": 2}
+        cid1_b = mgr.assign_case(ev1_ep2, torso_sig=black_jacket, now_ts=1008.0, co_present_tids=[22])
+        assert cid1_b == cid1
+        assert ev1_ep2["case_alert_count"] == 2
+        assert ev1_ep2["case_episode_index"] == 2
+    print("OK test_9_incident_manager_co_present_exclusion_same_jacket")
+
+
+def test_10_concurrent_vlm_dispatcher_lossless_and_priority() -> None:
+    import threading
+    import time as _t
+    from multi_thief import ConcurrentVLMDispatcher
+
+    disp = ConcurrentVLMDispatcher(max_workers=2, max_queued=16)
+    order: list[str] = []
+    lock = threading.Lock()
+    gate = threading.Event()
+
+    # Block both workers briefly so we can verify priority ordering on queued jobs
+    for b in range(2):
+        def _blocker(idx=b):
+            gate.wait(timeout=2.0)
+            with lock:
+                order.append(f"blocker-{idx}")
+        assert disp.submit(("cam1", 100 + b, 1), _blocker, priority=1, async_mode=True) is True
+
+    _t.sleep(0.05)  # let workers pick up blockers
+
+    # Submit 6 more simultaneous suspects (8 total > old cap of 4) with mixed priorities
+    for tid, prio, tag in [
+        (1, 3, "low-1"),
+        (2, 3, "low-2"),
+        (3, 0, "sweep-high"),
+        (4, 1, "insert-mid"),
+        (5, 2, "overhead-a"),
+        (6, 0, "sweep-high-2"),
+    ]:
+        def _job(label=tag):
+            with lock:
+                order.append(label)
+        assert disp.submit(("cam1", tid, 1), _job, priority=prio, async_mode=True) is True
+
+    # Duplicate key rejected while same person Episode #2 is accepted!
+    assert disp.submit(("cam1", 3, 1), lambda: None, priority=0, async_mode=True) is False
+    assert disp.submit(("cam1", 3, 2), lambda: order.append("ep2-same-tid"), priority=1, async_mode=True) is True
+
+    gate.set()
+    assert disp.wait_idle(timeout=4.0) is True
+    st = disp.stats()
+    assert st["completed"] == 9 and st["dropped_overflow"] == 0, f"Unexpected dispatcher stats: {st}"
+    # Both priority-0 shelf sweeps must execute BEFORE priority-3 low jobs
+    assert order.index("sweep-high") < order.index("low-1")
+    assert order.index("sweep-high-2") < order.index("low-2")
+    disp.shutdown(wait=True)
+    print("OK test_10_concurrent_vlm_dispatcher_lossless_and_priority")
+
+
+def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
+    import tempfile
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+    from detector import ShopliftingDetector
+    from detector_models import DetectorConfig, PersonTrackState
+    from incident_manager import IncidentCaseManager
+    from multi_thief import ActiveThiefTracker, ConcurrentVLMDispatcher, CrossCameraTracker
+
+    with tempfile.TemporaryDirectory() as td:
+        det = ShopliftingDetector.__new__(ShopliftingDetector)
+        det.config = DetectorConfig(
+            alerts_dir=str(Path(td) / "alerts"),
+            vlm_check_enabled=True,
+            cooldown_seconds=20.0,
+            kvkk_blur_faces=False,
+        )
+        det.alerts_path = Path(td) / "alerts"
+        det.alerts_path.mkdir(parents=True, exist_ok=True)
+        det._active_camera_name = "Kamera 1"
+        det.camera = None
+        det._async_temporal = False  # deterministic synchronous verification
+        det._vlm_rescue_lock = threading.Lock()
+        det._vlm_rescue_inflight = set()
+        det._vlm_dispatcher = ConcurrentVLMDispatcher(max_workers=6, max_queued=16)
+        det._camera_vlm_rescue_ts = {}
+        det._camera_last_alert_tid = {}
+        det._camera_alert_times = {}
+        det._camera_recent_alarms = {}
+        det._focus_until = {}
+        det._last_alarm = {}
+        det._frame_co_present = {"Kamera 1": {1, 2, 3, 4, 5, 6}}
+        det.alerts_history = []
+        det.alert_store = None
+        det.on_alert = None
+        det.active_thieves = ActiveThiefTracker(window_sec=25.0)
+        det.cross_camera = CrossCameraTracker()
+        det.tracks = {}
+        det.stats = {"latency_ms": 10.0, "total_alerts": 0, "learned_skips": 0}
+        det.incidents = IncidentCaseManager(Path(td) / "cfg", Path(td) / "alerts")
+        det.calibrator = SimpleNamespace(
+            memory=SimpleNamespace(counts=lambda cam: (0, 0), remember=lambda *a, **k: None),
+            remember_alert_features=lambda *a, **k: None,
+        )
+        det._io_worker = SimpleNamespace(submit=lambda fn: None)
+        det._logger = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
+        det._movement_trace = lambda *a, **k: None
+        det._extract_face_crop = lambda *a, **k: None
+        det.clip_queue = SimpleNamespace(enqueue=lambda *a, **k: None, pending_count=lambda: 0)
+        det._save_evidence_clip_async = lambda *a, **k: None
+
+        seen_vlm_batches: list[tuple[str, list[float]]] = []
+
+        def _fake_verify(frames, **kwargs):
+            ts_vals = [float(f[0]) for f in frames if isinstance(f, tuple)]
+            seen_vlm_batches.append((str(kwargs.get("trigger", "")), ts_vals))
+            return {"available": True, "verdict": "theft", "confidence": 0.92, "reason_tr": "Urun cebe konuldu"}
+
+        det.vlm_verifier = SimpleNamespace(verify=_fake_verify)
+        frame = np.full((360, 640, 3), 40, dtype=np.uint8)  # uniform dark jacket color for everyone!
+
+        # A) 6 simultaneous thieves on the SAME camera at t=50.0 -> ALL 6 get distinct red alarms & distinct VAKA cases!
+        for tid in range(1, 7):
+            st = PersonTrackState(track_id=tid)
+            for dt in (46.0, 47.5, 49.0, 50.0):
+                st.vlm_tube.append((dt, frame[10:120, 10:90].copy()))
+            det.tracks[tid] = st
+            bbox = (10 + (tid - 1) * 100, 60, 95 + (tid - 1) * 100, 320)
+            det._maybe_cloud_vlm_rescue(
+                state=st,
+                now=50.0,
+                frame=frame,
+                bbox=bbox,
+                kps=None,
+                confs=None,
+                bag_box=None,
+                calib_features={},
+                camera_name="Kamera 1",
+                trigger_kind="vlm_candidate",
+            )
+
+        assert len(det.alerts_history) == 6, f"Expected 6 simultaneous alerts, got {len(det.alerts_history)}"
+        case_ids = {ev["case_id"] for ev in det.alerts_history}
+        assert len(case_ids) == 6, f"Expected 6 distinct cases for 6 co-present thieves, got {len(case_ids)}: {case_ids}"
+
+        # B) Thief #1 resets hands (51.0 -> 52.0), reaches shelf (52.5), steals 2nd item at t=56.0 (only 6s later, < 20s!)
+        st1 = det.tracks[1]
+        st1.episode.update(51.0, hand_inside=False, active_cue=False)
+        assert st1.episode.update(52.0, hand_inside=False, active_cue=False) is True
+        st1.episode.update(52.5, hand_inside=False, active_cue=False, shelf_reach=True)
+        for dt in (52.5, 54.0, 55.2, 56.0):
+            st1.vlm_tube.append((dt, frame[10:120, 10:90].copy()))
+        det._maybe_cloud_vlm_rescue(
+            state=st1,
+            now=56.0,
+            frame=frame,
+            bbox=(10, 60, 95, 320),
+            kps=None,
+            confs=None,
+            bag_box=None,
+            calib_features={},
+            camera_name="Kamera 1",
+            trigger_kind="shelf_reach_conceal",
+        )
+
+        assert len(det.alerts_history) == 7, f"Expected 7th alert for Thief #1 Episode #2, got {len(det.alerts_history)}"
+        ep2_ev = det.alerts_history[0]
+        assert ep2_ev["track_id"] == 1
+        assert ep2_ev["episode_num"] == 2
+        assert "[2. Eylem - Ardisik Tekrar]" in ep2_ev["reason"]
+        assert ep2_ev["case_alert_count"] == 2
+        # Verify VLM call #7 received ONLY Episode #2 timestamps (>= 50.5), ZERO Episode #1 frames!
+        last_batch_ts = seen_vlm_batches[-1][1]
+        assert all(t >= 50.5 for t in last_batch_ts), f"Ep1 frames leaked into Ep2 VLM call: {last_batch_ts}"
+        det._vlm_dispatcher.shutdown(wait=True)
+    print("OK test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts")
+
+
 if __name__ == "__main__":
     test_1_parallel_multi_thief_tracker_and_merge_window()
     test_2_team_handoff_and_dual_head_kvkk_blur()
@@ -174,4 +440,9 @@ if __name__ == "__main__":
     test_4_bulk_shelf_sweep_tracker()
     test_5_cross_camera_kvkk_clothing_reid()
     test_6_multi_focus_hud_rendering()
+    test_7_smart_camera_pacer_parallel_and_consecutive()
+    test_8_episode_state_machine_and_vlm_tube_slicing()
+    test_9_incident_manager_co_present_exclusion_same_jacket()
+    test_10_concurrent_vlm_dispatcher_lossless_and_priority()
+    test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts()
     print("ALL_MULTI_THIEF_TESTS_PASSED")

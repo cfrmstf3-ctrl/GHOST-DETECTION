@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Deque, Dict, Optional, Protocol, Tuple
+from typing import Any, Deque, Dict, List, Optional, Protocol, Sequence, Tuple
 
 CAMERA_ALERT_MERGE_SEC = 10.0  # a non-alarm alert this close to the previous one on the camera is the same incident
 CAMERA_ALARM_GAP_SEC = 60.0  # at most one phone push per camera per minute; later ones go to the panel
@@ -324,6 +324,162 @@ class ActWatch:
         return now - since >= wait or self.again(now)
 
 
+EPISODE_HAND_RESET_SEC = 0.8  # hands outside pocket/bag this long closes the reported act
+EPISODE_MIN_GAP_SEC = REARM_GAP_SEC  # minimum separation between consecutive acts of the same person
+EPISODE_SHELF_REARM_SEC = 4.0  # slightly faster re-arm when a fresh shelf reach was observed after reset
+
+
+def _bbox_iou(
+    a: Optional[Tuple[int, int, int, int]],
+    b: Optional[Tuple[int, int, int, int]],
+) -> float:
+    if a is None or b is None:
+        return 0.0
+    ax1, ay1, ax2, ay2 = float(a[0]), float(a[1]), float(a[2]), float(a[3])
+    bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(1.0, (ax2 - ax1) * (ay2 - ay1))
+    area_b = max(1.0, (bx2 - bx1) * (by2 - by1))
+    return inter / max(1.0, area_a + area_b - inter)
+
+
+def format_episode_reason(reason: str, episode_num: int) -> str:
+    """Prefix consecutive back-to-back thefts by the same person with a clear episode counter."""
+    ep = int(episode_num or 1)
+    if ep < 2:
+        return reason
+    if ". Eylem" in reason:
+        return reason
+    return f"[{ep}. Eylem - Ardisik Tekrar] {reason}".strip()
+
+
+@dataclass
+class EpisodeStateMachine:
+    """Separates back-to-back thefts by the same shopper into distinct, independently verified episodes.
+
+    Lifecycle per track:
+      IDLE (episode_num=0, rearmed=True)
+        -> record_alert(t1) -> COOLDOWN_WAIT_RESET (episode_num=1, episode_start_ts=t1+0.15, rearmed=False)
+        -> hands leave pocket/bag & stay clear >= 0.8s -> REARMED (episode_start_ts updated to hand_clear_since - 0.5)
+        -> new shelf reach + concealment (>= 4.0-5.0s after t1) -> record_alert(t2) -> Episode #2!
+    """
+
+    episode_num: int = 0
+    episode_start_ts: float = float("-inf")
+    last_alert_ts: float = float("-inf")
+    hand_clear_since: Optional[float] = None
+    rearmed: bool = True
+    saw_new_shelf_reach: bool = False
+    hand_reset_sec: float = EPISODE_HAND_RESET_SEC
+    min_episode_gap_sec: float = EPISODE_MIN_GAP_SEC
+
+    def reset(self) -> None:
+        self.episode_num = 0
+        self.episode_start_ts = float("-inf")
+        self.last_alert_ts = float("-inf")
+        self.hand_clear_since = None
+        self.rearmed = True
+        self.saw_new_shelf_reach = False
+
+    def update(
+        self,
+        now: float,
+        *,
+        hand_inside: bool,
+        active_cue: bool = False,
+        shelf_reach: bool = False,
+    ) -> bool:
+        """Advance episode state on each analyzed frame. Returns True on the exact tick it rearms."""
+        if now < self.last_alert_ts:
+            # Clock rewound (new video in Test Lab or camera reconnect)
+            self.reset()
+            return False
+        if self.episode_num == 0:
+            self.rearmed = True
+            return False
+        just_rearmed = False
+        if not self.rearmed:
+            if hand_inside or active_cue:
+                self.hand_clear_since = None
+            else:
+                if self.hand_clear_since is None or now < self.hand_clear_since:
+                    self.hand_clear_since = float(now)
+                elif (now - self.hand_clear_since) >= self.hand_reset_sec:
+                    self.rearmed = True
+                    just_rearmed = True
+                    # Start the next episode's frame window just before the calm reset ended
+                    self.episode_start_ts = max(self.episode_start_ts, self.hand_clear_since - 0.5)
+        if self.rearmed and shelf_reach:
+            self.saw_new_shelf_reach = True
+        return just_rearmed
+
+    def can_fire_next(self, now: float, min_gap_sec: Optional[float] = None) -> bool:
+        """True when either no alert has fired yet, or hands reset and minimum clip gap elapsed."""
+        if self.episode_num == 0:
+            return True
+        if not self.rearmed:
+            return False
+        base_gap = self.min_episode_gap_sec if min_gap_sec is None else float(min_gap_sec)
+        eff_gap = min(base_gap, EPISODE_SHELF_REARM_SEC) if self.saw_new_shelf_reach else base_gap
+        return (now - self.last_alert_ts) >= eff_gap
+
+    def is_consecutive_episode(self, now: float, min_gap_sec: Optional[float] = None) -> bool:
+        """True ONLY when this person already alerted earlier AND cleanly re-armed for Episode #2+."""
+        return self.episode_num >= 1 and self.can_fire_next(now, min_gap_sec=min_gap_sec)
+
+    def record_alert(self, now: float) -> int:
+        """Close the current episode so subsequent VLM/clip frames belong solely to the next act."""
+        self.episode_num += 1
+        self.last_alert_ts = float(now)
+        self.episode_start_ts = float(now) + 0.15
+        self.rearmed = False
+        self.hand_clear_since = None
+        self.saw_new_shelf_reach = False
+        return self.episode_num
+
+    def slice_vlm_frames(
+        self,
+        vlm_frames: Sequence[Any],
+        pinned_frame: Optional[Any] = None,
+    ) -> List[Any]:
+        """Return ONLY frames belonging to the current episode (>= episode_start_ts).
+
+        Prevents Episode #1's frames or stale pinned shelf frame from leaking into Episode #2's
+        Cloud VLM verification so each back-to-back act is evaluated cleanly on its own evidence.
+        """
+        if self.episode_num == 0 or self.episode_start_ts == float("-inf"):
+            out = list(vlm_frames)
+            if (
+                pinned_frame is not None
+                and isinstance(pinned_frame, tuple)
+                and out
+                and isinstance(out[0], tuple)
+                and float(pinned_frame[0]) < float(out[0][0]) - 0.5
+                and (float(out[-1][0]) - float(pinned_frame[0])) <= 16.0
+            ):
+                out = [pinned_frame] + out
+            return out
+
+        cutoff = float(self.episode_start_ts)
+        sliced = [f for f in vlm_frames if isinstance(f, tuple) and len(f) >= 2 and float(f[0]) >= cutoff]
+        if (
+            pinned_frame is not None
+            and isinstance(pinned_frame, tuple)
+            and len(pinned_frame) >= 2
+            and float(pinned_frame[0]) >= cutoff
+            and sliced
+            and float(pinned_frame[0]) < float(sliced[0][0]) - 0.5
+            and (float(sliced[-1][0]) - float(pinned_frame[0])) <= 16.0
+        ):
+            sliced = [pinned_frame] + sliced
+        return sliced
+
+
 @dataclass
 class PersistentCue:
     """First-stage cues of one person over the last PERSIST_WINDOW_SEC seconds."""
@@ -473,11 +629,15 @@ def sustained_evidence(t_mean: float, t_checks: int, conf_t: Optional[float], du
     return t_mean >= min(0.90, base + (conf_t - 0.60))
 
 
-def phone_escalation(inp: DecisionInputs, last_alarm: float) -> bool:
-    """Phone alarm from sustained evidence, independent of the panel-alert cooldown of that person."""
+def phone_escalation(inp: DecisionInputs, last_alarm: float, *, episode_ready: bool = False) -> bool:
+    """Phone alarm from sustained evidence, independent of the panel-alert cooldown of that person.
+
+    When `episode_ready` is True (hands reset + fresh act), uses REARM_GAP_SEC instead of waiting 20 s.
+    """
+    gap = REARM_GAP_SEC if episode_ready else ESCALATION_COOLDOWN_SEC
     return bool(
         sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual)
-        and inp.now - last_alarm >= ESCALATION_COOLDOWN_SEC
+        and inp.now - last_alarm >= gap
         and inp.phone_ok
         and zone_ok(inp)
     )
@@ -585,29 +745,92 @@ def alert_level(trigger: str, feats: Dict[str, Any], conf_t: Optional[float]) ->
 
 @dataclass
 class CameraPacer:
-    """Per-camera pacing; `pace` returns None when the alert merges into the previous one on the camera.
+    """Per-camera pacing with multi-thief spatial separation and consecutive-episode bypass.
 
-    A negative gap (clock went back: new video in the lab, camera reconnect) starts fresh.
-    Replayed on real UCF store CCTV (21 normal / 12 theft clips): phone alarms per hour on normal footage
-    68 -> 18, theft clips with an alert unchanged (7/12).
+    - Legacy single-person noise bursts (same spot / same track without hand reset) still honor
+      `alarm_gap_sec` (60 s) and `alert_merge_sec` (10 s).
+    - Two spatially distinct shoppers (`track_id` differs AND box IoU < 0.25) on the SAME camera
+      can BOTH emit full red `"alarm"` alerts simultaneously without downgrading or merging.
+    - A shopper who cleanly finished Episode #1 and re-armed (`next_episode=True`) can emit a
+      second independent red `"alarm"` for Episode #2 without waiting 60 s.
     """
 
     alert_merge_sec: float = CAMERA_ALERT_MERGE_SEC
     alarm_gap_sec: float = CAMERA_ALARM_GAP_SEC
     times: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    recent_alarms: Dict[str, List[Tuple[float, Optional[int], Optional[Tuple[int, int, int, int]]]]] = field(default_factory=dict)
 
-    def pace(self, camera: str, level: str, now: float, merge_sec: Optional[float] = None) -> Optional[str]:
+    def _is_distinct_person(
+        self,
+        camera: str,
+        now: float,
+        track_id: Optional[int],
+        bbox: Optional[Tuple[int, int, int, int]],
+    ) -> bool:
+        if track_id is None or int(track_id) <= 0:
+            return False
+        tid = int(track_id)
+        raw_slots = self.recent_alarms.get(camera)
+        if not raw_slots:
+            return False
+        active_slots = [s for s in raw_slots if 0.0 <= now - s[0] < self.alarm_gap_sec]
+        self.recent_alarms[camera] = active_slots
+        if not active_slots:
+            return False
+        for _, slot_tid, slot_box in active_slots:
+            if slot_tid is not None and int(slot_tid) == tid:
+                return False
+            if bbox is not None and slot_box is not None and _bbox_iou(slot_box, bbox) >= 0.25:
+                # Same physical spot — likely tracker ID jitter on the same person
+                return False
+        return True
+
+    def record_external_alarm(
+        self,
+        camera: str,
+        now: float,
+        track_id: Optional[int] = None,
+        bbox: Optional[Tuple[int, int, int, int]] = None,
+    ) -> None:
+        """Keep pacer state in sync when an async Cloud VLM alarm fires outside `pace()`."""
+        last_any, last_alarm = self.times.get(camera, (float("-inf"), float("-inf")))
+        self.times[camera] = (max(last_any, now), max(last_alarm, now))
+        slots = [s for s in self.recent_alarms.get(camera, []) if 0.0 <= now - s[0] < self.alarm_gap_sec]
+        slots.append((float(now), int(track_id) if track_id is not None else None, bbox))
+        self.recent_alarms[camera] = slots[-12:]
+
+    def pace(
+        self,
+        camera: str,
+        level: str,
+        now: float,
+        merge_sec: Optional[float] = None,
+        *,
+        track_id: Optional[int] = None,
+        bbox: Optional[Tuple[int, int, int, int]] = None,
+        next_episode: bool = False,
+    ) -> Optional[str]:
         """`merge_sec`: shorter than usual when this is known to be another act than the last alert."""
         last_any, last_alarm = self.times.get(camera, (float("-inf"), float("-inf")))
+        if now < last_any:
+            self.recent_alarms.pop(camera, None)
+        distinct_person = self._is_distinct_person(camera, now, track_id, bbox)
         if level == "alarm" and 0.0 <= now - last_alarm < self.alarm_gap_sec:
-            level = "suspect"
+            if not (distinct_person or next_episode):
+                level = "suspect"
         if level != "alarm" and 0.0 <= now - last_any < (self.alert_merge_sec if merge_sec is None else merge_sec):
-            return None
+            if not (distinct_person or next_episode):
+                return None
         self.times[camera] = (now, now if level == "alarm" else last_alarm)
+        if level == "alarm":
+            slots = [s for s in self.recent_alarms.get(camera, []) if 0.0 <= now - s[0] < self.alarm_gap_sec]
+            slots.append((float(now), int(track_id) if track_id is not None else None, bbox))
+            self.recent_alarms[camera] = slots[-12:]
         return level
 
     def clear(self) -> None:
         self.times.clear()
+        self.recent_alarms.clear()
 
 
 @dataclass
