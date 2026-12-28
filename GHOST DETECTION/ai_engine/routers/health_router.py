@@ -150,6 +150,22 @@ async def api_ops_check_update():
     return state.ops_scheduler.check_silent_update()
 
 
+@router.get("/api/pilot/preflight")
+@router.post("/api/pilot/preflight")
+async def api_pilot_preflight(check_network: bool = True):
+    """1-click 5-second pilot store site readiness audit (cameras, AI speed, VLM Hub, Telegram roles, KVKK)."""
+    import asyncio
+    from pilot_store_features import run_pilot_preflight_diagnostics
+
+    cfg = state.config_store.load() if state.config_store else {}
+    return await asyncio.to_thread(
+        run_pilot_preflight_diagnostics,
+        detector=state.detector,
+        config=cfg,
+        check_network=bool(check_network),
+    )
+
+
 # With this exit code the Windows service (service_host.cpp) stops too; after any other end it starts the engine again.
 EXIT_CLOSED_BY_USER = 64
 

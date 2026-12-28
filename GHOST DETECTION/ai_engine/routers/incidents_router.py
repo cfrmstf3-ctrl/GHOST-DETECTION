@@ -563,3 +563,72 @@ async def test_alert(request: Request):
     event = state.detector.trigger_test_alert()
     state.audit(request, "alert.test", target=str(event.get("id", "")), summary="Test alarmi tetiklendi")
     return {"ok": True, "event": event}
+
+
+@router.get("/api/reports/executive-summary")
+async def api_executive_summary(
+    days: int = Query(default=7, ge=1, le=90),
+    avg_item_tl: Optional[float] = Query(default=None, ge=10.0, le=50000.0),
+):
+    from pilot_store_features import build_weekly_executive_summary_text, compute_executive_metrics
+
+    cfg = state.config_store.load() if state.config_store else {}
+    det = state.detector
+    alerts = det.alerts_history if det is not None else []
+    stats = det.stats if det is not None else {}
+    eff_avg = float(avg_item_tl if avg_item_tl is not None else (cfg.get("avg_item_value_tl", 350.0) or 350.0))
+    metrics = compute_executive_metrics(
+        alerts,
+        store_name=str(cfg.get("store_name") or "Mağaza 1"),
+        days=days,
+        avg_item_tl=eff_avg,
+        stats=stats,
+    )
+    return {"ok": True, "metrics": metrics, "telegram_text": build_weekly_executive_summary_text(metrics)}
+
+
+@router.get("/api/reports/executive.pdf")
+async def api_executive_pdf(
+    days: int = Query(default=7, ge=1, le=90),
+    avg_item_tl: Optional[float] = Query(default=None, ge=10.0, le=50000.0),
+):
+    from pilot_store_features import compute_executive_metrics, generate_loss_prevention_pdf
+
+    cfg = state.config_store.load() if state.config_store else {}
+    det = state.detector
+    alerts = det.alerts_history if det is not None else []
+    stats = det.stats if det is not None else {}
+    eff_avg = float(avg_item_tl if avg_item_tl is not None else (cfg.get("avg_item_value_tl", 350.0) or 350.0))
+    metrics = compute_executive_metrics(
+        alerts,
+        store_name=str(cfg.get("store_name") or "Mağaza 1"),
+        days=days,
+        avg_item_tl=eff_avg,
+        stats=stats,
+    )
+    pdf_bytes = generate_loss_prevention_pdf(metrics)
+    fname = f"GhostDetection_Rapor_{days}gun_{datetime.now().strftime('%Y%m%d')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.get("/api/alerts/{alert_id}/evidence-pack.zip")
+async def api_alert_evidence_pack(alert_id: str, request: Request):
+    from pilot_store_features import build_verified_evidence_zip
+
+    al = _find_alert(alert_id)
+    if not al:
+        return JSONResponse({"ok": False, "error": "Olay bulunamadi"}, status_code=404)
+    cfg = state.config_store.load() if state.config_store else {}
+    store_name = str(cfg.get("store_name") or "Mağaza 1")
+    zip_bytes = await asyncio.to_thread(build_verified_evidence_zip, al, store_name)
+    state.audit(request, "alert.evidence_zip", target=str(alert_id), summary="SHA-256 dogrulamali KVKK kanit paketi indirildi")
+    fname = f"GhostDetection_Kanit_{alert_id}.zip"
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

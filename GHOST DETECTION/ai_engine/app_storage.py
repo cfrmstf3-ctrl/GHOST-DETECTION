@@ -339,7 +339,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "telegram_staff_chat_ids": "",      # Optional cashier/security group Chat ID(s), comma-separated (urgent red alarms ONLY)
     "notify_suspects": False,  # Telegram gets verified red alarms only by default; unconfirmed yellow notes stay on the panel
+    "staff_uniform_enabled": False,     # KVKK-safe torso color exemption for store employees (zero face recognition)
+    "staff_uniform_color": "",          # Preset uniform/apron color: kirmizi, mavi, lacivert, yesil, turuncu, sari, bordo, mor
+    "basket_filter_enabled": True,      # Recognize retail shopping baskets so dropping items into a basket is never theft
+    "basket_color": "auto",             # "auto" | kirmizi | mavi | yesil | turuncu | sari
+    "avg_item_value_tl": 350.0,         # Estimated average saved item value (TL) for executive loss-prevention PDF report
     "ads_enabled": True,                # the advertisement bar of the panel: every installation, also with a paid licence
     "ad_feed_url": "",
     "ad_iframe_url": "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html",
@@ -522,24 +528,36 @@ TELEGRAM_RETRY_SEC = (3.0, 12.0)  # waits before the second and third try
 
 
 def send_telegram_text(bot_token: str, chat_id: str, text: str, timeout: float = 8.0, logger: Any = None) -> bool:
-    """Send a plain text operational alert/report to Telegram (non-fatal on network errors)."""
+    """Send a plain text operational alert/report to one or more Telegram chat IDs (comma/newline separated)."""
+    from pilot_store_features import parse_telegram_chat_ids
+
     tok = str(bot_token or "").strip()
-    cid = str(chat_id or "").strip()
+    cids = parse_telegram_chat_ids(chat_id)
+    if not cids and str(chat_id or "").strip():
+        cids = [str(chat_id).strip()]
     body = str(text or "").strip()
-    if not tok or not cid or not body:
+    if not tok or not cids or not body:
         return False
+    any_ok = False
     try:
         import requests
 
-        resp = requests.post(
-            f"https://api.telegram.org/bot{tok}/sendMessage",
-            data={"chat_id": cid, "text": body},
-            timeout=timeout,
-        )
-        ok = 200 <= int(resp.status_code) < 300
-        if not ok and logger is not None:
-            logger.warning("Telegram metin bildirimi basarisiz (HTTP %s).", resp.status_code)
-        return ok
+        for cid in cids:
+            try:
+                resp = requests.post(
+                    f"https://api.telegram.org/bot{tok}/sendMessage",
+                    data={"chat_id": cid, "text": body},
+                    timeout=timeout,
+                )
+                ok = 200 <= int(resp.status_code) < 300
+                if ok:
+                    any_ok = True
+                elif logger is not None:
+                    logger.warning("Telegram metin bildirimi basarisiz (chat=%s, HTTP %s).", cid, resp.status_code)
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning("Telegram metin bildirimi hatasi (chat=%s): %s", cid, redact_secrets(str(exc)))
+        return any_ok
     except Exception as exc:
         if logger is not None:
             logger.warning("Telegram metin bildirimi hatasi: %s", redact_secrets(str(exc)))
@@ -555,13 +573,19 @@ def send_telegram_alert_async(
     ad_footer: str = "",
     reply_markup: str = "",
     hint: str = "",
+    extra_chat_ids: str = "",
 ) -> Optional[threading.Thread]:
-    """One message per alert: the evidence video with its buttons. Only without a usable clip is it a text message.
+    """One message per alert per recipient: the evidence video with its buttons. Only without a usable clip is it text.
 
+    Supports multiple comma-separated Patron + Cashier/Security Chat IDs cleanly in one worker thread.
     A lost connection or "too many messages" (alerts in quick succession) is tried again; a refusal is not."""
+    from pilot_store_features import resolve_telegram_recipients
+
     tok = str(bot_token or "").strip()
-    cid = str(chat_id or "").strip()
-    if not tok or not cid:
+    cids = resolve_telegram_recipients(chat_id, extra_chat_ids, role="alarm")
+    if not cids and str(chat_id or "").strip():
+        cids = [str(chat_id).strip()]
+    if not tok or not cids:
         return None
 
     sure = str(event.get("level", "alarm")) != "suspect"
@@ -576,8 +600,8 @@ def send_telegram_alert_async(
     if str(ad_footer or "").strip():
         caption += f"\n\n{str(ad_footer).strip()[:160]}"
 
-    def _send_video(requests: Any) -> Any:
-        form: Dict[str, Any] = {"chat_id": cid, "caption": caption, "supports_streaming": "true"}
+    def _send_video(requests: Any, target_cid: str) -> Any:
+        form: Dict[str, Any] = {"chat_id": target_cid, "caption": caption, "supports_streaming": "true"}
         if reply_markup:
             form["reply_markup"] = reply_markup
         with video_path.open("rb") as fh:
@@ -586,16 +610,16 @@ def send_telegram_alert_async(
                 files={"video": (video_path.name, fh, "video/mp4")}, timeout=30.0,
             )
 
-    def _send_text(requests: Any) -> Any:
-        payload: Dict[str, Any] = {"chat_id": cid, "text": caption + "\n\n(Video gönderilemedi; panelden izleyin.)"}
+    def _send_text(requests: Any, target_cid: str) -> Any:
+        payload: Dict[str, Any] = {"chat_id": target_cid, "text": caption + "\n\n(Video gönderilemedi; panelden izleyin.)"}
         if reply_markup:
             payload["reply_markup"] = reply_markup
         return requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", json=payload, timeout=8.0)
 
-    def _delivered(send: Callable[[Any], Any], requests: Any) -> bool:
+    def _delivered(send: Callable[[Any, str], Any], requests: Any, target_cid: str) -> bool:
         for wait in (*TELEGRAM_RETRY_SEC, None):
             try:
-                resp = send(requests)
+                resp = send(requests, target_cid)
                 if resp.status_code < 400:
                     return True
                 problem = f"HTTP {resp.status_code}"
@@ -607,7 +631,7 @@ def send_telegram_alert_async(
             except (OSError, ValueError) as exc:
                 problem = redact_secrets(str(exc))
             if logger is not None:
-                logger.warning("Telegram bildirimi gonderilemedi (%s)%s", problem, "" if wait is None else f", {wait:.0f} sn sonra yeniden")
+                logger.warning("Telegram bildirimi gonderilemedi (chat=%s, %s)%s", target_cid, problem, "" if wait is None else f", {wait:.0f} sn sonra yeniden")
             if wait is None:
                 return False
             time.sleep(wait)
@@ -620,12 +644,14 @@ def send_telegram_alert_async(
             if logger is not None:
                 logger.warning("Telegram bildirimi gonderilemedi: %s", exc)
             return
-        if video_path is not None and video_path.is_file() and _delivered(_send_video, requests):
-            if logger is not None:
-                logger.info("Telegram video bildirimi gonderildi: id=%s lvl=%s", event.get("id", ""), event.get("level", ""))
-            return
-        if _delivered(_send_text, requests) and logger is not None:
-            logger.info("Telegram metin bildirimi gonderildi: id=%s lvl=%s", event.get("id", ""), event.get("level", ""))
+        has_vid = video_path is not None and video_path.is_file()
+        for target_cid in cids:
+            if has_vid and _delivered(_send_video, requests, target_cid):
+                if logger is not None:
+                    logger.info("Telegram video bildirimi gonderildi: id=%s lvl=%s chat=%s", event.get("id", ""), event.get("level", ""), target_cid)
+                continue
+            if _delivered(_send_text, requests, target_cid) and logger is not None:
+                logger.info("Telegram metin bildirimi gonderildi: id=%s lvl=%s chat=%s", event.get("id", ""), event.get("level", ""), target_cid)
 
     th = threading.Thread(target=_worker, daemon=True)
     th.start()
@@ -633,26 +659,34 @@ def send_telegram_alert_async(
 
 
 def send_test_telegram(cfg: Dict[str, Any]) -> str:
-    """Send one test message with the saved Telegram settings; returns '' on success or Turkish error."""
+    """Send one test message to all configured Patron + Staff Telegram Chat IDs; returns '' on success or Turkish error."""
+    from pilot_store_features import resolve_telegram_recipients
+
     tok = str(cfg.get("telegram_bot_token") or "").strip()
-    cid = str(cfg.get("telegram_chat_id") or "").strip()
-    if not tok or not cid:
+    cids = resolve_telegram_recipients(cfg.get("telegram_chat_id"), cfg.get("telegram_staff_chat_ids"), role="alarm")
+    if not cids and str(cfg.get("telegram_chat_id") or "").strip():
+        cids = [str(cfg.get("telegram_chat_id")).strip()]
+    if not tok or not cids:
         return "Telegram Bot Token ve Chat ID alanlarını doldurun."
     try:
         import requests
 
         store = str(cfg.get("store_name") or "Mağaza 1").strip()
         url = f"https://api.telegram.org/bot{tok}/sendMessage"
-        resp = requests.post(
-            url,
-            json={
-                "chat_id": cid,
-                "text": f"Ghost Detection Pro v{APP_VERSION} ({store}) — Telegram bildirim testi başarılı!",
-            },
-            timeout=8.0,
-        )
-        if resp.status_code >= 400:
-            return f"Telegram API hatası (HTTP {resp.status_code}): Bot Token veya Chat ID hatalı olabilir."
+        failed: List[str] = []
+        for cid in cids:
+            resp = requests.post(
+                url,
+                json={
+                    "chat_id": cid,
+                    "text": f"Ghost Detection Pro v{APP_VERSION} ({store}) — Telegram bildirim testi başarılı!",
+                },
+                timeout=8.0,
+            )
+            if resp.status_code >= 400:
+                failed.append(f"{cid} (HTTP {resp.status_code})")
+        if failed:
+            return f"Bazı alıcılara gönderilemedi: {', '.join(failed)} — Bot Token veya Chat ID hatalı olabilir."
         return ""
     except (OSError, ValueError, ImportError) as exc:
         return f"Telegram bağlantı hatası: {redact_secrets(str(exc))}"

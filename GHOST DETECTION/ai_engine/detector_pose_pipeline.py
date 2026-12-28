@@ -340,6 +340,14 @@ class DetectorPosePipelineMixin:
                 propagator_items.append({"track_id": tid, "bbox": bbox, "label": f"ID:{tid} | Maskeli", "color": (200, 160, 70), "confirmed": False})
                 continue
 
+            # 1b) KVKK-Safe Staff Uniform / Apron Exemption (zero face recognition; skips false alarms & VLM burn on employees)
+            sf_mod = getattr(self, "staff_filter", None)
+            if sf_mod is not None and sf_mod.is_staff(cam_co_key, tid, now, frame, bbox):
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), (235, 165, 65), 1)
+                cv2.putText(annotated, f"ID:{tid} | Personel", (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (235, 165, 65), 1, cv2.LINE_AA)
+                propagator_items.append({"track_id": tid, "bbox": bbox, "label": f"ID:{tid} | Personel", "color": (235, 165, 65), "confirmed": False})
+                continue
+
             active_foot_bboxes.append(bbox)
 
             # 2) Chest-up webcam view: the crop models misfire on it, so only a hand going into a pocket or jacket counts.
@@ -755,6 +763,19 @@ class DetectorPosePipelineMixin:
                         kcf_f,
                         bbox,
                     )
+
+            # Retail Shopping Basket / Cart Awareness: never confuse dropping items into an open store basket with bag theft
+            bf_mod = getattr(self, "basket_filter", None)
+            store_basket_box = bf_mod.detect_basket_box(frame, bbox) if (bf_mod is not None and not chest_only) else None
+            if store_basket_box is not None and state.intake.candidate_bag_box is not None:
+                if bf_mod.boxes_overlap(store_basket_box, state.intake.candidate_bag_box, min_iou=0.22):
+                    state.intake.candidate_bag_box = None
+            wrist_in_store_basket = False
+            if store_basket_box is not None and kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                for w_bk in (KP_L_WRIST, KP_R_WRIST):
+                    if float(kcf_f[w_bk]) >= 0.25 and bf_mod.point_in_basket((float(kps_f[w_bk][0]), float(kps_f[w_bk][1])), store_basket_box, pad=18):
+                        wrist_in_store_basket = True
+                        break
 
             bag_box_now = state.intake.candidate_bag_box
             bag_now = False
@@ -1239,9 +1260,11 @@ class DetectorPosePipelineMixin:
                 if obj_upd.active_items or obj_upd.concealment is not None:
                     draw_tracked_items(annotated, obj_upd.active_items, obj_upd.concealment)
 
-            own_clear_all = bool(dec_in.own_ok and not own_state_active and not obj_own_holding)
+            own_clear_all = bool(dec_in.own_ok and not own_state_active and not obj_own_holding and not wrist_in_store_basket)
             if not own_clear_all:
                 shelf_reach_conceal = False
+                if wrist_in_store_basket:
+                    object_conceal_triggered = False
 
             # --- Counter-Surveillance Head-Scan ("Etrafi Kolacan Etme") ---
             head_scanning = False

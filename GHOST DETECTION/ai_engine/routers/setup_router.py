@@ -170,7 +170,13 @@ class PartialConfigPayload(BaseModel):
     extra_cameras: Optional[str] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
+    telegram_staff_chat_ids: Optional[str] = None
     notify_suspects: Optional[bool] = None
+    staff_uniform_enabled: Optional[bool] = None
+    staff_uniform_color: Optional[str] = None
+    basket_filter_enabled: Optional[bool] = None
+    basket_color: Optional[str] = None
+    avg_item_value_tl: Optional[float] = None
     notify_from: Optional[str] = None
     notify_until: Optional[str] = None
     email_sender: Optional[str] = None
@@ -946,3 +952,66 @@ async def api_clear_google_profile(request: Request):
     })
     state.audit(request, "auth.google_signout", summary="Google oturumu kapatildi")
     return {"ok": True}
+
+
+class StaffUniformPayload(BaseModel):
+    enabled: Optional[bool] = None
+    preset_color: Optional[str] = None
+    clear_enrolled: bool = False
+
+
+@router.get("/api/pilot/staff-uniforms")
+async def api_get_staff_uniforms():
+    det = state.detector
+    sf = getattr(det, "staff_filter", None) if det is not None else None
+    if sf is None:
+        return {"ok": False, "enabled": False, "preset_color": "", "enrolled_count": 0}
+    return {"ok": True, **sf.status()}
+
+
+@router.post("/api/pilot/staff-uniforms")
+async def api_set_staff_uniforms(payload: StaffUniformPayload, request: Request):
+    det = state.detector
+    sf = getattr(det, "staff_filter", None) if det is not None else None
+    if sf is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    res = sf.configure(
+        enabled=payload.enabled,
+        preset_color=payload.preset_color,
+        clear_enrolled=bool(payload.clear_enrolled),
+    )
+    if state.config_store is not None:
+        state.config_store.merge_partial({
+            "staff_uniform_enabled": res["enabled"],
+            "staff_uniform_color": res["preset_color"],
+        })
+    state.audit(request, "pilot.staff_uniform", summary=f"Personel uniforma filtresi: enabled={res['enabled']} color={res['preset_color']}")
+    return {"ok": True, **res}
+
+
+@router.post("/api/pilot/staff-uniforms/enroll-alert/{alert_id}")
+async def api_enroll_staff_from_alert(alert_id: str, request: Request):
+    """1-click 'Bu kişi personel': learns torso uniform HSV histogram (KVKK-safe) & marks alert false_alarm."""
+    import cv2
+
+    det = state.detector
+    sf = getattr(det, "staff_filter", None) if det is not None else None
+    if det is None or sf is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    al = next((a for a in det.alerts_history if str(a.get("id", "")) == str(alert_id)), None)
+    if al is None:
+        return JSONResponse({"ok": False, "error": "Olay bulunamadi"}, status_code=404)
+    img_p = Path(str(al.get("suspect_image_path") or ""))
+    if not img_p.is_file():
+        return JSONResponse({"ok": False, "error": "Olay gorseli bulunamadi"}, status_code=404)
+    img = cv2.imread(str(img_p))
+    if img is None or img.size == 0:
+        return JSONResponse({"ok": False, "error": "Gorsel okunamadi"}, status_code=400)
+    ok = sf.enroll_from_image(img, label=f"Personel ({al.get('camera_name', 'Kamera')})")
+    if not ok:
+        return JSONResponse({"ok": False, "error": "Govde renk imzasi cikarilamadi"}, status_code=400)
+    if state.config_store is not None:
+        state.config_store.merge_partial({"staff_uniform_enabled": True})
+    det.record_alert_feedback(alert_id, "false_alarm", false_alarm_reason="personel_uniformasi")
+    state.audit(request, "pilot.staff_enroll", target=str(alert_id), summary="Olaydan personel uniforma renk imzasi kaydedildi")
+    return {"ok": True, **sf.status()}

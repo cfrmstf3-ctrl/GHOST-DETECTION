@@ -57,11 +57,13 @@ WEB_UI_DIR = Path(__file__).resolve().parent / "web_ui"
 
 _MOBILE_ALLOWED_PREFIXES = (
     "/mobile",
+    "/kasa",
     "/api/mobile/",
     "/media/alert/",
     "/clips/",
     "/alerts",
     "/api/cases",
+    "/api/pilot/staff-uniforms/enroll-alert/",
 )
 
 _MEDIA_TICKET_PREFIXES = ("/media/alert/", "/clips/")
@@ -321,6 +323,11 @@ async def edge_auth_middleware(request: Request, call_next):
             resp.set_cookie(key="ghost_admin", value=state.api_token, httponly=True, samesite="strict", path="/")
         return resp
 
+    if path == "/kasa" and is_local:
+        resp = await call_next(request)
+        resp.set_cookie(key="ghost_admin", value=state.api_token, httponly=True, samesite="strict", path="/")
+        return resp
+
     # Admin RBAC endpoints enforce their own role check in admin_router (require_admin_session)
     if path.startswith("/api/admin/"):
         return await call_next(request)
@@ -385,6 +392,14 @@ async def web_mobile():
     if p.is_file():
         return FileResponse(str(p), media_type="text/html; charset=utf-8")
     return HTMLResponse("<h2>Ghost Detection Personel Bildirim Ekranı</h2>")
+
+
+@app.get("/kasa")
+async def web_kasa():
+    p = WEB_UI_DIR / "kasa.html"
+    if p.is_file():
+        return FileResponse(str(p), media_type="text/html; charset=utf-8")
+    return HTMLResponse("<h2>Ghost Detection Kasa Müdahale Ekranı</h2>")
 
 
 @app.get("/manifest.json")

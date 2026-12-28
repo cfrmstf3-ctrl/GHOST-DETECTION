@@ -66,6 +66,7 @@ class EdgeOpsScheduler:
         self._last_cleanup_ts = 0.0
         self._last_alive_touch_ts = 0.0
         self._last_update_day = ""
+        self._last_weekly_summary_week = ""
         self._lock = threading.Lock()
         self.camera_watchdog = CameraHealthWatchdog(self._send_telegram_ops, offline_minutes=3.0)
         self.power_watchdog = PowerOutageWatchdog(self._config_dir / "last_alive.json", self._send_telegram_ops, outage_minutes=3.0)
@@ -178,6 +179,25 @@ class EdgeOpsScheduler:
                 if sent_ev and sent_ev.get("sent"):
                     with self._lock:
                         self.status["last_boss_summary_day"] = str(sent_ev.get("day") or "")
+                    # Automatic Sunday evening weekly loss-prevention summary to Patron (owner Chat IDs ONLY)
+                    dt_now = datetime.now()
+                    iso_wk = f"{dt_now.isocalendar()[0]}-W{dt_now.isocalendar()[1]:02d}"
+                    if dt_now.weekday() == 6 and self._last_weekly_summary_week != iso_wk:
+                        self._last_weekly_summary_week = iso_wk
+                        try:
+                            from pilot_store_features import build_weekly_executive_summary_text, compute_executive_metrics
+
+                            wk_m = compute_executive_metrics(
+                                self._get_alerts() or [],
+                                store_name=store_name,
+                                days=7,
+                                avg_item_tl=float(cfg.get("avg_item_value_tl", 350.0) or 350.0),
+                                stats=st,
+                            )
+                            self._send_telegram_ops(build_weekly_executive_summary_text(wk_m))
+                        except Exception as wk_exc:
+                            if self._logger:
+                                self._logger.warning("Haftalik patron raporu gonderilemedi: %s", wk_exc)
             except Exception as exc:
                 if self._logger:
                     self._logger.warning("Saglik/ozet zamanlayici hatasi: %s", exc)

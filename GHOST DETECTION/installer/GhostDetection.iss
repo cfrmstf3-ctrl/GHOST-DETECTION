@@ -117,6 +117,7 @@ Source: "..\ai_engine\retail_advanced.py"; DestDir: "{app}\ai_engine"; Flags: ig
 Source: "..\ai_engine\enterprise_scale.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fleet_worker.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\store_watchdog.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\pilot_store_features.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fusion_engine.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\pipeline_utils.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\overlay_renderer.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion

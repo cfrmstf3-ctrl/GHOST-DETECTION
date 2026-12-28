@@ -108,8 +108,14 @@ class DetectorConfig:
     auto_low_light: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    telegram_staff_chat_ids: str = ""
     notify_suspects: bool = False  # Telegram gets verified red alarms only by default (yellow notes stay in panel)
     ad_telegram_footer: str = ""
+    staff_uniform_enabled: bool = False
+    staff_uniform_color: str = ""
+    basket_filter_enabled: bool = True
+    basket_color: str = "auto"
+    avg_item_value_tl: float = 350.0
     extra_cameras: str = ""
     mirror_cameras: str = ""  # camera names shown flipped left-right, one per line
     performance_profile: str = "balanced"

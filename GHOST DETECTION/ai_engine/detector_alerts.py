@@ -499,11 +499,21 @@ class DetectorAlertDispatchMixin:
             )
 
     def _goes_to_telegram(self, level: str, event_type: str) -> bool:
-        """Every confirmed alarm goes to Telegram (and yellow suspects too if notify_suspects is enabled)."""
+        """Every confirmed alarm goes to Telegram Patron + Cashier/Security recipients (and yellow suspects if enabled)."""
+        from pilot_store_features import resolve_telegram_recipients
+
         if time.time() < self._telegram_muted_until:
             return False
         wanted = level == "alarm" or self.config.notify_suspects
-        return bool(wanted and self.config.telegram_bot_token and self.config.telegram_chat_id)
+        has_rcpt = bool(
+            resolve_telegram_recipients(
+                self.config.telegram_chat_id,
+                getattr(self.config, "telegram_staff_chat_ids", ""),
+                role="alarm",
+            )
+            or str(self.config.telegram_chat_id or "").strip()
+        )
+        return bool(wanted and self.config.telegram_bot_token and has_rcpt)
 
     def _alarm_followed(self, camera: str, track_id: int, alert_ts: float) -> bool:
         """A note turned into an alarm while its clip was recording: the alarm brings its own video, one message is enough."""
@@ -521,17 +531,25 @@ class DetectorAlertDispatchMixin:
 
     def _store_vlm_context(self, camera_name: str) -> str:
         """Build sanitized per-store/camera dynamic context memory for Gemini VLM."""
+        parts: List[str] = []
         vctx = getattr(self, "vlm_context", None)
-        if vctx is None:
-            return ""
-        try:
-            return vctx.build_context(
-                camera_name,
-                sector=str(getattr(self.config, "sector", "market") or "market"),
-                custom_notes=str(getattr(self.config, "store_vlm_notes", "") or ""),
+        if vctx is not None:
+            try:
+                base = vctx.build_context(
+                    camera_name,
+                    sector=str(getattr(self.config, "sector", "market") or "market"),
+                    custom_notes=str(getattr(self.config, "store_vlm_notes", "") or ""),
+                )
+                if base:
+                    parts.append(base)
+            except Exception:
+                pass
+        if bool(getattr(self.config, "basket_filter_enabled", True)):
+            bcol = str(getattr(self.config, "basket_color", "auto") or "auto")
+            parts.append(
+                f"Open retail shopping baskets ({bcol}) and carts are normal checkout carry, NOT theft."
             )
-        except Exception:
-            return ""
+        return " | ".join(parts)[:280]
 
     def _raise_alert(
         self, state: PersonTrackState, inp: DecisionInputs, trigger: str, paced: Optional[Tuple[float, float]], **alert: Any
@@ -698,6 +716,7 @@ class DetectorAlertDispatchMixin:
                         logger=self._logger,
                         ad_footer=self.config.ad_telegram_footer,
                         reply_markup=build_alert_inline_keyboard(str(late_upgrade_ev.get("id", ""))),
+                        extra_chat_ids=str(getattr(self.config, "telegram_staff_chat_ids", "") or ""),
                     )
                     self._logger.info("Geciken VLM onayi ile Telegram alarmi gonderildi: id=%s", late_upgrade_ev.get("id", ""))
 
@@ -1299,6 +1318,7 @@ class DetectorAlertDispatchMixin:
                 ad_footer=self.config.ad_telegram_footer,
                 reply_markup=tg_markup,
                 hint=hint,
+                extra_chat_ids=str(getattr(self.config, "telegram_staff_chat_ids", "") or ""),
             )
 
         focus_norm: Optional[Tuple[float, float, float]] = None

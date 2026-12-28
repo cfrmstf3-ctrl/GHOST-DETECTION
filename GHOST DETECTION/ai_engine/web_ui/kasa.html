@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ghost Detection Pro — Kasa Müdahale Ekranı</title>
+  <link rel="icon" type="image/png" href="/web_assets/favicon.png" />
+  <style>
+    :root {
+      --bg: #070b12;
+      --card: #101725;
+      --border: #1e2a40;
+      --text: #eef3fb;
+      --muted: #8fa1bf;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 22px;
+      background: #0c1220;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 18px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .dot.alert { background: var(--red); box-shadow: 0 0 16px var(--red); animation: pulse 0.9s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    button, select {
+      background: #172235;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--cyan); }
+    .btn-green { background: #14532d; border-color: #22c55e; font-weight: 700; }
+    .btn-red { background: #7f1d1d; border-color: #ef4444; font-weight: 700; }
+    .btn-muted { background: #1f2937; }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 22px;
+    }
+    .idle-card {
+      width: 100%;
+      max-width: 760px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 40px 28px;
+      text-align: center;
+    }
+    .idle-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #86efac;
+      font-weight: 700;
+      font-size: 15px;
+      margin-bottom: 18px;
+    }
+    .clock { font-size: 52px; font-weight: 800; letter-spacing: 2px; margin: 10px 0 8px; }
+    .sub { color: var(--muted); font-size: 15px; margin-bottom: 22px; }
+    .cam-pills { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #162135;
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+    .pill.ok { border-color: rgba(34,197,94,0.45); color: #86efac; }
+    .pill.off { border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+    .alert-card {
+      display: none;
+      width: 100%;
+      max-width: 1040px;
+      background: var(--card);
+      border: 2px solid var(--red);
+      box-shadow: 0 0 42px rgba(239, 68, 68, 0.25);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .alert-card.active { display: grid; grid-template-columns: 1.15fr 1fr; }
+    @media (max-width: 820px) { .alert-card.active { grid-template-columns: 1fr; } }
+    .media-box {
+      background: #04070d;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+      position: relative;
+    }
+    .media-box img, .media-box video {
+      max-width: 100%;
+      max-height: 520px;
+      object-fit: contain;
+    }
+    .media-tag {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      background: rgba(239, 68, 68, 0.92);
+      color: #fff;
+      font-weight: 800;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .info-box { padding: 26px; display: flex; flex-direction: column; justify-content: space-between; gap: 18px; }
+    .aisle-title { font-size: 28px; font-weight: 800; color: #fecaca; }
+    .meta { color: var(--muted); font-size: 15px; line-height: 1.6; }
+    .reason {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 15px;
+      color: #fde68a;
+    }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .actions button { padding: 14px; font-size: 15px; }
+    .actions .full { grid-column: 1 / -1; }
+    .history-bar {
+      padding: 10px 22px;
+      background: #0b111d;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      overflow-x: auto;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .h-item {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: #141e30;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      color: var(--text);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot" id="statusDot"></span>
+      <span>KASA MÜDAHALE EKRANI</span>
+      <span id="storeTitle" style="color:var(--muted);font-weight:500;font-size:14px"></span>
+    </div>
+    <div class="controls">
+      <select id="soundMode" title="Gizli sesli uyarı modu">
+        <option value="chime">🔔 Hafif Ding-Dong (Gizli)</option>
+        <option value="code">🗣️ Kodlu Anons ("Reyon kontrol")</option>
+        <option value="mute">🔇 Sessiz (Yalnızca Ekran)</option>
+      </select>
+      <button id="btnTestChime" type="button">🔊 Ses Testi</button>
+      <button id="btnFullscreen" type="button">⛶ Tam Ekran</button>
+      <a href="/" style="color:var(--cyan);font-size:13px;text-decoration:none;margin-left:4px">Ana Panel →</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="idle-card" id="idleCard">
+      <div class="idle-badge">● KASA HAZIR — CANLI İZLEME AKTİF</div>
+      <div class="clock" id="clockEl">--:--:--</div>
+      <div class="sub">Onaylı bir olay olduğunda şüphelinin kıyafet görüntüsü ve reyon bilgisi 2 saniye içinde burada açılır.</div>
+      <div class="cam-pills" id="camPills"></div>
+    </section>
+
+    <section class="alert-card" id="alertCard">
+      <div class="media-box">
+        <span class="media-tag" id="mediaTag">🚨 ÇIKIŞTA KONTROL</span>
+        <img id="alertImg" alt="Şüpheli kıyafet görüntüsü (KVKK yüz bulanık)" />
+        <video id="alertVideo" controls autoplay loop muted playsinline style="display:none"></video>
+      </div>
+      <div class="info-box">
+        <div>
+          <div class="aisle-title" id="aisleTitle">Kamera 1</div>
+          <div class="meta" id="alertMeta"></div>
+          <div class="reason" id="alertReason" style="margin-top:14px"></div>
+        </div>
+        <div class="actions">
+          <button class="btn-green" id="btnConfirm" type="button">✅ Doğru (Çıkışta Durduruldu)</button>
+          <button class="btn-red" id="btnFalse" type="button">❌ Yanlış Alarm</button>
+          <button class="btn-muted" id="btnStaff" type="button">👔 Bu Kişi Personel</button>
+          <button class="btn-muted" id="btnDismiss" type="button">Ekranı Temizle</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="history-bar" id="historyBar">
+    <span>Son Alarmlar:</span>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let activeAlert = null;
+    let seenIds = new Set();
+    let recentAlerts = [];
+    let autoHideTimer = null;
+
+    function updateClock() {
+      const d = new Date();
+      $("clockEl").textContent = d.toLocaleTimeString("tr-TR", { hour12: false });
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    function playDiscreetSound(cameraName) {
+      const mode = $("soundMode").value;
+      if (mode === "mute") return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const playTone = (freq, start, dur) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = freq;
+          gain.gain.setValueAtTime(0.001, ctx.currentTime + start);
+          gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + start + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime + start);
+          osc.stop(ctx.currentTime + start + dur);
+        };
+        playTone(880, 0.0, 0.24);
+        playTone(1174.66, 0.22, 0.36);
+      } catch (_) {}
+      if (mode === "code" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(`${cameraName || "Reyon"} kontrol lütfen.`);
+          u.lang = "tr-TR";
+          u.rate = 1.05;
+          window.speechSynthesis.speak(u);
+        } catch (_) {}
+      }
+    }
+
+    function showAlert(ev, speak = true) {
+      if (!ev || !ev.id) return;
+      activeAlert = ev;
+      $("statusDot").classList.add("alert");
+      $("idleCard").style.display = "none";
+      $("alertCard").classList.add("active");
+      $("aisleTitle").textContent = `📍 ${ev.camera_name || "Kamera 1"}`;
+      $("alertMeta").textContent = `Saat: ${ev.timestamp || ""}  •  Güven: %${ev.confidence || 0}  •  ID: ${ev.id}`;
+      $("alertReason").textContent = ev.reason || "Ürün gizleme tespit edildi — çıkışta kontrol edin.";
+      $("mediaTag").textContent = ev.level === "alarm" ? "🚨 ONAYLI ALARM — ÇIKIŞTA KONTROL" : "🟡 ŞÜPHELİ HAREKET";
+
+      const img = $("alertImg");
+      const vid = $("alertVideo");
+      if (ev.video_status === "ready") {
+        img.style.display = "none";
+        vid.style.display = "block";
+        vid.src = `/clips/${encodeURIComponent(ev.id)}.mp4?t=${Date.now()}`;
+        vid.play().catch(() => {});
+      } else {
+        vid.style.display = "none";
+        vid.pause();
+        img.style.display = "block";
+        img.src = ev.suspect_image_base64
+          ? `data:image/jpeg;base64,${ev.suspect_image_base64}`
+          : `/media/alert/${encodeURIComponent(ev.id)}/body.jpg?t=${Date.now()}`;
+      }
+
+      if (speak) playDiscreetSound(ev.camera_name);
+      clearTimeout(autoHideTimer);
+      autoHideTimer = setTimeout(clearAlertView, 90000);
+    }
+
+    function clearAlertView() {
+      activeAlert = null;
+      $("statusDot").classList.remove("alert");
+      $("alertCard").classList.remove("active");
+      $("idleCard").style.display = "block";
+      $("alertVideo").pause();
+    }
+
+    function renderHistory() {
+      const bar = $("historyBar");
+      bar.innerHTML = "<span>Son Alarmlar:</span>";
+      for (const a of recentAlerts.slice(0, 8)) {
+        const el = document.createElement("button");
+        el.className = "h-item";
+        el.textContent = `${a.timestamp ? a.timestamp.slice(11, 16) : ""} • ${a.camera_name || "Kamera"} (%${a.confidence || 0})`;
+        el.onclick = () => showAlert(a, false);
+        bar.appendChild(el);
+      }
+    }
+
+    async function sendFeedback(verdict) {
+      if (!activeAlert) return;
+      const aid = activeAlert.id;
+      try {
+        await fetch(`/alerts/${encodeURIComponent(aid)}/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ verdict }),
+        });
+      } catch (_) {}
+      clearAlertView();
+    }
+
+    async function enrollStaffFromActive() {
+      if (!activeAlert) return;
+      const aid = activeAlert.id;
+      try {
+        await fetch(`/api/pilot/staff-uniforms/enroll-alert/${encodeURIComponent(aid)}`, { method: "POST" });
+      } catch (_) {}
+      clearAlertView();
+    }
+
+    $("btnConfirm").onclick = () => sendFeedback("confirmed");
+    $("btnFalse").onclick = () => sendFeedback("false_alarm");
+    $("btnStaff").onclick = () => enrollStaffFromActive();
+    $("btnDismiss").onclick = clearAlertView;
+    $("btnTestChime").onclick = () => playDiscreetSound("Reyon 1");
+    $("btnFullscreen").onclick = () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    };
+
+    async function pollStatus() {
+      try {
+        const r = await fetch("/stats");
+        if (!r.ok) return;
+        const st = await r.json();
+        const pills = $("camPills");
+        pills.innerHTML = "";
+        for (const c of (st.camera_statuses || [])) {
+          const s = document.createElement("span");
+          s.className = "pill " + (c.connected ? "ok" : "off");
+          s.textContent = `${c.connected ? "●" : "○"} ${c.name || "Kamera"}`;
+          pills.appendChild(s);
+        }
+      } catch (_) {}
+    }
+
+    async function pollAlerts(initial = false) {
+      try {
+        const r = await fetch("/alerts");
+        if (!r.ok) return;
+        const data = await r.json();
+        const list = (data.alerts || []).filter((a) => a.level === "alarm");
+        recentAlerts = list;
+        renderHistory();
+        if (initial) {
+          list.forEach((a) => seenIds.add(a.id));
+          return;
+        }
+        for (const a of list.slice(0, 3)) {
+          if (!seenIds.has(a.id)) {
+            seenIds.add(a.id);
+            showAlert(a, true);
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    function connectWS() {
+      try {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${proto}//${location.host}/ws/alerts`);
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data);
+            const ev = msg.data || msg.alert;
+            if (msg.type === "alert" && ev && ev.level === "alarm") {
+              if (!seenIds.has(ev.id)) {
+                seenIds.add(ev.id);
+                recentAlerts.unshift(ev);
+                renderHistory();
+              }
+              showAlert(ev, true);
+            } else if (msg.type === "video_ready" && activeAlert) {
+              const vidId = msg.id || (ev && ev.id);
+              if (vidId && String(vidId) === String(activeAlert.id)) {
+                showAlert({ ...activeAlert, video_status: msg.video_status || "ready" }, false);
+              }
+            } else if (msg.type === "stats" && msg.data && Array.isArray(msg.data.camera_statuses)) {
+              const pills = $("camPills");
+              pills.innerHTML = "";
+              for (const c of msg.data.camera_statuses) {
+                const s = document.createElement("span");
+                s.className = "pill " + (c.connected ? "ok" : "off");
+                s.textContent = `${c.connected ? "●" : "○"} ${c.name || "Kamera"}`;
+                pills.appendChild(s);
+              }
+            }
+          } catch (_) {}
+        };
+        ws.onclose = () => setTimeout(connectWS, 3000);
+      } catch (_) {
+        setTimeout(connectWS, 5000);
+      }
+    }
+
+    pollStatus();
+    pollAlerts(true);
+    connectWS();
+    setInterval(pollStatus, 5000);
+    setInterval(() => pollAlerts(false), 4000);
+  </script>
+</body>
+</html>

@@ -231,6 +231,7 @@ class ShopliftingDetector(
             TeamBehaviorDetector,
         )
         from object_tracker import ObjectInHandTracker
+        from pilot_store_features import ShoppingBasketFilter, StaffUniformFilter
         from retail_advanced import (
             BackTurnConcealmentDetector,
             GrabAndRunDetector,
@@ -247,6 +248,15 @@ class ShopliftingDetector(
         )
         self.item_vanish = ClassAgnosticItemVanishDetector()
         self.object_tracker = ObjectInHandTracker()
+        self.staff_filter = StaffUniformFilter(
+            self._data_dirs["config"],
+            enabled=bool(getattr(config, "staff_uniform_enabled", False)),
+            preset_color=str(getattr(config, "staff_uniform_color", "") or ""),
+        )
+        self.basket_filter = ShoppingBasketFilter(
+            enabled=bool(getattr(config, "basket_filter_enabled", True)),
+            basket_color=str(getattr(config, "basket_color", "auto") or "auto"),
+        )
         self.open_bag_drop = OpenBagDropDetector()
         self.package_tamper = PackageTamperAndConsumptionDetector()
         self.grab_and_run = GrabAndRunDetector()
@@ -610,6 +620,14 @@ class ShopliftingDetector(
         set_overlay_style(new_config.overlay_style)
         self.stats["heatmap_enabled"] = bool(new_config.heatmap_enabled)
         self.clip_checks.enabled = bool(new_config.clip_ai_enabled)
+        if getattr(self, "staff_filter", None) is not None:
+            self.staff_filter.configure(
+                enabled=bool(getattr(new_config, "staff_uniform_enabled", False)),
+                preset_color=str(getattr(new_config, "staff_uniform_color", "") or ""),
+            )
+        if getattr(self, "basket_filter", None) is not None:
+            self.basket_filter.enabled = bool(getattr(new_config, "basket_filter_enabled", True))
+            self.basket_filter.basket_color = str(getattr(new_config, "basket_color", "auto") or "auto").strip().lower()
         self.stats["camera_names"] = [n for _, n in new_config.camera_entries()]
         if restart_needed and self.running:
             self._logger.info("Ayar degisikligi ile kameralar yeniden baslatiliyor.")
