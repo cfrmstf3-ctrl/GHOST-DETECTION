@@ -724,7 +724,7 @@ class DetectorAlertDispatchMixin:
                         camera_name=cam,
                         blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                         escalate_borderline=True,
-                        distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.28),
+                        distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.34),
                         store_context=self._store_vlm_context(cam),
                         has_post_trigger=(post_added > 0),
                     )

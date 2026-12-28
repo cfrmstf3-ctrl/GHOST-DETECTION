@@ -111,10 +111,18 @@ def compute_body_geometry(
     bbox: Tuple[int, int, int, int],
     kp_thr: float = KP_MIN_CONF,
 ) -> BodyGeometry:
-    """Compute torso, coat interior, and hip/waist pocket band (+25% torso_w outward) from pose."""
+    """Compute torso, coat interior, and hip/waist pocket band (+25% torso_w outward) from pose.
+
+    Perspective-resilient for pilot store cameras at diverse angles & distances:
+      - Side-profile (90 deg aisle): expands narrow overlapping shoulder/hip X-span symmetrically to torso_w.
+      - High-angle ceiling (45-75 deg): prevents vertical torso_h foreshortening collapse.
+      - Distant shoppers (36-80 px tall): scales minimums proportionally instead of inflated pixel constants.
+    """
     x1, y1, x2, y2 = [float(v) for v in bbox]
-    bw = max(16.0, x2 - x1)
-    bh = max(24.0, y2 - y1)
+    bw = max(8.0, x2 - x1)
+    bh = max(14.0, y2 - y1)
+    min_tw = max(6.0, min(16.0, bw * 0.36))
+    min_th = max(8.0, min(20.0, bh * 0.26))
 
     sx_vals: List[float] = []
     sy_vals: List[float] = []
@@ -135,17 +143,31 @@ def compute_body_geometry(
     if sx_vals and hx_vals:
         s_span = (max(sx_vals) - min(sx_vals)) if len(sx_vals) >= 2 else 0.0
         h_span = (max(hx_vals) - min(hx_vals)) if len(hx_vals) >= 2 else 0.0
-        torso_w = max(16.0, s_span, h_span, bw * 0.36)
+        torso_w = max(min_tw, s_span, h_span, bw * 0.36)
         top_y = min(sy_vals)
         bot_y = max(hy_vals)
-        torso_h = max(20.0, bot_y - top_y)
-        cx_min = min(sx_vals + hx_vals)
-        cx_max = max(sx_vals + hx_vals)
+        raw_th = bot_y - top_y
+        # High-angle / oblique foreshortening guard: keep realistic torso height when top-down compresses Y
+        torso_h = max(min_th, raw_th, 0.26 * bh if bh >= 36.0 else min_th)
+        if raw_th < torso_h:
+            mid_y = 0.5 * (top_y + bot_y)
+            top_y = max(y1, mid_y - 0.45 * torso_h)
+            bot_y = min(y2, top_y + torso_h)
+        raw_cx_min = min(sx_vals + hx_vals)
+        raw_cx_max = max(sx_vals + hx_vals)
+        # Side-profile (90 deg) guard: ensure torso_rect / coat_rect NEVER collapse to a thin line
+        if (raw_cx_max - raw_cx_min) < torso_w:
+            cx_mid = 0.5 * (raw_cx_min + raw_cx_max)
+            cx_min = cx_mid - 0.5 * torso_w
+            cx_max = cx_mid + 0.5 * torso_w
+        else:
+            cx_min = raw_cx_min
+            cx_max = raw_cx_max
     else:
-        torso_w = max(16.0, bw * 0.48)
+        torso_w = max(min_tw, bw * 0.48)
         top_y = y1 + 0.18 * bh
         bot_y = y1 + 0.56 * bh
-        torso_h = max(20.0, bot_y - top_y)
+        torso_h = max(min_th, bot_y - top_y)
         cx_mid = 0.5 * (x1 + x2)
         cx_min = cx_mid - 0.5 * torso_w
         cx_max = cx_mid + 0.5 * torso_w

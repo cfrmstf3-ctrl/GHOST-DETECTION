@@ -108,7 +108,7 @@ class MotionAdaptiveZoomer:
         main_result: Any,
         work_shape: Tuple[int, int],
         *,
-        small_height_frac: float = 0.25,
+        small_height_frac: float = 0.32,
         max_crops_override: Optional[int] = None,
     ) -> List[NormRect]:
         """Return up to `max_crops` normalized HD crop rectangles around distant/missed movers."""
@@ -823,8 +823,12 @@ def infer_rtsp_mainstream_url(source: str) -> Optional[str]:
     m_reo = re.sub(r"_sub(\b|\.)", r"_main\1", src, flags=re.IGNORECASE)
     if m_reo != src:
         return m_reo
-    # Generic: stream=1 -> stream=0 or /sub -> /main
-    m_gen = re.sub(r"([?&]stream=)1(\b|&|$)", r"\g<1>0\2", src, flags=re.IGNORECASE)
+    # Uniview / UNV: /media/video2 -> /media/video1
+    m_unv = re.sub(r"(/media/video)2(\b|\?|$)", r"\g<1>1\2", src, flags=re.IGNORECASE)
+    if m_unv != src:
+        return m_unv
+    # Generic: stream=1 -> stream=0 (including XMeye stream=1.sdp) or /sub -> /main
+    m_gen = re.sub(r"([?&]stream=)1(\b|&|\.|$)", r"\g<1>0\2", src, flags=re.IGNORECASE)
     if m_gen != src:
         return m_gen
     m_sub = re.sub(r"/sub(\b|\?|$)", r"/main\1", src, flags=re.IGNORECASE)

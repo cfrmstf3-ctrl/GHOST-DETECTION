@@ -25,12 +25,13 @@ Rect = Tuple[int, int, int, int]
 MAX_CROP_AREA_FRACTION = 0.68
 MIN_CROP_SIDE_PX = 96
 
-# Rotating distant-aisle tiles used automatically on wide ceiling CCTV when no shelf ROI is drawn
-# and no motion-adaptive crop fired (3 overlapping 44%x68% tiles = +27% finer zoom than 2 halves).
+# Rotating perspective-aware distant-aisle tiles used automatically on wide/angled ceiling CCTV
+# when no shelf ROI is drawn: 3 overlapping aisle bands + 1 deep far-center optical zoom tile (8-14 m).
 AUTO_DISTANT_TILES: Tuple[Tuple[float, float, float, float], ...] = (
-    (0.00, 0.04, 0.44, 0.72),
-    (0.28, 0.04, 0.72, 0.72),
-    (0.56, 0.04, 1.00, 0.72),
+    (0.00, 0.04, 0.46, 0.78),
+    (0.27, 0.04, 0.73, 0.78),
+    (0.54, 0.04, 1.00, 0.78),
+    (0.22, 0.02, 0.78, 0.54),
 )
 
 
@@ -168,16 +169,16 @@ def merge_zoom_result(
 
 
 def should_auto_distant_zoom(main_result: Any, work_shape: Tuple[int, int]) -> bool:
-    """True on wide/distant scenes where either nobody was seen yet or detected people are tiny (<28% height)."""
+    """True on wide/distant scenes where either nobody was seen yet or detected people are small (<34% height)."""
     wh = max(1, int(work_shape[0]))
     mx, _, _, _, _ = _arrays(main_result)
     if len(mx) == 0:
         return True
     heights = (mx[:, 3] - mx[:, 1]) / float(wh)
-    return bool(float(np.median(heights)) < 0.28)
+    return bool(float(np.median(heights)) < 0.34)
 
 
-def has_distant_people(main_result: Any, work_shape: Tuple[int, int], max_height_frac: float = 0.28) -> bool:
+def has_distant_people(main_result: Any, work_shape: Tuple[int, int], max_height_frac: float = 0.34) -> bool:
     """True if nobody is detected yet OR at least one shopper in the frame is small/distant (<28% height).
 
     Unlike median-only checks, this still catches a thief at the far end of an aisle even when

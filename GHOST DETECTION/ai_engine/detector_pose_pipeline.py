@@ -463,8 +463,8 @@ class DetectorPosePipelineMixin:
                             r_pts = list(tr)[-7:] if tr is not None else []
                             if len(l_pts) >= 2 or len(r_pts) >= 2:
                                 trail_snap = {"L": l_pts, "R": r_pts}
-                            # Upgrade #1 + #3: For distant shoppers (<28% height), also attach wide KVKK-safe aisle/shelf context crop
-                            is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.28
+                            # Upgrade #1 + #3: For distant shoppers (<34% height, 4-12 m aisles), attach wide KVKK-safe aisle/shelf context crop
+                            is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.34
                             ctx_crop: Optional[np.ndarray] = None
                             if is_distant_vlm:
                                 hi_pbox = (
@@ -1412,14 +1412,15 @@ class DetectorPosePipelineMixin:
                     item_vanish_triggered = True
                     alert_feats["item_vanish_score"] = float(vanish_ev.vanish_score)
 
-            # --- Upgrade #2: Overhead / Distant Ceiling CCTV Behavioral VLM Trigger ---
-            # Detects top-down shelf dwell + internal torso tuck motion + departure when wrists are occluded.
+            # --- Upgrade #2: Overhead / Distant & Steep-Angle Ceiling CCTV Behavioral VLM Trigger ---
+            # Detects top-down/distant shelf dwell + internal torso tuck motion + departure when wrists are occluded.
             # NEVER fires a raw local alarm; only nominates a silent Cloud VLM check (`overhead_conceal`).
-            is_distant_person = ((y2 - y1) / float(max(1, fh))) < 0.28
+            is_distant_person = ((y2 - y1) / float(max(1, fh))) < 0.34
+            is_steep_occluded_angle = (not closeup) and (max_wrist_cf < 0.28) and ((y2 - y1) < int(fh * 0.48))
             overhead_triggered = False
             overhead_score = 0.0
             ov_mon = getattr(self, "overhead_monitor", None)
-            if ov_mon is not None and is_distant_person and self.config.vlm_check_enabled and not chest_only and own_clear_all:
+            if ov_mon is not None and (is_distant_person or is_steep_occluded_angle) and self.config.vlm_check_enabled and not chest_only and own_clear_all:
                 hi_pbox_ov = (
                     max(0, int(x1 * sx_hi)),
                     max(0, int(y1 * sy_hi)),

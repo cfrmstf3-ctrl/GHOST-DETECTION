@@ -296,15 +296,27 @@ class DetectorInferenceMixin:
         crop = raw_frame[ry1:ry2, rx1:rx2]
         if crop.size == 0 or crop.shape[0] < 32 or crop.shape[1] < 24:
             return None, None
+        # Fast Detail-SR 2x upscale on tiny distant shoppers (<160px tall) so wrists/elbows pop for YOLO-Pose
+        up_scale = 1.0
+        pose_crop = crop
+        if crop.shape[0] < 160 or crop.shape[1] < 120:
+            up_scale = 2.0
+            up = cv2.resize(
+                crop,
+                (int(crop.shape[1] * 2), int(crop.shape[0] * 2)),
+                interpolation=cv2.INTER_CUBIC,
+            )
+            blur = cv2.GaussianBlur(up, (0, 0), 0.9)
+            pose_crop = cv2.addWeighted(up, 1.25, blur, -0.25, 0)
         try:
             from fast_backend import predict
-            res = predict(self.model, [crop], min(320, self.config.imgsz), 0.20, self._infer_half, iou=0.50, agnostic_nms=True)
+            res = predict(self.model, [pose_crop], min(320, self.config.imgsz), 0.18, self._infer_half, iou=0.50, agnostic_nms=True)
             if not res or res[0].keypoints is None or res[0].keypoints.xy is None or len(res[0].keypoints.xy) == 0:
                 return None, None
             kps_all = res[0].keypoints.xy.cpu().numpy()
             kcf_all = res[0].keypoints.conf.cpu().numpy() if res[0].keypoints.conf is not None else np.ones(kps_all.shape[:2], dtype=np.float32)
             # Pick person closest to center of crop
-            ccx, ccy = crop.shape[1] * 0.5, crop.shape[0] * 0.5
+            ccx, ccy = pose_crop.shape[1] * 0.5, pose_crop.shape[0] * 0.5
             best_idx = 0
             if res[0].boxes is not None and len(res[0].boxes) > 1:
                 bxy = res[0].boxes.xyxy.cpu().numpy()
@@ -312,8 +324,8 @@ class DetectorInferenceMixin:
             kps_c = kps_all[best_idx].copy()
             kcf_c = kcf_all[best_idx].copy()
             # Map crop pixel coordinates back to work_frame coordinates
-            kps_c[:, 0] = (kps_c[:, 0] + rx1) / sx
-            kps_c[:, 1] = (kps_c[:, 1] + ry1) / sy
+            kps_c[:, 0] = (kps_c[:, 0] / up_scale + rx1) / sx
+            kps_c[:, 1] = (kps_c[:, 1] / up_scale + ry1) / sy
             return kps_c, kcf_c
         except Exception:
             return None, None
@@ -634,6 +646,14 @@ class DetectorInferenceMixin:
                 auto_tile = True
         elif self._zoom_tick % zoom_every:
             return result
+        elif motion_zoomer is not None and raw_frame.shape[1] >= 480:
+            # Pilot store safety: even when a shelf zone is drawn on one side, still peek at uncovered distant movers
+            extra_every = 2 if self._profile_key == "pro" else 4
+            if self._zoom_tick % extra_every == 0:
+                extra_m = motion_zoomer.propose_crops(cam, raw_frame, result, frame.shape[:2], max_crops_override=1)
+                if extra_m:
+                    zones = list(zones) + list(extra_m)
+                    motion_driven = True
 
         try:
             from fast_backend import predict

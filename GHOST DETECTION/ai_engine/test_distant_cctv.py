@@ -87,7 +87,7 @@ class DistantCCTVUpgradesTests(unittest.TestCase):
         self.assertEqual(zoomer.propose_crops("Cam1", flash, empty_res, (360, 640)), [])
 
     def test_upgrade1_has_distant_people_even_with_foreground_shopper(self) -> None:
-        self.assertEqual(len(AUTO_DISTANT_TILES), 3)
+        self.assertEqual(len(AUTO_DISTANT_TILES), 4)
         # One huge foreground person (65% height) + one tiny background shopper (14% height)
         boxes = _FakeBoxes(
             xyxy=np.array([[20, 40, 180, 274], [480, 50, 515, 100]], dtype=np.float32),
@@ -322,7 +322,48 @@ class DistantCCTVUpgradesTests(unittest.TestCase):
             infer_rtsp_mainstream_url("rtsp://user:pw@192.168.1.12:554/stream2"),
             "rtsp://user:pw@192.168.1.12:554/stream1",
         )
+        self.assertEqual(
+            infer_rtsp_mainstream_url("rtsp://admin:pw@192.168.1.13:554/media/video2"),
+            "rtsp://admin:pw@192.168.1.13:554/media/video1",
+        )
+        self.assertEqual(
+            infer_rtsp_mainstream_url("rtsp://admin:pw@192.168.1.14:554/user=admin&channel=1&stream=1.sdp"),
+            "rtsp://admin:pw@192.168.1.14:554/user=admin&channel=1&stream=0.sdp",
+        )
         self.assertIsNone(infer_rtsp_mainstream_url("0"))
+
+    def test_pilot_multi_angle_body_geometry_and_4tile_deep_aisle(self) -> None:
+        from body_intake_rule import compute_body_geometry
+        from zone_zoom import AUTO_DISTANT_TILES
+
+        # 1) 4-tile deep-aisle SAHI coverage (left, center, right + far-center optical zoom)
+        self.assertEqual(len(AUTO_DISTANT_TILES), 4)
+        self.assertLessEqual(AUTO_DISTANT_TILES[3][3], 0.56)
+
+        confs = np.full(17, 0.9, dtype=np.float32)
+
+        # 2) Side-profile 90-degree corridor camera: shoulders & hips overlap horizontally (dx = 2px)!
+        k_side = np.zeros((17, 2), dtype=np.float32)
+        k_side[5], k_side[6] = (200, 120), (202, 122)
+        k_side[11], k_side[12] = (199, 210), (201, 211)
+        g_side = compute_body_geometry(k_side, confs, (165, 80, 235, 340))
+        self.assertGreaterEqual(g_side.torso_rect[2] - g_side.torso_rect[0], g_side.torso_w - 0.5)
+        self.assertGreaterEqual(g_side.coat_rect[2] - g_side.coat_rect[0], 24.0)
+
+        # 3) High-angle ceiling (60-deg top-down) foreshortening: shoulders-to-hips compressed to 12px!
+        k_ceil = np.zeros((17, 2), dtype=np.float32)
+        k_ceil[5], k_ceil[6] = (180, 120), (220, 120)
+        k_ceil[11], k_ceil[12] = (185, 132), (215, 132)
+        g_ceil = compute_body_geometry(k_ceil, confs, (160, 90, 240, 210))
+        self.assertGreaterEqual(g_ceil.torso_h, 30.0)
+
+        # 4) Tiny distant shopper (45px tall, 10m away): proportional torso_w (< 16px hardcoded old floor)
+        k_far = np.zeros((17, 2), dtype=np.float32)
+        k_far[5], k_far[6] = (305, 80), (313, 80)
+        k_far[11], k_far[12] = (306, 96), (312, 96)
+        g_far = compute_body_geometry(k_far, confs, (300, 70, 318, 115))
+        self.assertLess(g_far.torso_w, 12.0)
+        self.assertGreater(g_far.torso_w, 6.0)
 
 
 if __name__ == "__main__":
