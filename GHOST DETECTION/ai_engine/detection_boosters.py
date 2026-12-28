@@ -885,6 +885,10 @@ class WalkoutAndCheckoutMonitor:
 
 CUE_WEIGHTS: Dict[str, float] = {
     "object_conceal": 0.46,
+    "open_bag_drop": 0.44,
+    "grab_and_run": 0.46,
+    "in_store_consumption": 0.42,
+    "package_tamper_detag": 0.38,
     "item_vanish": 0.34,
     "garment_bulge": 0.32,
     "shelf_delta": 0.30,

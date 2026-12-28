@@ -117,16 +117,22 @@ def _upscale_detail_sr_2x(img: np.ndarray, target_w: int, target_h: int) -> np.n
     return _enhance_distant_crop(down)
 
 
-def _draw_trajectory_overlay(img: np.ndarray, trail_data: Optional[TrailData]) -> np.ndarray:
-    """Upgrade #1: Set-of-Mark hand/wrist motion trajectory arrow on distant HD YAKIN panel.
+def _draw_trajectory_overlay(
+    img: np.ndarray,
+    trail_data: Optional[TrailData],
+    *,
+    allow_top_band: bool = False,
+) -> np.ndarray:
+    """Upgrade #1: Set-of-Mark hand/wrist motion trajectory arrow on distant HD YAKIN & EL/CEP ZOOM panels.
 
-    Draws strictly below the KVKK blurred head band (`y >= 0.28 * h`) with a cyan->yellow
-    gradient trail so Gemini clearly reads shelf-to-pocket/bag hand motion even at 15m CCTV range.
+    Draws strictly below the KVKK blurred head band (`y >= 0.28 * h`) on full-person crops
+    (or anywhere on pre-cropped below-head zoom panels when `allow_top_band=True`) with a
+    cyan->yellow gradient trail so Gemini clearly reads shelf-to-pocket/bag hand motion.
     """
     if img is None or img.size == 0 or not trail_data:
         return img
     h, w = img.shape[:2]
-    min_y = int(h * 0.28)
+    min_y = 2 if allow_top_band else int(h * 0.28)
     tracks: List[List[Tuple[float, float]]] = []
     if isinstance(trail_data, dict):
         for k in ("L", "R"):
@@ -293,6 +299,32 @@ def _compose_vlm_frame(
     zw = max(48, min(int(round(zw_s * z_scale)), max(120, 676 - mw)))
     interp = cv2.INTER_CUBIC if z_scale > 1.05 else cv2.INTER_AREA
     zoom_panel = cv2.resize(zoom_src, (zw, mh), interpolation=interp)
+    # Apply subtle Detail-SR sharpening on close-up EL/CEP ZOOM so small packets & fingers pop clearly for Gemini
+    if z_scale > 1.15 and zw >= 64 and mh >= 64:
+        g_blur = cv2.GaussianBlur(zoom_panel, (0, 0), 0.9)
+        zoom_panel = cv2.addWeighted(zoom_panel, 1.28, g_blur, -0.28, 0)
+    if trail_data:
+        dx_r = max(1e-4, rx2 - rx1)
+        dy_r = max(1e-4, ry2 - ry1)
+
+        def _remap_pts(pts: Any) -> List[Tuple[float, float]]:
+            out_pts: List[Tuple[float, float]] = []
+            if not isinstance(pts, (list, tuple)):
+                return out_pts
+            for p in pts:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    continue
+                lx = (float(p[0]) - rx1) / dx_r
+                ly = (float(p[1]) - ry1) / dy_r
+                if -0.15 <= lx <= 1.15 and -0.15 <= ly <= 1.15:
+                    out_pts.append((max(0.0, min(1.0, lx)), max(0.0, min(1.0, ly))))
+            return out_pts
+
+        if isinstance(trail_data, dict):
+            local_trail: TrailData = {k: _remap_pts(trail_data.get(k)) for k in ("L", "R")}
+        else:
+            local_trail = _remap_pts(trail_data)
+        zoom_panel = _draw_trajectory_overlay(zoom_panel, local_trail, allow_top_band=True)
     _stamp_badge(zoom_panel, "EL/CEP ZOOM", bg=(15, 65, 130), fg=(255, 255, 255))
 
     divider = np.full((mh, 2, 3), (40, 185, 255), dtype=np.uint8)

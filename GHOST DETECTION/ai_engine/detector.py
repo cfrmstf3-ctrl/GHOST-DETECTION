@@ -230,6 +230,12 @@ class ShopliftingDetector(
             TeamBehaviorDetector,
         )
         from object_tracker import ObjectInHandTracker
+        from retail_advanced import (
+            CameraAngleShiftGuard,
+            GrabAndRunDetector,
+            OpenBagDropDetector,
+            PackageTamperAndConsumptionDetector,
+        )
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
             url=str(getattr(config, "cloud_vlm_url", "") or ""),
@@ -239,6 +245,10 @@ class ShopliftingDetector(
         )
         self.item_vanish = ClassAgnosticItemVanishDetector()
         self.object_tracker = ObjectInHandTracker()
+        self.open_bag_drop = OpenBagDropDetector()
+        self.package_tamper = PackageTamperAndConsumptionDetector()
+        self.grab_and_run = GrabAndRunDetector()
+        self.camera_angle_guard = CameraAngleShiftGuard()
         self.garment_bulge = GarmentBulgeDetector()
         self.head_scan = HeadScanDetector()
         self.walkout_monitor = WalkoutAndCheckoutMonitor()
@@ -1051,6 +1061,14 @@ class ShopliftingDetector(
                         if is_blackout_night:
                             self._logger.info("Gece kapali saatlerde karanlik goruntu (sabotaj bildirimi bastirildi): %s", slot.name)
                             tamper_ev = None
+                    angle_guard = getattr(self, "camera_angle_guard", None)
+                    if tamper_ev is None and angle_guard is not None:
+                        tamper_ev = angle_guard.update(
+                            slot.name,
+                            work_frame,
+                            now_loop,
+                            person_count=int(getattr(slot, "person_count", 0) or self.stats.get("person_count", 0)),
+                        )
                     if tamper_ev is not None:
                         self._active_camera_name = slot.name
                         self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
@@ -1073,7 +1091,11 @@ class ShopliftingDetector(
                                 str(tamper_ev["reason"]),
                                 logger=self._logger,
                             )
-                    elif self.stats["tamper_warning"].startswith(f"{slot.name}: ") and self.camera_guard.view_is_back(slot.name):
+                    elif (
+                        self.stats["tamper_warning"].startswith(f"{slot.name}: ")
+                        and self.camera_guard.view_is_back(slot.name)
+                        and (angle_guard is None or angle_guard.view_is_back(slot.name))
+                    ):
                         self.stats["tamper_warning"] = ""
                 work_frame, low_light_on, _ = enhance_low_light_if_needed(
                     work_frame, enabled=bool(self.config.auto_low_light)

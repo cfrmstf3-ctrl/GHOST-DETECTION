@@ -887,7 +887,7 @@ class DetectorPosePipelineMixin:
                 obj_tr = getattr(self, "object_tracker", None)
                 if obj_tr is not None:
                     obj_tr.reset_track(cam_ep_name, tid)
-                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator"):
+                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator", "open_bag_drop", "package_tamper", "grab_and_run"):
                     _rst_obj = getattr(self, _rst_attr, None)
                     if _rst_obj is not None:
                         _rst_obj.reset_track(cam_ep_name, tid)
@@ -1269,6 +1269,64 @@ class DetectorPosePipelineMixin:
                     walkout_triggered = True
                     alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 
+            # --- Advanced Retail Loss-Prevention Micro-Engines (Open-Bag Drop, Consumption/Ripping, Grab-and-Run) ---
+            had_shelf_or_item = bool(
+                getattr(state, "had_shelf_interaction", False)
+                or obj_holding_now
+                or (0.0 <= (now - state.shelf_reach_ts) <= 8.0)
+            )
+            open_bag_drop_triggered = False
+            obd_mon = getattr(self, "open_bag_drop", None)
+            if obd_mon is not None and self.config.vlm_check_enabled and kps_f is not None and kcf_f is not None and not chest_only:
+                obd_ev = obd_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    kps_f,
+                    kcf_f,
+                    bag_box=state.intake.candidate_bag_box,
+                    had_shelf_or_item=had_shelf_or_item,
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok and not checkout_cleared),
+                )
+                if obd_ev is not None:
+                    open_bag_drop_triggered = True
+                    alert_feats["open_bag_drop_conf"] = float(obd_ev.confidence)
+
+            consume_or_tamper_kind = ""
+            pt_mon = getattr(self, "package_tamper", None)
+            if pt_mon is not None and self.config.vlm_check_enabled and kps_f is not None and kcf_f is not None and not chest_only:
+                pt_ev = pt_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    kps_f,
+                    kcf_f,
+                    had_shelf_or_item=had_shelf_or_item,
+                    on_phone=bool(on_phone),
+                    eligible=bool(not in_cashier_roi and dec_in.own_ok and not checkout_cleared),
+                )
+                if pt_ev is not None:
+                    consume_or_tamper_kind = str(pt_ev.kind)
+                    alert_feats["consume_tamper_sec"] = float(pt_ev.duration_sec)
+
+            grab_and_run_triggered = False
+            gar_mon = getattr(self, "grab_and_run", None)
+            if gar_mon is not None and self.config.vlm_check_enabled and not chest_only:
+                gar_ev = gar_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    had_shelf_or_item=had_shelf_or_item,
+                    checkout_cleared=bool(checkout_cleared),
+                    in_cashier=bool(in_cashier_roi),
+                )
+                if gar_ev is not None:
+                    grab_and_run_triggered = True
+                    alert_feats["sprint_bh_sec"] = float(gar_ev.speed_bh_per_sec)
+                    alert_feats["sprint_accel"] = float(gar_ev.accel_ratio)
+
             # --- Booster #2: Class-Agnostic Item-in-Hand Vanish Detector (catches non-COCO retail SKUs!) ---
             item_vanish_triggered = False
             iv_mon = getattr(self, "item_vanish", None)
@@ -1499,6 +1557,12 @@ class DetectorPosePipelineMixin:
                 micro_cues: List[str] = []
                 if object_conceal_triggered:
                     micro_cues.append("object_conceal")
+                if open_bag_drop_triggered:
+                    micro_cues.append("open_bag_drop")
+                if grab_and_run_triggered:
+                    micro_cues.append("grab_and_run")
+                if consume_or_tamper_kind:
+                    micro_cues.append(consume_or_tamper_kind)
                 if item_vanish_triggered:
                     micro_cues.append("item_vanish")
                 if bulge_triggered:
@@ -1549,9 +1613,30 @@ class DetectorPosePipelineMixin:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (4 if (multi_cue_ev is not None or object_conceal_triggered or bulge_triggered or walkout_triggered or overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
+                and len(state.vlm_tube) >= (
+                    3
+                    if grab_and_run_triggered
+                    else (
+                        4
+                        if (
+                            multi_cue_ev is not None
+                            or open_bag_drop_triggered
+                            or bool(consume_or_tamper_kind)
+                            or object_conceal_triggered
+                            or bulge_triggered
+                            or walkout_triggered
+                            or overhead_triggered
+                            or shelf_delta_triggered
+                            or item_vanish_triggered
+                        )
+                        else (5 if shelf_reach_conceal else 6)
+                    )
+                )
                 and (
-                    multi_cue_ev is not None
+                    grab_and_run_triggered
+                    or open_bag_drop_triggered
+                    or bool(consume_or_tamper_kind)
+                    or multi_cue_ev is not None
                     or object_conceal_triggered
                     or bulge_triggered
                     or walkout_triggered
@@ -1570,30 +1655,42 @@ class DetectorPosePipelineMixin:
                 )
             ):
                 rescue_trig = (
-                    "multi_cue_corroborated"
-                    if multi_cue_ev is not None
+                    "grab_and_run"
+                    if grab_and_run_triggered
                     else (
-                        "object_tracked_conceal"
-                        if object_conceal_triggered
+                        "open_bag_drop"
+                        if open_bag_drop_triggered
                         else (
-                            "bulge_conceal"
-                            if bulge_triggered
+                            consume_or_tamper_kind
+                            if consume_or_tamper_kind
                             else (
-                                "walkout_unpaid_exit"
-                                if walkout_triggered
+                                "multi_cue_corroborated"
+                                if multi_cue_ev is not None
                                 else (
-                                    "item_vanish_conceal"
-                                    if item_vanish_triggered
+                                    "object_tracked_conceal"
+                                    if object_conceal_triggered
                                     else (
-                                        "departure_final_check"
-                                        if departure_triggered
+                                        "bulge_conceal"
+                                        if bulge_triggered
                                         else (
-                                            "shelf_delta_conceal"
-                                            if shelf_delta_triggered
+                                            "walkout_unpaid_exit"
+                                            if walkout_triggered
                                             else (
-                                                "overhead_conceal"
-                                                if overhead_triggered
-                                                else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                                "item_vanish_conceal"
+                                                if item_vanish_triggered
+                                                else (
+                                                    "departure_final_check"
+                                                    if departure_triggered
+                                                    else (
+                                                        "shelf_delta_conceal"
+                                                        if shelf_delta_triggered
+                                                        else (
+                                                            "overhead_conceal"
+                                                            if overhead_triggered
+                                                            else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                                        )
+                                                    )
+                                                )
                                             )
                                         )
                                     )
@@ -1603,7 +1700,10 @@ class DetectorPosePipelineMixin:
                     )
                 )
                 high_prio = bool(
-                    multi_cue_ev is not None
+                    grab_and_run_triggered
+                    or open_bag_drop_triggered
+                    or bool(consume_or_tamper_kind)
+                    or multi_cue_ev is not None
                     or object_conceal_triggered
                     or bulge_triggered
                     or walkout_triggered
@@ -1616,6 +1716,23 @@ class DetectorPosePipelineMixin:
                     or dec_in.bag_alert
                     or float(s_score) >= 0.55
                     or float(t_shop) >= 0.48
+                )
+                adv_prefix = (
+                    "ACIL: KAP-KAC / KOSARAK KACIS!"
+                    if rescue_trig == "grab_and_run"
+                    else (
+                        "ACIK CANTAYA URUN BIRAKMA!"
+                        if rescue_trig == "open_bag_drop"
+                        else (
+                            "MAGAZA ICI TUKETIM SUPHESI!"
+                            if rescue_trig == "in_store_consumption"
+                            else (
+                                "PAKET ACMA / ALARM SOKME SUPHESI!"
+                                if rescue_trig == "package_tamper_detag"
+                                else ""
+                            )
+                        )
+                    )
                 )
                 cue_note = (
                     f"Corroborated cues ({int(multi_cue_ev.total_risk * 100)}%): {', '.join(multi_cue_ev.cues)}"
@@ -1642,8 +1759,9 @@ class DetectorPosePipelineMixin:
                     camera_name=self._active_camera_name or self.config.camera_name,
                     trigger_kind=rescue_trig,
                     escalate_borderline=high_prio,
+                    custom_prefix=adv_prefix,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
-                    min_gap_sec=(3.4 if departure_triggered else 5.0),
+                    min_gap_sec=(2.5 if grab_and_run_triggered else (3.4 if departure_triggered else 5.0)),
                     extra_baseline_frame=bulge_baseline_frame,
                     cue_summary=cue_note,
                 )

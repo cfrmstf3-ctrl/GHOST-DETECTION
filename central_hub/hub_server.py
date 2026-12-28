@@ -756,6 +756,14 @@ def make_handler(ctx: HubContext):
                     extra = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag."
                 elif trigger == "shelf_sweep":
                     extra = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat."
+                elif trigger == "open_bag_drop":
+                    extra = " | OPEN BAG / STROLLER DROP CHECK: The shopper's hand hovered above an open bag/backpack/stroller mouth right after shelf interaction and plunged downward into the opening. Verify whether an unpaid store item was dropped inside the bag."
+                elif trigger == "in_store_consumption":
+                    extra = " | IN-STORE CONSUMPTION CHECK: After shelf interaction, the shopper repeatedly/sustainedly brought an item to their mouth (not a phone call at the ear). Confirm 'theft' if they are eating/drinking unpaid store merchandise in the aisle."
+                elif trigger == "package_tamper_detag":
+                    extra = " | PACKAGE RIPPING / DETAGGING CHECK: After shelf grab, both hands worked closely together in front of chest/waist with tearing/prying motion (opening a box or removing a security tag). Verify carefully across frames."
+                elif trigger == "grab_and_run":
+                    extra = " | GRAB-AND-RUN SPRINT CHECK: Immediately after shelf interaction / picking an item, the shopper suddenly sprinted rapidly toward the exit without stopping at the cashier. Confirm 'theft' if fleeing with unpaid merchandise."
                 elif trigger == "multi_cue_corroborated":
                     extra = " | MULTI-CUE CORROBORATED CHECK: Multiple independent physical signals (e.g. tracked object disappearance, palm vanish, coat/bag bulge, shelf change, counter-surveillance head scan) fired together within 10s. Review all frames carefully for theft concealment."
                 elif trigger == "bulge_conceal":

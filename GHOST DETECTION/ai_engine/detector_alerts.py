@@ -698,9 +698,17 @@ class DetectorAlertDispatchMixin:
 
         next_ep_idx = int(state.episode.episode_num) + 1
         job_key = (str(camera_name), tid, next_ep_idx)
-        if trigger_kind in ("shelf_sweep", "object_tracked_conceal", "multi_cue_corroborated"):
+        if trigger_kind in ("shelf_sweep", "object_tracked_conceal", "multi_cue_corroborated", "grab_and_run", "open_bag_drop"):
             prio = 0
-        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule", "item_vanish_conceal", "bulge_conceal", "walkout_unpaid_exit"):
+        elif escalate_borderline or trigger_kind in (
+            INSERT_TRIGGER,
+            "bag_rule",
+            "item_vanish_conceal",
+            "bulge_conceal",
+            "walkout_unpaid_exit",
+            "in_store_consumption",
+            "package_tamper_detag",
+        ):
             prio = 1
         elif distant_cctv:
             prio = 2
@@ -726,11 +734,13 @@ class DetectorAlertDispatchMixin:
                 self._camera_vlm_rescue_ts[camera_name] = now
             try:
                 # Booster #1: Wait up to 1.3s in live async mode to append 2-3 post-concealment outcome frames
-                wait_post = (
-                    POST_TRIGGER_WAIT_SEC
-                    if (self._async_temporal and trigger_kind != "departure_final_check")
-                    else 0.0
-                )
+                # (Grab-and-run sprints exit view quickly -> fast-track 0.25s post-trigger wait!)
+                if not self._async_temporal or trigger_kind == "departure_final_check":
+                    wait_post = 0.0
+                elif trigger_kind == "grab_and_run":
+                    wait_post = 0.25
+                else:
+                    wait_post = POST_TRIGGER_WAIT_SEC
                 eff_frames, post_added = collect_post_trigger_frames(
                     vlm_frames,
                     lambda: list(state.vlm_tube),
