@@ -481,17 +481,29 @@ def apply_vlm_verdict(
     verdict = str(vlm_result.get("verdict") or "uncertain").lower()
     conf = float(vlm_result.get("confidence") or 0.0)
     reason_tr = str(vlm_result.get("reason_tr") or "").strip()
+    item_seen = str(vlm_result.get("item_seen") or "").strip().lower()
+    hand_after = str(vlm_result.get("hand_after") or "").strip().lower()
 
-    if verdict == "theft" and conf >= 0.70:
+    # CoT forensic consistency guard: never let hallucinated 'theft' pass if Gemini itself observed no item or put-back
+    if hand_after == "put_back":
+        verdict = "placing_back"
+        conf = max(conf, 0.78)
+    elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"):
+        verdict = "uncertain"
+
+    if verdict == "theft" and conf >= 0.72:
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
         return "alarm", reason
 
     if verdict in ("own_item", "placing_back"):
-        if (current_level != "alarm" and conf >= 0.80) or (current_level == "alarm" and conf >= 0.92):
+        if (current_level != "alarm" and conf >= 0.65) or (current_level == "alarm" and conf >= 0.85):
             return None, reason_tr or verdict
     if verdict == "normal":
-        if (current_level != "alarm" and conf >= 0.88) or (current_level == "alarm" and conf >= 0.95):
+        if (current_level != "alarm" and conf >= 0.72) or (current_level == "alarm" and conf >= 0.90):
             return None, reason_tr or verdict
+    if verdict == "uncertain" and current_level != "alarm":
+        # Weak yellow 'suspect' notes that Gemini cannot confirm as theft after 10 frames are dropped to stop false alarms
+        return None, reason_tr or "uncertain_suspect_dropped"
 
     return current_level, current_reason
 

@@ -6,6 +6,7 @@ import numpy as np
 import cv2
 
 from detection_boosters import ShopliftingRiskAggregator
+from evidence_pipeline import compute_dynamic_kvkk_head_boxes, create_kvkk_blurred_video
 from retail_advanced import (
     BackTurnConcealmentDetector,
     CameraAngleShiftGuard,
@@ -23,7 +24,7 @@ from retail_advanced import (
     PackageTamperAndConsumptionDetector,
     WaistbandAndCrouchDetector,
 )
-from vlm_verifier import _compose_vlm_frame, _sample_chronological
+from vlm_verifier import _compose_vlm_frame, _sample_chronological, apply_vlm_verdict
 
 
 def _make_kps(pts: dict[int, tuple[float, float]]) -> tuple[np.ndarray, np.ndarray]:
@@ -384,11 +385,11 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
     det.vlm_verifier = type(
         "_VLM",
         (),
-        {"verify": lambda self, *a, **k: {"available": True, "verdict": "theft", "confidence": 0.74, "reason_tr": "Cebe gizledi"}},
+        {"verify": lambda self, *a, **k: {"available": True, "verdict": "theft", "confidence": 0.78, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Cebe gizledi"}},
     )()
 
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    # 1) Weak single-cue candidate (prio=3) at conf=0.74 (< 0.80) -> MUST NOT alert
+    # 1) Weak single-cue candidate (prio=3) at conf=0.78 (< 0.86) -> MUST NOT alert
     st_weak = PersonTrackState(track_id=1)
     for idx in range(4):
         st_weak.vlm_tube.append((10.0 + idx * 0.25, frame.copy(), None))
@@ -399,7 +400,7 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
     )
     assert len(emitted) == 0
 
-    # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.74 (>= 0.72) -> MUST alert!
+    # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.78 (>= 0.76) -> MUST alert!
     st_strong = PersonTrackState(track_id=2)
     for idx in range(4):
         st_strong.vlm_tube.append((20.0 + idx * 0.25, frame.copy(), None))
@@ -409,6 +410,87 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
         camera_name="Kam1", trigger_kind="multi_cue_corroborated", escalate_borderline=True,
     )
     assert len(emitted) == 1
+
+    # 3) CoT consistency veto: even if verdict='theft' @ 0.90, if item_seen='no' -> MUST NOT alert!
+    det.vlm_verifier = type(
+        "_VLMNoItem",
+        (),
+        {"verify": lambda self, *a, **k: {"available": True, "verdict": "theft", "confidence": 0.90, "item_seen": "no", "hand_after": "empty", "reason_tr": "Bos el"}},
+    )()
+    st_noitem = PersonTrackState(track_id=3)
+    for idx in range(4):
+        st_noitem.vlm_tube.append((30.0 + idx * 0.25, frame.copy(), None))
+    det._maybe_cloud_vlm_rescue(
+        state=st_noitem, now=31.0, frame=frame, bbox=(50, 20, 150, 220),
+        kps=None, confs=None, bag_box=None, calib_features={},
+        camera_name="Kam1", trigger_kind="object_tracked_conceal", escalate_borderline=True,
+    )
+    assert len(emitted) == 1
+
+
+def test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto() -> None:
+    # Weak yellow 'suspect' dropped on normal @ 0.75, own_item @ 0.68, and uncertain!
+    assert apply_vlm_verdict({"available": True, "verdict": "normal", "confidence": 0.75}, "suspect", "visual_hit", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "own_item", "confidence": 0.68}, "suspect", "pose_rule", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.55}, "suspect", "visual_hit", "r")[0] is None
+    # Hallucinated theft with hand_after='put_back' or item_seen='no' -> dropped on suspect!
+    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "hand_after": "put_back"}, "suspect", "pose_rule", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "item_seen": "no"}, "suspect", "pose_rule", "r")[0] is None
+    # Real verified theft still upgrades cleanly to red 'alarm'!
+    lvl, rsn = apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.88, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Urunu cebine koydu"}, "suspect", "pose_rule", "Urun")
+    assert lvl == "alarm" and "Urunu cebine koydu" in rsn
+
+
+def test_dynamic_kvkk_head_tracking_follows_moving_person() -> None:
+    import tempfile
+    from pathlib import Path
+
+    # Person walks smoothly from left (x=40..100) to right (x=220..280) over 12 frames (1.5s)
+    frames = []
+    timestamps = []
+    path = []
+    fw, fh = 320, 240
+    for i in range(12):
+        t = 100.0 + i * 0.125
+        timestamps.append(t)
+        x1 = int(40 + i * 16)
+        x2 = x1 + 60
+        y1, y2 = 30, 210
+        path.append((t, (x1 / fw, y1 / fh, x2 / fw, y2 / fh)))
+        img = np.full((fh, fw, 3), 40, dtype=np.uint8)
+        # Draw high-contrast checkerboard ONLY on the moving head so blur diff is unmistakable
+        hx1, hy1, hx2, hy2 = x1 + 10, y1, x2 - 10, y1 + 48
+        patch = img[hy1:hy2, hx1:hx2]
+        patch[::3, :, :] = 240
+        patch[:, ::3, 1] = 200
+        frames.append(img)
+
+    # 1) Track via person_paths -> head box must move from left to right!
+    tracked = compute_dynamic_kvkk_head_boxes(frames, timestamps=timestamps, person_paths=[path])
+    assert len(tracked) == 12
+    assert len(tracked[0]) >= 1 and len(tracked[-1]) >= 1
+    cx_start = 0.5 * (tracked[0][0][0] + tracked[0][0][2])
+    cx_end = 0.5 * (tracked[-1][0][0] + tracked[-1][0][2])
+    assert cx_start < 100 and cx_end > 210, f"Head blur did not track movement: start={cx_start}, end={cx_end}"
+
+    # 2) Optical-flow tracking EVEN WITHOUT person_paths (seeded only at middle frame!)
+    mid_box_norm = (130 / fw, 30 / fh, 180 / fw, 78 / fh)
+    tracked_flow = compute_dynamic_kvkk_head_boxes(frames, head_norm=mid_box_norm, alert_frame_idx=6)
+    assert len(tracked_flow[0]) >= 1 and len(tracked_flow[-1]) >= 1
+    fx_start = 0.5 * (tracked_flow[0][0][0] + tracked_flow[0][0][2])
+    fx_end = 0.5 * (tracked_flow[-1][0][0] + tracked_flow[-1][0][2])
+    assert fx_end > fx_start + 70, f"Bidirectional optical flow failed to follow moving head: {fx_start} -> {fx_end}"
+
+    # 3) End-to-end MP4 creation with dynamic head tracking
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "src.mp4"
+        dst = Path(td) / "dst.mp4"
+        w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"mp4v"), 8.0, (fw, fh))
+        for f in frames:
+            w.write(f)
+        w.release()
+        assert create_kvkk_blurred_video(src, dst, mid_box_norm, person_paths=[path], timestamps=timestamps) is True
+        assert dst.is_file() and dst.stat().st_size > 1024
 
 
 def run_all() -> None:
@@ -424,6 +506,8 @@ def run_all() -> None:
         test_waistband_tuck_and_floor_anchored_crouch_concealment,
         test_action_dense_10_frame_vlm_sampler,
         test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate,
+        test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto,
+        test_dynamic_kvkk_head_tracking_follows_moving_person,
     ]
     for fn in tests:
         fn()

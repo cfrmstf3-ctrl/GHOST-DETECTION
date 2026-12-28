@@ -795,14 +795,20 @@ class DetectorAlertDispatchMixin:
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                # Tiered VLM acceptance: corroborated / physical Priority-0 cues confirm at >= 0.72,
-                # Priority-1 cues at >= 0.75, while weak single-cue candidates stay strict at >= 0.80.
-                min_vlm_conf = (
-                    0.72
-                    if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
-                    else (0.75 if prio == 1 else 0.80)
+                item_seen = str(res.get("item_seen") or "").strip().lower()
+                hand_after = str(res.get("hand_after") or "").strip().lower()
+                cot_veto = (
+                    hand_after == "put_back"
+                    or (item_seen == "no" and trigger_kind not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"))
                 )
-                if res.get("available") and verdict == "theft" and conf >= min_vlm_conf:
+                # Tiered VLM acceptance (tuned for low false alarms):
+                # Priority-0 physical/corroborated cues >= 0.76, Priority-1 >= 0.80, weak single-cue >= 0.86.
+                min_vlm_conf = (
+                    0.76
+                    if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
+                    else (0.80 if prio == 1 else 0.86)
+                )
+                if res.get("available") and verdict == "theft" and not cot_veto and conf >= min_vlm_conf:
                     vec: Optional[np.ndarray] = None
                     try:
                         vec = self._movement_trace(crop_frames, spare_emb)
@@ -1004,12 +1010,10 @@ class DetectorAlertDispatchMixin:
         else:
             body_copy = body_crop.copy()
         kvkk_blur = bool(getattr(self.config, "kvkk_blur_faces", True)) and event_type != "camera_tamper"
-        tg_body_file = (self.alerts_path / f"tg_body_{ts_str}_{alert_id}.jpg") if kvkk_blur else body_file
-        tg_body_copy = (
-            blur_faces_for_kvkk(body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs)
-            if kvkk_blur
-            else body_copy
-        )
+        if kvkk_blur:
+            body_copy = blur_faces_for_kvkk(body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs)
+        tg_body_file = body_file
+        tg_body_copy = body_copy
         head_px = estimate_head_box_pixels(bbox, (h, w), crop_origin=(0, 0), kps=kps, confs=confs) if kvkk_blur else None
         head_norm: Optional[Tuple[float, float, float, float]] = (
             (head_px[0] / float(w), head_px[1] / float(h), head_px[2] / float(w), head_px[3] / float(h))
@@ -1017,7 +1021,19 @@ class DetectorAlertDispatchMixin:
             else None
         )
         face_copy = face_crop.copy() if face_crop is not None else None
-        frame_copy = frame.copy()
+        frame_copy = (
+            blur_faces_for_kvkk(frame, bbox=bbox, crop_origin=(0, 0), kps=kps, confs=confs)
+            if kvkk_blur
+            else frame.copy()
+        )
+        # Snapshot every active person's timestamped trajectory so ClipRecorderQueue tracks & blurs EVERY moving head!
+        tracks_snap = getattr(self, "tracks", None)
+        person_paths_snap: List[List[Tuple[float, Tuple[float, float, float, float]]]] = []
+        if kvkk_blur and isinstance(tracks_snap, dict):
+            for st_p in tracks_snap.values():
+                p_list = getattr(st_p, "path", None)
+                if p_list:
+                    person_paths_snap.append(list(p_list))
 
         _, crop_buf = cv2.imencode(".jpg", body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         event = {
@@ -1146,12 +1162,7 @@ class DetectorAlertDispatchMixin:
                 )
 
         def _send_telegram(clip: Optional[Path]) -> None:
-            """The short clip is ready about 2 s after the alert; with face blurring on, only a blurred copy may leave."""
-            if clip is not None and kvkk_blur:
-                blurred = clip.with_name(clip.name.replace("tg_raw_", "tg_clip_"))
-                ok = head_norm is not None and create_kvkk_blurred_video(clip, blurred, head_norm)
-                clip.unlink(missing_ok=True)
-                clip = blurred if ok else None
+            """The short clip is ready ~2 s after the alert and already dynamically head-blurred by ClipRecorderQueue."""
             if time.time() < self._telegram_muted_until or (level != "alarm" and self._alarm_followed(event["camera_name"], track_id, alert_ts)):
                 if clip is not None:
                     clip.unlink(missing_ok=True)
@@ -1184,9 +1195,12 @@ class DetectorAlertDispatchMixin:
             on_drop=_update_db,
             logger=self._logger,
             focus_norm=focus_norm,
-            quick_path=self.alerts_path / f"tg_raw_{ts_str}_{alert_id}.mp4" if to_telegram else None,
+            quick_path=self.alerts_path / f"tg_clip_{ts_str}_{alert_id}.mp4" if to_telegram else None,
             quick_post_seconds=float(self.config.clip_post_seconds) if after else 2.0,  # all of it is there already
             on_quick=_send_telegram if to_telegram else None,
+            kvkk_blur=kvkk_blur,
+            head_norm=head_norm,
+            person_paths=person_paths_snap or None,
         )
         self.stats["recording_clips"] = self.clip_queue.active_count
         self.stats["clip_queue_pending"] = self.clip_queue.pending_count

@@ -1704,9 +1704,9 @@ class DetectorPosePipelineMixin:
                     or dec_in.rule_alert
                     or dec_in.bag_alert
                     or inserted_now
-                    or float(s_score) >= 0.44
-                    or float(t_shop) >= 0.40
-                    or (mm_p is not None and float(mm_p) >= 0.45)
+                    or float(s_score) >= 0.52
+                    or float(t_shop) >= 0.48
+                    or (mm_p is not None and float(mm_p) >= 0.54)
                 )
             ):
                 rescue_trig = (
@@ -1839,7 +1839,7 @@ class DetectorPosePipelineMixin:
                     escalate_borderline=high_prio,
                     custom_prefix=adv_prefix,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
-                    min_gap_sec=(2.5 if grab_and_run_triggered else (3.4 if departure_triggered else 5.0)),
+                    min_gap_sec=(3.0 if grab_and_run_triggered else (4.5 if departure_triggered else 8.0)),
                     extra_baseline_frame=extra_base,
                     cue_summary=cue_note,
                 )

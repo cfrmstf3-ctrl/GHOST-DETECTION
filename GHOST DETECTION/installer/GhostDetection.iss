@@ -25,7 +25,7 @@ InfoAfterFile=..\KURULUM.txt
 OutputDir=..\dist
 OutputBaseFilename=GhostDetection_Setup
 Compression=lzma2/fast
-SolidCompression=yes
+SolidCompression=no
 WizardStyle=modern
 SetupIconFile=..\assets\ghost_logo.ico
 CloseApplications=force
@@ -143,10 +143,13 @@ Source: "..\ai_engine\fusion_weights.json"; DestDir: "{app}\ai_engine"; Flags: i
 Source: "..\ai_engine\multimodal_head_meta.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\compression_report.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 
-; Ready-made AI that watches the 10 s clip of an alert (ai_engine\clip_ai.py): llama.cpp + MiniCPM-V 4.6, see scripts\fetch_clip_ai.ps1.
-; The model files hardly get smaller by compression.
+; Optional offline local MiniCPM-V clip AI (~1.3 GB). Disabled by default so the setup EXE stays lean (~360 MB)
+; and opens instantaneously on Windows without Defender scanning 1.6 GB (Cloud 2-Stage Gemini VLM handles verification).
+; Pass /DBundleClipAI to ISCC.exe to bundle offline GGUF weights.
+#ifdef BundleClipAI
 Source: "..\clip_ai\*"; DestDir: "{app}\clip_ai"; Excludes: "*.gguf"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\clip_ai\*.gguf"; DestDir: "{app}\clip_ai"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+#endif
 
 ; Shipping Inference Models (YOLO26 End-to-End OpenVINO/ONNX + 50-epoch Shoplifting + INT8 Temporal + ST-GCN + Multimodal Ensemble)
 Source: "..\ai_engine\yolo26n.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
@@ -234,8 +237,7 @@ begin
     '$pf = [Environment]::GetFolderPath(''ProgramFiles'')' + #13#10 +
     '$dirs = @($appDir, (Join-Path $pf ''Ghost Detection''), (Join-Path $pf ''Ghost Detection Pro'')) | Where-Object { $_ } | Select-Object -Unique' + #13#10 +
     '$targets = @(''core_engine.exe'', ''updater_service.exe'', ''GhostDetection.exe'', ''ghost_native_core.dll'')' + #13#10 +
-    'Add-Type -TypeDefinition ''using System; using System.Runtime.InteropServices; public static class GhostWin32 { [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags); }'' -ErrorAction SilentlyContinue' + #13#10 +
-    'for ($i = 0; $i -lt 35; $i++) {' + #13#10 +
+    'for ($i = 0; $i -lt 20; $i++) {' + #13#10 +
     '  Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared,llama-server -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
     '  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {' + #13#10 +
     '    $p = $_; if ($p.ProcessId -eq $PID) { return $false }' + #13#10 +
@@ -246,13 +248,6 @@ begin
     '    return $false' + #13#10 +
     '  })' + #13#10 +
     '  foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '  $p8080 = @(Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue)' + #13#10 +
-    '  foreach ($c in $p8080) {' + #13#10 +
-    '    $owner = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess) -ErrorAction SilentlyContinue' + #13#10 +
-    '    if ($owner -and (($owner.ExecutablePath -match ''Ghost Detection'') -or ($owner.CommandLine -match ''server\.py|fleet_worker\.py''))) {' + #13#10 +
-    '      Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '    }' + #13#10 +
-    '  }' + #13#10 +
     '  $alive = @(Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared,llama-server -ErrorAction SilentlyContinue)' + #13#10 +
     '  if ($alive.Count -eq 0 -and $procs.Count -eq 0) {' + #13#10 +
     '    $allFree = $true' + #13#10 +
@@ -265,13 +260,13 @@ begin
     '    }' + #13#10 +
     '    if ($allFree) { break }' + #13#10 +
     '  }' + #13#10 +
-    '  Start-Sleep -Milliseconds 300' + #13#10 +
+    '  Start-Sleep -Milliseconds 250' + #13#10 +
     '}' + #13#10 +
-    '$stamp = [DateTime]::UtcNow.ToString(''yyyyMMddHHmmss'')' + #13#10 +
-    'foreach ($t in $targets) {' + #13#10 +
-    '  $fp = Join-Path $appDir $t' + #13#10 +
-    '  if (-not (Test-Path $fp)) { $fp = Join-Path (Join-Path $appDir ''ai_engine'') $t }' + #13#10 +
-    '  if (Test-Path $fp) {' + #13#10 +
+    '$locked = @($targets | ForEach-Object { $p1 = Join-Path $appDir $_; $p2 = Join-Path (Join-Path $appDir ''ai_engine'') $_; if (Test-Path $p1) { $p1 } elseif (Test-Path $p2) { $p2 } })' + #13#10 +
+    'if ($locked.Count -gt 0) {' + #13#10 +
+    '  Add-Type -TypeDefinition ''using System; using System.Runtime.InteropServices; public static class GhostWin32 { [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags); }'' -ErrorAction SilentlyContinue' + #13#10 +
+    '  $stamp = [DateTime]::UtcNow.ToString(''yyyyMMddHHmmss'')' + #13#10 +
+    '  foreach ($fp in $locked) {' + #13#10 +
     '    try { Remove-Item -LiteralPath $fp -Force -ErrorAction Stop } catch {' + #13#10 +
     '      $bak = $fp + ''.old.'' + $stamp' + #13#10 +
     '      try {' + #13#10 +
@@ -285,21 +280,12 @@ begin
   SaveStringToFile(PsFile, PsScript, False);
   Exec(SysDir + '\WindowsPowerShell\v1.0\powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   DeleteFile(PsFile);
-  Sleep(400);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   StopGhostProcessesAndService();
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssInstall then
-  begin
-    StopGhostProcessesAndService();
-  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -89,8 +89,8 @@ function authorizeStoreRequest(req, body) {
   }
 
   const paidLimit = Math.max(10, Number(process.env.VLM_DAILY_QUOTA_PAID || 250));
-  const trialKeyLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_TRIAL || 60));
-  const freeHwidLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 30));
+  const trialKeyLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_TRIAL || 120));
+  const freeHwidLimit = Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 120));
   const allowHwidTrial = String(process.env.VLM_ALLOW_TRIAL_HWID || "1").trim() !== "0";
 
   // 1) Cryptographically verified Ed25519 GP2/GP license key (paid or signed trial)
@@ -126,7 +126,7 @@ const PROMPT_TEXT = [
   "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) action_flow: where did the hand/item move (shelf -> pocket/waistband/coat/bag/mouth vs shelf -> back onto shelf vs own pocket -> own phone)? (3) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
   "Choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR puts an unpaid item to their mouth to consume it, OR sprints out / walks out unpaid.",
   "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, waistband, or bag (tight camera angles often crop the shelf out).",
-  "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty throughout, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding or exiting.",
+  "Still avoid false alarms strictly: do NOT choose 'theft' when hands are empty throughout (even if resting inside pockets!), when merely walking/browsing, touching face/chin/glasses/hair, adjusting shirt/hoodie/collar/belt without hiding a visible product, handling desk/personal items (phone, wallet, keys, pen, cable, own cup), returning an item onto a shelf/table ('placing_back'), or holding an item openly without concealing or exiting.",
   "Classify into ONE verdict:",
   '- "theft": Conceals/stuffs/drops an item into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
   '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
@@ -333,7 +333,7 @@ module.exports = async function handler(req, res) {
       escalation_provider: hasCustom ? null : hasGemini ? proModel : null,
       auth_enforced: true,
       daily_quota_paid: Math.max(10, Number(process.env.VLM_DAILY_QUOTA_PAID || 250)),
-      daily_quota_trial: Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 30)),
+      daily_quota_trial: Math.max(5, Number(process.env.VLM_DAILY_QUOTA_FREE_TRIAL || 120)),
     });
   }
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
@@ -486,6 +486,8 @@ module.exports = async function handler(req, res) {
       escalated: Boolean(out.escalated),
       verdict: out.verdict,
       confidence: out.confidence,
+      item_seen: String(out.item_seen || ""),
+      hand_after: String(out.hand_after || ""),
       action: toAction(out.verdict, out.confidence),
       reason_tr: out.reason_tr,
       quota: { used: dayCount, limit: auth.dailyLimit, tier: auth.tier, day },

@@ -45,7 +45,7 @@ PROMPT_TEXT = "\n".join([
     "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) action_flow: where did the hand/item move (shelf -> pocket/waistband/coat/bag/mouth vs shelf -> back onto shelf vs own pocket -> own phone)? (3) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
     "Choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR puts an unpaid item to their mouth to consume it, OR sprints out / walks out unpaid.",
     "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, waistband, or bag (tight camera angles often crop the shelf out).",
-    "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty throughout, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding or exiting.",
+    "Still avoid false alarms strictly: do NOT choose 'theft' when hands are empty throughout (even if resting inside pockets!), when merely walking/browsing, touching face/chin/glasses/hair, adjusting shirt/hoodie/collar/belt without hiding a visible product, handling desk/personal items (phone, wallet, keys, pen, cable, own cup), returning an item onto a shelf/table ('placing_back'), or holding an item openly without concealing or exiting.",
     "Classify into ONE verdict:",
     '- "theft": Conceals/stuffs/drops an item into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
     '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
@@ -401,8 +401,8 @@ class HubContext:
         ua = str(headers.get("user-agent") or "")
 
         paid_def = max(10, int(os.environ.get("VLM_DAILY_QUOTA_PAID", "250")))
-        trial_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_TRIAL", "60")))
-        free_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_FREE_TRIAL", "30")))
+        trial_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_TRIAL", "120")))
+        free_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_FREE_TRIAL", "120")))
 
         if lic_key:
             ver = verify_signed_license_key(lic_key, hwid)
@@ -592,7 +592,7 @@ def make_handler(ctx: HubContext):
                     "auth_enforced": True,
                     "persistent_sqlite_quota": True,
                     "daily_quota_paid": int(os.environ.get("VLM_DAILY_QUOTA_PAID", "250")),
-                    "daily_quota_trial": int(os.environ.get("VLM_DAILY_QUOTA_FREE_TRIAL", "30")),
+                    "daily_quota_trial": int(os.environ.get("VLM_DAILY_QUOTA_FREE_TRIAL", "120")),
                 })
                 return
 
@@ -915,6 +915,8 @@ def make_handler(ctx: HubContext):
                     "escalated": bool(out.get("escalated")),
                     "verdict": out["verdict"],
                     "confidence": out["confidence"],
+                    "item_seen": str(out.get("item_seen") or ""),
+                    "hand_after": str(out.get("hand_after") or ""),
                     "action": _to_action(out["verdict"], out["confidence"]),
                     "reason_tr": out["reason_tr"],
                     "quota": {"used": used, "limit": limit, "tier": auth["tier"], "day": day},

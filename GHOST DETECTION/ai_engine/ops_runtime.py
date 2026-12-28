@@ -513,6 +513,9 @@ class ClipRecorderQueue:
         quick_path: Optional[Path] = None,
         quick_post_seconds: float = 2.0,
         on_quick: Optional[Callable[[Optional[Path]], None]] = None,
+        kvkk_blur: bool = False,
+        head_norm: Optional[Tuple[float, float, float, float]] = None,
+        person_paths: Optional[List[List[Tuple[float, Tuple[float, float, float, float]]]]] = None,
     ) -> None:
         """`on_quick` receives a shorter clip (written to `quick_path`) soon after the alert, or None if it failed."""
         dropped_job = None
@@ -534,6 +537,9 @@ class ClipRecorderQueue:
                     "quick_path": quick_path,
                     "quick_post": min(float(quick_post_seconds), float(post_seconds)),
                     "on_quick": on_quick,
+                    "kvkk_blur": bool(kvkk_blur),
+                    "head_norm": head_norm,
+                    "person_paths": person_paths,
                 }
             )
             self._cond.notify()
@@ -594,26 +600,48 @@ class ClipRecorderQueue:
     def _write_clip(
         job: Dict[str, Any], out_path: Path, post_pairs: List[Tuple[float, np.ndarray]], post_sec: float
     ) -> Tuple[int, str]:
-        """Write pre + post frames as an H.264 MP4; returns (frame count, codec), (0, "none") on failure."""
+        """Write pre + post frames as an H.264 MP4 with dynamic head-tracking KVKK blur when enabled."""
         event, fps = job["event"], job["clip_fps"]
-        pre_frames = [f for _, f in job["pre_frames"]]
-        post_frames = [f for _, f in post_pairs]
+        pre_pairs = list(job["pre_frames"])
         pre_sec = job["post_seconds"]
-        if len(job["pre_frames"]) >= 2:
-            pre_sec = max(1.0, job["alert_ts"] - job["pre_frames"][0][0])
-        ref = pre_frames[-1] if pre_frames else (post_frames[0] if post_frames else None)
-        if ref is None:
+        if len(pre_pairs) >= 2:
+            pre_sec = max(1.0, job["alert_ts"] - pre_pairs[0][0])
+        ref_pair = pre_pairs[-1] if pre_pairs else (post_pairs[0] if post_pairs else None)
+        if ref_pair is None:
             return 0, "none"
 
-        def fit(frames: List[np.ndarray], n: int) -> List[np.ndarray]:
-            # Evenly spaced picks: repeats frames when the camera delivered fewer than the clip needs
-            src = frames or [ref]
+        def fit_pairs(pairs: List[Tuple[float, np.ndarray]], n: int) -> List[Tuple[float, np.ndarray]]:
+            src = pairs or [ref_pair]
             return [src[int(k)] for k in np.linspace(0, len(src) - 1, n, dtype=int)]
 
         n_pre = max(1, int(round(pre_sec * fps)))
-        all_frames = fit(pre_frames, n_pre) + fit(post_frames, max(1, int(round(post_sec * fps))))
+        picked_pairs = fit_pairs(pre_pairs, n_pre) + fit_pairs(post_pairs, max(1, int(round(post_sec * fps))))
+        all_ts = [float(t) for t, _ in picked_pairs]
+        fh, fw = picked_pairs[0][1].shape[:2]
+        all_frames = [
+            cv2.resize(f, (fw, fh)) if (f.shape[1] != fw or f.shape[0] != fh) else f.copy()
+            for _, f in picked_pairs
+        ]
+
+        # Dynamic head-tracking KVKK anonymization across EVERY frame (saved panel clip + Telegram clip)
+        tracked_heads: Optional[List[List[Tuple[int, int, int, int]]]] = None
+        if job.get("kvkk_blur"):
+            try:
+                from evidence_pipeline import blur_faces_for_kvkk, compute_dynamic_kvkk_head_boxes
+
+                tracked_heads = compute_dynamic_kvkk_head_boxes(
+                    all_frames,
+                    timestamps=all_ts,
+                    head_norm=job.get("head_norm"),
+                    alert_frame_idx=max(0, min(len(all_frames) - 1, n_pre - 1)),
+                    person_paths=job.get("person_paths"),
+                )
+            except Exception as exc:
+                if job.get("logger") is not None:
+                    job["logger"].warning("Dinamik KVKK yuz takibi hatasi: %s", exc)
+                tracked_heads = None
+
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        fh, fw = all_frames[0].shape[:2]
         writer, codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
         if writer is None:
             return 0, "none"
@@ -626,7 +654,8 @@ class ClipRecorderQueue:
         focus_start, focus_end = max(0, n_pre - int(fps * 1.5)), min(len(all_frames), n_pre + int(fps * 3.0))
         try:
             for idx, fr in enumerate(all_frames):
-                fr = cv2.resize(fr, (fw, fh)) if fr.shape[1] != fw or fr.shape[0] != fh else fr.copy()
+                if tracked_heads is not None and idx < len(tracked_heads) and tracked_heads[idx]:
+                    fr = blur_faces_for_kvkk(fr, head_boxes=tracked_heads[idx])
                 # Green focus circle in the evidence clip around the alert moment
                 if focus_norm is not None and draw_oxania_focus_circle is not None and focus_start <= idx <= focus_end:
                     nx, ny, nr = focus_norm
