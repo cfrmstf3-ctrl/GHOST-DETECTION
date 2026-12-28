@@ -41,6 +41,7 @@ from body_intake_rule import (
     INSERT_MERGE_SEC,
 )
 from clip_ai import BEFORE_SEC, CONFIRMED, HARMLESS, Check
+from detection_boosters import POST_TRIGGER_WAIT_SEC, collect_post_trigger_frames
 from detector_models import PersonTrackState
 from evidence_pipeline import (
     blur_faces_for_kvkk,
@@ -433,6 +434,13 @@ class DetectorAlertDispatchMixin:
                 self.active_learner.record_operator_label(matched, verdict, false_alarm_reason=false_alarm_reason)
             except Exception as exc:
                 self._logger.warning("Aktif ogrenme etiketi kaydedilemedi (%s): %s", alert_id, exc)
+            vlm_ctx = getattr(self, "vlm_context", None)
+            if vlm_ctx is not None:
+                try:
+                    cam_fb = str((matched or {}).get("camera_name") or self._active_camera_name or self.config.camera_name)
+                    vlm_ctx.record_feedback(cam_fb, verdict, false_alarm_reason=false_alarm_reason)
+                except Exception as exc:
+                    self._logger.warning("Magaza VLM hafizasi guncellenemedi (%s): %s", alert_id, exc)
         out = dict(result or {"id": alert_id, "status": new_status})
         out["learned"] = self._learned_note(alert_id, v_low, matched, is_theft_event)
         return out
@@ -508,6 +516,20 @@ class DetectorAlertDispatchMixin:
         ready = bool(tube) and self.temporal_verifier is not None and getattr(self.temporal_verifier, "available", False)
         res = self.temporal_verifier.predict_with_embedding(tube) if ready else None
         return spare if res is None or res[3] is None else res[3]
+
+    def _store_vlm_context(self, camera_name: str) -> str:
+        """Build sanitized per-store/camera dynamic context memory for Gemini VLM."""
+        vctx = getattr(self, "vlm_context", None)
+        if vctx is None:
+            return ""
+        try:
+            return vctx.build_context(
+                camera_name,
+                sector=str(getattr(self.config, "sector", "market") or "market"),
+                custom_notes=str(getattr(self.config, "store_vlm_notes", "") or ""),
+            )
+        except Exception:
+            return ""
 
     def _raise_alert(
         self, state: PersonTrackState, inp: DecisionInputs, trigger: str, paced: Optional[Tuple[float, float]], **alert: Any
@@ -592,13 +614,22 @@ class DetectorAlertDispatchMixin:
                 self._logger.warning("Hareket izi alinamadi: %s", exc)
             if use_cloud_vlm:
                 try:
-                    vlm_res = self.vlm_verifier.verify(
+                    eff_vlm_tube, post_added = collect_post_trigger_frames(
                         vlm_tube,
+                        lambda: list(state.vlm_tube),
+                        float(inp.now),
+                        wait_sec=POST_TRIGGER_WAIT_SEC if self._async_temporal else 0.0,
+                        is_running=lambda: bool(getattr(self, "running", True)),
+                    )
+                    vlm_res = self.vlm_verifier.verify(
+                        eff_vlm_tube,
                         trigger=trigger,
                         camera_name=cam,
                         blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                         escalate_borderline=True,
                         distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.28),
+                        store_context=self._store_vlm_context(cam),
+                        has_post_trigger=(post_added > 0),
                     )
                 except Exception as exc:
                     self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
@@ -606,7 +637,7 @@ class DetectorAlertDispatchMixin:
 
         if waits:
             base_trace_wait = _trace_wait_sec()
-            wait_limit = max(base_trace_wait, 10.5) if use_cloud_vlm else base_trace_wait
+            wait_limit = max(base_trace_wait, 12.0) if use_cloud_vlm else base_trace_wait
             self._alarm_wait_until = time.time() + wait_limit
             limit = threading.Timer(wait_limit, _go_on)
             limit.daemon = True
@@ -667,7 +698,7 @@ class DetectorAlertDispatchMixin:
         job_key = (str(camera_name), tid, next_ep_idx)
         if trigger_kind == "shelf_sweep":
             prio = 0
-        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule"):
+        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule", "item_vanish_conceal"):
             prio = 1
         elif distant_cctv:
             prio = 2
@@ -692,7 +723,19 @@ class DetectorAlertDispatchMixin:
                 self._vlm_rescue_inflight.add(tid)
                 self._camera_vlm_rescue_ts[camera_name] = now
             try:
-                eff_frames = list(vlm_frames)
+                # Booster #1: Wait up to 1.3s in live async mode to append 2-3 post-concealment outcome frames
+                wait_post = (
+                    POST_TRIGGER_WAIT_SEC
+                    if (self._async_temporal and trigger_kind != "departure_final_check")
+                    else 0.0
+                )
+                eff_frames, post_added = collect_post_trigger_frames(
+                    vlm_frames,
+                    lambda: list(state.vlm_tube),
+                    float(now),
+                    wait_sec=wait_post,
+                    is_running=lambda: bool(getattr(self, "running", True)),
+                )
                 # Upgrade #3: On low-res RTSP Sub-Stream cameras, grab 1 crisp 1080p/4K Main-Stream HD keyframe on demand
                 ms_grab = getattr(self, "mainstream_grabber", None)
                 cam_src = str(getattr(cam_ref, "source", "") or "")
@@ -722,6 +765,8 @@ class DetectorAlertDispatchMixin:
                     blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                     escalate_borderline=escalate_borderline,
                     distant_cctv=distant_cctv,
+                    store_context=self._store_vlm_context(camera_name),
+                    has_post_trigger=(post_added > 0),
                 )
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)

@@ -867,8 +867,12 @@ class DetectorPosePipelineMixin:
                 active_cue=bool(dec_in.bag_now or state.signals.shop_ema >= ep_ema_thr),
                 shelf_reach=ep_shelf_reach,
             ):
-                # Hands cleanly exited pocket/bag and settled -> re-arm repeat shelf sweep & departure checks
-                self.shelf_sweep.reset_track(self._active_camera_name or self.config.camera_name, tid)
+                # Hands cleanly exited pocket/bag and settled -> re-arm repeat shelf sweep, item-vanish & departure checks
+                cam_ep_name = self._active_camera_name or self.config.camera_name
+                self.shelf_sweep.reset_track(cam_ep_name, tid)
+                iv_det = getattr(self, "item_vanish", None)
+                if iv_det is not None:
+                    iv_det.reset_track(cam_ep_name, tid)
                 state.departure_vlm_checked = False
                 state.pinned_shelf_vlm_frame = None
             alert_trigger = select_trigger(dec_in, state.shop_crop)
@@ -1152,6 +1156,35 @@ class DetectorPosePipelineMixin:
             )
 
             cam_active_name = self._active_camera_name or self.config.camera_name
+            # --- Booster #2: Class-Agnostic Item-in-Hand Vanish Detector (catches non-COCO retail SKUs!) ---
+            item_vanish_triggered = False
+            iv_mon = getattr(self, "item_vanish", None)
+            if iv_mon is not None and self.config.vlm_check_enabled and kps_f is not None and kcf_f is not None and not chest_only:
+                hi_kps_iv = np.asarray(kps_f, dtype=np.float32)[:, :2] * np.array([sx_hi, sy_hi], dtype=np.float32)
+                hi_box_iv = (
+                    max(0, int(x1 * sx_hi)),
+                    max(0, int(y1 * sy_hi)),
+                    min(rw, int(x2 * sx_hi)),
+                    min(rh, int(y2 * sy_hi)),
+                )
+                h_in_l = bool(state.intake.left.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.left.state != "BOS"))
+                h_in_r = bool(state.intake.right.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.right.state != "BOS"))
+                vanish_ev = iv_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    hi_frame,
+                    hi_box_iv,
+                    hi_kps_iv,
+                    kcf_f,
+                    hand_inside_l=h_in_l,
+                    hand_inside_r=h_in_r,
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
+                )
+                if vanish_ev is not None:
+                    item_vanish_triggered = True
+                    alert_feats["item_vanish_score"] = float(vanish_ev.vanish_score)
+
             # --- Upgrade #2: Overhead / Distant Ceiling CCTV Behavioral VLM Trigger ---
             # Detects top-down shelf dwell + internal torso tuck motion + departure when wrists are occluded.
             # NEVER fires a raw local alarm; only nominates a silent Cloud VLM check (`overhead_conceal`).
@@ -1372,9 +1405,10 @@ class DetectorPosePipelineMixin:
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (4 if (overhead_triggered or shelf_delta_triggered) else (5 if shelf_reach_conceal else 6))
+                and len(state.vlm_tube) >= (4 if (overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
                 and (
-                    departure_triggered
+                    item_vanish_triggered
+                    or departure_triggered
                     or overhead_triggered
                     or shelf_delta_triggered
                     or shelf_reach_conceal
@@ -1388,20 +1422,25 @@ class DetectorPosePipelineMixin:
                 )
             ):
                 rescue_trig = (
-                    "departure_final_check"
-                    if departure_triggered
+                    "item_vanish_conceal"
+                    if item_vanish_triggered
                     else (
-                        "shelf_delta_conceal"
-                        if shelf_delta_triggered
+                        "departure_final_check"
+                        if departure_triggered
                         else (
-                            "overhead_conceal"
-                            if overhead_triggered
-                            else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                            "shelf_delta_conceal"
+                            if shelf_delta_triggered
+                            else (
+                                "overhead_conceal"
+                                if overhead_triggered
+                                else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                            )
                         )
                     )
                 )
                 high_prio = bool(
-                    departure_triggered
+                    item_vanish_triggered
+                    or departure_triggered
                     or shelf_delta_triggered
                     or overhead_triggered
                     or shelf_reach_conceal

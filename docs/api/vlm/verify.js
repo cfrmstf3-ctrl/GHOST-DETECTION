@@ -412,6 +412,8 @@ module.exports = async function handler(req, res) {
   const escalateBorderline = Boolean(body.escalate_borderline);
   const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal" || trigger === "departure_final_check");
   const trajHint = body.has_trajectory ? " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." : "";
+  const hasPost = Boolean(body.has_post_trigger);
+  const storeCtx = String(body.store_context || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 280);
   let extraScene = "";
   if (trigger === "team_handoff") {
     extraScene = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag.";
@@ -419,12 +421,20 @@ module.exports = async function handler(req, res) {
     extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
   } else if (trigger === "shelf_sweep") {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  } else if (trigger === "item_vanish_conceal") {
+    extraScene = " | ITEM-IN-HAND VANISH CHECK: Local palm analysis detected an object visibly held in the shopper's hand that disappeared right after the hand went into a pocket, jacket, hoodie, waistband, or bag and emerged empty. Verify carefully across timestamps.";
   } else if (trigger === "departure_final_check") {
     extraScene = ` | FULL-ARC DEPARTURE CHECK: This distant shopper interacted with a shelf and is now leaving the aisle. Review earliest frames (#1-#3 at shelf) vs latest frames (#6-#8 departing) to confirm if an item taken from the shelf disappeared into a pocket, coat, waistband, or personal bag.${trajHint}`;
   } else if (trigger === "shelf_delta_conceal") {
     extraScene = ` | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing. Compare left 'RAF' wide panel and right 'HD YAKIN' close-up to confirm if a store item was concealed into a pocket, coat, or personal bag.${trajHint}`;
   } else if (distantCctv) {
     extraScene = ` | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.${trajHint}`;
+  }
+  if (hasPost) {
+    extraScene += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item.";
+  }
+  if (storeCtx) {
+    extraScene += ` | ${storeCtx}`;
   }
   const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}${extraScene}`;
 

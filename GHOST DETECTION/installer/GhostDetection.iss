@@ -111,6 +111,7 @@ Source: "..\ai_engine\clip_ai.py"; DestDir: "{app}\ai_engine"; Flags: ignorevers
 Source: "..\ai_engine\vlm_verifier.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multi_thief.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\distant_cctv.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\detection_boosters.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\enterprise_scale.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\fleet_worker.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\store_watchdog.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion

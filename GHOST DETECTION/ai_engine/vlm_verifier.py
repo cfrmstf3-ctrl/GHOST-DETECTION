@@ -390,6 +390,8 @@ class CloudVLMVerifier:
         hand_zoom: bool = True,
         escalate_borderline: bool = False,
         distant_cctv: bool = False,
+        store_context: str = "",
+        has_post_trigger: bool = False,
     ) -> Dict[str, Any]:
         picks = _sample_chronological(tube_frames, max_frames=max(4, min(8, int(max_frames))), pick_sharpest=True)
         if not picks or not self.url:
@@ -442,6 +444,8 @@ class CloudVLMVerifier:
             "escalate_borderline": bool(escalate_borderline),
             "distant_cctv": eff_distant,
             "has_trajectory": has_trails,
+            "has_post_trigger": bool(has_post_trigger),
+            "store_context": str(store_context or "").strip()[:280],
         }).encode("utf-8")
 
         headers = {

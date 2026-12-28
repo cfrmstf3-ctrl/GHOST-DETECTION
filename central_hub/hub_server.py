@@ -746,6 +746,8 @@ def make_handler(ctx: HubContext):
                 esc_border = bool(body.get("escalate_borderline"))
                 distant_cctv = bool(body.get("distant_cctv") or trigger in ("overhead_conceal", "shelf_delta_conceal", "departure_final_check"))
                 has_traj = bool(body.get("has_trajectory"))
+                has_post = bool(body.get("has_post_trigger"))
+                store_ctx = re.sub(r"[\r\n\t]+", " ", str(body.get("store_context") or "")).strip()[:280]
                 traj_hint = " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." if has_traj else ""
                 extra = ""
                 if trigger == "team_handoff":
@@ -754,12 +756,18 @@ def make_handler(ctx: HubContext):
                     extra = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag."
                 elif trigger == "shelf_sweep":
                     extra = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat."
+                elif trigger == "item_vanish_conceal":
+                    extra = " | ITEM-IN-HAND VANISH CHECK: Local palm analysis detected an object visibly held in the shopper's hand that disappeared right after the hand went into a pocket, jacket, hoodie, waistband, or bag and emerged empty. Verify carefully across timestamps."
                 elif trigger == "departure_final_check":
                     extra = f" | FULL-ARC DEPARTURE CHECK: This distant shopper interacted with a shelf and is now leaving the aisle. Review earliest frames (#1-#3 at shelf) vs latest frames (#6-#8 departing) to see if an item taken from the shelf disappeared into a pocket, coat, waistband, or personal bag.{traj_hint}"
                 elif trigger == "shelf_delta_conceal":
                     extra = f" | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing with empty hands. Check left 'RAF' panel + right 'HD YAKIN' close-up to confirm if a store item was concealed into pocket, coat, or bag.{traj_hint}"
                 elif distant_cctv:
                     extra = f" | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK).{traj_hint}"
+                if has_post:
+                    extra += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item."
+                if store_ctx:
+                    extra += f" | {store_ctx}"
 
                 context_note = f"trigger={trigger}, camera={cam}, frames={len(frames)}{extra}"
                 out = ctx.vlm_caller(frames, context_note, esc_border, distant_cctv)

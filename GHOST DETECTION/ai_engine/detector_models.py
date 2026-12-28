@@ -128,6 +128,8 @@ class DetectorConfig:
     email_receiver: str = ""
     smtp_server: str = ""
     smtp_port: int = 587
+    sector: str = "market"
+    store_vlm_notes: str = ""
 
     def mirror_names(self) -> set[str]:
         return {n.strip() for n in self.mirror_cameras.splitlines() if n.strip()}
