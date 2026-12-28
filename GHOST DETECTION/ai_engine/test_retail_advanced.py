@@ -493,6 +493,45 @@ def test_dynamic_kvkk_head_tracking_follows_moving_person() -> None:
         assert dst.is_file() and dst.stat().st_size > 1024
 
 
+def test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf() -> None:
+    """Pulling own item out of pocket on 1 single frame (5 FPS analysis), holding it out in front
+    for 8 seconds with NO shelf polygon drawn, and putting it back in pocket MUST stay KENDINDEN
+    (never request needs_item_check or flip to DISARDAN) and finish with own_returned=True & alert=False."""
+    from body_intake_rule import BodyIntakeState
+
+    st = BodyIntakeState()
+    bbox = (200, 60, 320, 420)
+    confs = np.full(17, 0.9, dtype=np.float32)
+
+    def _kps(rx: float, ry: float) -> np.ndarray:
+        k = np.zeros((17, 2), dtype=np.float32)
+        k[0] = (260, 95)
+        k[5], k[6] = (230, 145), (290, 145)
+        k[7], k[8] = (218, 205), (305, 205)
+        k[9], k[10] = (218, 250), (rx, ry)
+        k[11], k[12] = (238, 255), (282, 255)
+        k[13], k[14] = (236, 330), (284, 330)
+        k[15], k[16] = (235, 405), (285, 405)
+        return k
+
+    # 1) Single frame inside own hip/pocket zone -> immediately arms in_own_ready
+    o0 = st.update(now=10.0, kps=_kps(278, 252), confs=confs, bbox=bbox, shelf_polys=None)
+    assert o0["alert"] is False and st.right.in_own_ready is True
+
+    # 2) Hand moves outside holding own phone/wallet for 8 full seconds (NO shelf polygon drawn!)
+    for step in range(1, 33):
+        t = 10.0 + step * 0.25  # 10.25 .. 18.0 (8s)
+        o = st.update(now=t, kps=_kps(365, 215), confs=confs, bbox=bbox, shelf_polys=None)
+        assert o["state"] == "KENDINDEN", f"Lost KENDINDEN at t={t}: {o}"
+        assert o["needs_item_check"] is False, f"Unexpected needs_item_check without shelf at t={t}"
+        assert o["alert"] is False
+
+    # 3) Hand returns own phone/wallet to pocket -> silent return, zero alert!
+    o_ret = st.update(now=18.25, kps=_kps(278, 252), confs=confs, bbox=bbox, shelf_polys=None)
+    assert o_ret["alert"] is False
+    assert o_ret["own_returned"] is True
+
+
 def run_all() -> None:
     tests = [
         test_open_bag_drop_fires_and_respects_vetoes,
@@ -508,6 +547,7 @@ def run_all() -> None:
         test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate,
         test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto,
         test_dynamic_kvkk_head_tracking_follows_moving_person,
+        test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf,
     ]
     for fn in tests:
         fn()

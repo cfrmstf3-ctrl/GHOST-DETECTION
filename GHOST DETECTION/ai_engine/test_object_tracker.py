@@ -236,6 +236,42 @@ def test_8_motion_assisted_busy_shelf_lock() -> None:
     print("OK test_8_motion_assisted_busy_shelf_lock")
 
 
+def test_9_own_item_pulled_from_pocket_and_returned_no_concealment() -> None:
+    """Own item pulled out of pocket (own_origin or palm-just-exited-body) is tagged is_own_item=True,
+    renders green KENDI ESYASI HUD, never counts as holding a store item, and returns silently with ZERO concealment!"""
+    tr = ObjectInHandTracker()
+    # 1) Palm starts INSIDE own pocket/torso zone at t=100.0
+    f0, pbox0, kps0, confs0 = _make_person_frame(r_palm=(235, 275), item_at=None)
+    upd0 = tr.update("Kamera 1", 19, 100.0, f0, pbox0, kps0, confs0, hand_inside_r=True)
+    assert not upd0.holding_item and not upd0.holding_own_item and upd0.concealment is None
+
+    # 2) Palm exits pocket holding own phone/wallet (within 1.8s -> auto-tagged is_own_item=True even without explicit flag!)
+    for i, rx in enumerate((340, 355, 360, 350)):
+        f, pbox, kps, confs = _make_person_frame(r_palm=(rx, 190), item_at=(rx, 190))
+        upd = tr.update("Kamera 1", 19, 100.3 + i * 0.25, f, pbox, kps, confs)
+    assert upd.holding_own_item is True, "Own item pulled from pocket was not tagged holding_own_item!"
+    assert upd.holding_item is False, "Own item MUST NOT count as holding_item (store item)!"
+    assert len(upd.active_items) == 1 and upd.active_items[0].is_own_item is True
+    # HUD draw smoke test with green KENDI ESYASI tag
+    canvas = f.copy()
+    draw_tracked_items(canvas, upd.active_items, None)
+    assert not np.array_equal(canvas, f)
+
+    # 3) Person puts own item back into pocket (2 frames inside pocket) -> own_item_returned=True, ZERO concealment!
+    f_in, pbox_in, kps_in, confs_in = _make_person_frame(r_palm=(235, 275), item_at=None)
+    upd_in1 = tr.update("Kamera 1", 19, 101.50, f_in, pbox_in, kps_in, confs_in, hand_inside_r=True)
+    upd_in2 = tr.update("Kamera 1", 19, 101.75, f_in, pbox_in, kps_in, confs_in, hand_inside_r=True)
+    assert upd_in1.concealment is None and upd_in2.concealment is None, "Returning own item MUST NEVER trigger concealment!"
+    assert (upd_in1.own_item_returned or upd_in2.own_item_returned) is True, "Returning own item must set own_item_returned=True!"
+
+    # 4) Explicit own_origin_r=True (e.g., from BodyIntakeState KENDINDEN) also tags is_own_item=True
+    for i, rx in enumerate((345, 355, 360)):
+        f2, pbox2, kps2, confs2 = _make_person_frame(r_palm=(rx, 190), item_at=(rx, 190))
+        upd2 = tr.update("Kamera 1", 20, 110.0 + i * 0.25, f2, pbox2, kps2, confs2, own_origin_r=True)
+    assert upd2.holding_own_item is True and upd2.holding_item is False
+    print("OK test_9_own_item_pulled_from_pocket_and_returned_no_concealment")
+
+
 if __name__ == "__main__":
     test_1_visual_non_coco_object_lock_track_and_pocket_concealment()
     test_2_hand_to_hand_transfer_keeps_same_item_no_false_alarm()
@@ -245,4 +281,5 @@ if __name__ == "__main__":
     test_6_multiscale_and_rotated_item_tracking()
     test_7_floor_drop_veto_no_false_alarm()
     test_8_motion_assisted_busy_shelf_lock()
+    test_9_own_item_pulled_from_pocket_and_returned_no_concealment()
     print("ALL_OBJECT_TRACKER_TESTS_PASSED")

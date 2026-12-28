@@ -276,7 +276,8 @@ begin
     '    }' + #13#10 +
     '  }' + #13#10 +
     '}' + #13#10 +
-    'Get-ChildItem -Path $appDir -Filter ''*.old.*'' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue' + #13#10;
+    'Get-ChildItem -Path $appDir -Filter ''*.old.*'' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue' + #13#10 +
+    'Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath(''CommonApplicationData'')) ''Ghost Detection\logs\ekran_karti.json'') -Force -ErrorAction SilentlyContinue' + #13#10;
   SaveStringToFile(PsFile, PsScript, False);
   Exec(SysDir + '\WindowsPowerShell\v1.0\powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   DeleteFile(PsFile);

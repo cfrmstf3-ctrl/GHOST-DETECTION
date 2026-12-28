@@ -59,7 +59,8 @@ class TrackedItem:
     entered_ts: float = -1e9
     missing_streak: int = 0
     last_match_score: float = 1.0
-    state: str = "HELD"        # "HELD" | "ENTERING_CONCEAL" | "CONCEALED" | "PLACED_BACK" | "DROPPED"
+    is_own_item: bool = False
+    state: str = "HELD"        # "HELD" | "ENTERING_CONCEAL" | "CONCEALED" | "PLACED_BACK" | "DROPPED" | "OWN_RETURNED"
     path: Deque[Tuple[float, int, int]] = field(default_factory=lambda: deque(maxlen=28))
 
 
@@ -81,6 +82,8 @@ class ObjectTrackUpdate:
     concealment: Optional[ObjectConcealmentEvent] = None
     placed_back: bool = False
     dropped_floor: bool = False
+    own_item_returned: bool = False
+    holding_own_item: bool = False
     holding_item: bool = False
     max_hold_sec: float = 0.0
     max_outside_frames: int = 0
@@ -425,6 +428,7 @@ class ObjectInHandTracker:
         self._items: Dict[Tuple[str, int], List[TrackedItem]] = {}
         self._candidates: Dict[Tuple[str, int, str], Tuple[float, int, BBox, np.ndarray]] = {}
         self._last_fired: Dict[Tuple[str, int], float] = {}
+        self._last_inside_ts: Dict[Tuple[str, int, str], float] = {}
         self._prev_frames: Dict[str, Tuple[float, np.ndarray]] = {}
 
     def _new_id(self) -> int:
@@ -480,6 +484,8 @@ class ObjectInHandTracker:
         yolo_item_side: str = "R",
         hand_inside_l: bool = False,
         hand_inside_r: bool = False,
+        own_origin_l: bool = False,
+        own_origin_r: bool = False,
         shelf_polys: Sequence[np.ndarray] = (),
         eligible: bool = True,
     ) -> ObjectTrackUpdate:
@@ -498,6 +504,7 @@ class ObjectInHandTracker:
         palm_r = _project_palm(kps, confs, KP_R_WRIST, KP_R_ELBOW)
         palms = {"L": palm_l, "R": palm_r}
         hand_inside = {"L": bool(hand_inside_l), "R": bool(hand_inside_r)}
+        own_origin = {"L": bool(own_origin_l), "R": bool(own_origin_r)}
         torso_bgr = _extract_torso_bgr(frame, person_bbox)
 
         # Grab previous frame for motion-guided busy-shelf segmentation
@@ -507,8 +514,17 @@ class ObjectInHandTracker:
         concealment_ev: Optional[ObjectConcealmentEvent] = None
         placed_back_flag = False
         dropped_floor_flag = False
+        own_returned_flag = False
 
         with self._lock:
+            # Record when each palm is inside own pocket/coat/bag so items pulled OUT of own pocket are recognized!
+            for s_k in ("L", "R"):
+                p_pt = palms.get(s_k)
+                if hand_inside[s_k] or (
+                    p_pt is not None and bool(_classify_item_zone(p_pt[0], p_pt[1], person_bbox, bag_box, kps, confs))
+                ):
+                    self._last_inside_ts[(cam, tid, s_k)] = float(now)
+
             items = self._items.setdefault(key, [])
             if items and any(now < it.last_seen_ts for it in items):
                 items.clear()
@@ -544,12 +560,20 @@ class ObjectInHandTracker:
                 if other_palm is not None:
                     search_targets.append((other_side, other_palm))
 
+                # Fast single-scale pass first (~3x faster CPU); escalate to multi-scale+rotation only if < 0.62
                 for cand_side, center_pt in search_targets:
-                    bx, sc = _match_item_in_window(frame, it, center_pt, search_r, multiscale=True)
+                    bx, sc = _match_item_in_window(frame, it, center_pt, search_r, multiscale=False)
                     if bx is not None and sc > matched_score:
                         matched_box, matched_score, matched_side = bx, sc, cand_side
-                    if matched_score >= 0.74:
+                    if matched_score >= 0.72:
                         break
+                if matched_score < 0.62:
+                    for cand_side, center_pt in search_targets[:2]:
+                        bx, sc = _match_item_in_window(frame, it, center_pt, search_r, multiscale=True)
+                        if bx is not None and sc > matched_score:
+                            matched_box, matched_score, matched_side = bx, sc, cand_side
+                        if matched_score >= 0.70:
+                            break
 
                 if matched_box is not None and matched_score >= self.match_keep_thr:
                     mcx, mcy = _box_center(matched_box)
@@ -667,7 +691,17 @@ class ObjectInHandTracker:
 
                 entered_recently = bool(it.entered_zone) and 0.0 <= (now - it.entered_ts) <= 3.8
                 if (
+                    entered_recently
+                    and it.is_own_item
+                    and it.missing_streak >= self.vanish_frames_required
+                ):
+                    # Person's own item pulled from pocket/bag and put back -> silent OWN_RETURNED!
+                    it.state = "OWN_RETURNED"
+                    own_returned_flag = True
+                    continue
+                if (
                     eligible
+                    and not it.is_own_item
                     and entered_recently
                     and it.outside_frames >= self.min_outside_frames
                     and it.missing_streak >= self.vanish_frames_required
@@ -710,6 +744,8 @@ class ObjectInHandTracker:
                             th_pair = _extract_template_and_hist(frame, cb)
                             if th_pair is not None:
                                 side = "L" if str(yolo_item_side).upper().startswith("L") else "R"
+                                last_in_s = self._last_inside_ts.get((cam, tid, side), -1e9)
+                                from_own = bool(own_origin.get(side, False) or (0.0 <= (now - last_in_s) <= 1.8))
                                 new_it = TrackedItem(
                                     item_id=self._new_id(),
                                     track_id=tid,
@@ -724,6 +760,7 @@ class ObjectInHandTracker:
                                     outside_frames=2,
                                     last_outside_bbox=cb,
                                     last_outside_ts=now,
+                                    is_own_item=from_own,
                                 )
                                 new_it.path.append((now, ycx, ycy))
                                 surviving.append(new_it)
@@ -761,6 +798,8 @@ class ObjectInHandTracker:
                     self._candidates[ckey] = (now, streak, sbox, th_pair[1])
                     if streak >= 2:
                         scx, scy = _box_center(sbox)
+                        last_in_s = self._last_inside_ts.get((cam, tid, side), -1e9)
+                        from_own = bool(own_origin.get(side, False) or (0.0 <= (now - last_in_s) <= 1.8))
                         new_it = TrackedItem(
                             item_id=self._new_id(),
                             track_id=tid,
@@ -775,6 +814,7 @@ class ObjectInHandTracker:
                             outside_frames=streak,
                             last_outside_bbox=sbox,
                             last_outside_ts=now,
+                            is_own_item=from_own,
                         )
                         new_it.path.append((now, scx, scy))
                         surviving.append(new_it)
@@ -795,15 +835,19 @@ class ObjectInHandTracker:
                     self._items.pop(k, None)
 
             active_snapshot = list(surviving)
-            max_hold = max((max(0.0, now - it.created_ts) for it in active_snapshot), default=0.0)
-            max_out = max((int(it.outside_frames) for it in active_snapshot), default=0)
+            store_items = [it for it in active_snapshot if not it.is_own_item]
+            own_items = [it for it in active_snapshot if it.is_own_item]
+            max_hold = max((max(0.0, now - it.created_ts) for it in store_items), default=0.0)
+            max_out = max((int(it.outside_frames) for it in store_items), default=0)
 
         return ObjectTrackUpdate(
             active_items=active_snapshot,
             concealment=concealment_ev,
             placed_back=placed_back_flag,
             dropped_floor=dropped_floor_flag,
-            holding_item=bool(active_snapshot),
+            own_item_returned=own_returned_flag,
+            holding_own_item=bool(own_items),
+            holding_item=bool(store_items),
             max_hold_sec=round(max_hold, 2),
             max_outside_frames=max_out,
         )
@@ -814,12 +858,15 @@ class ObjectInHandTracker:
             self._items.pop((cam, int(tid)), None)
             self._candidates.pop((cam, int(tid), "L"), None)
             self._candidates.pop((cam, int(tid), "R"), None)
+            self._last_inside_ts.pop((cam, int(tid), "L"), None)
+            self._last_inside_ts.pop((cam, int(tid), "R"), None)
             self._last_fired.pop((cam, int(tid)), None)
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
             self._candidates.clear()
+            self._last_inside_ts.clear()
             self._last_fired.clear()
             self._prev_frames.clear()
 
@@ -829,7 +876,7 @@ def draw_tracked_items(
     items: Sequence[TrackedItem],
     concealment: Optional[ObjectConcealmentEvent] = None,
 ) -> None:
-    """Draw tracked object bounding boxes (`ESYA #1` / `URUN #1`) and trails on live preview."""
+    """Draw tracked object bounding boxes (`ESYA #1` / `URUN #1` / `KENDI ESYASI`) and trails on live preview."""
     if annotated is None or annotated.size == 0:
         return
     fh, fw = annotated.shape[:2]
@@ -838,7 +885,10 @@ def draw_tracked_items(
         x1, y1, x2, y2 = it.bbox
         x1, y1 = max(0, min(fw - 1, x1)), max(0, min(fh - 1, y1))
         x2, y2 = max(x1 + 1, min(fw, x2)), max(y1 + 1, min(fh, y2))
-        col = (0, 145, 255) if it.state == "ENTERING_CONCEAL" else (0, 225, 255)
+        if it.is_own_item:
+            col = (120, 225, 130)
+        else:
+            col = (0, 145, 255) if it.state == "ENTERING_CONCEAL" else (0, 225, 255)
         cv2.rectangle(annotated, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
 
         pts = [(px, py) for _, px, py in it.path]
@@ -847,7 +897,7 @@ def draw_tracked_items(
         if pts:
             cv2.circle(annotated, pts[-1], 3, (255, 255, 255), -1, cv2.LINE_AA)
 
-        tag = f"ESYA #{it.item_id}" if it.source == "visual" else f"URUN #{it.item_id}"
+        tag = "KENDI ESYASI" if it.is_own_item else (f"ESYA #{it.item_id}" if it.source == "visual" else f"URUN #{it.item_id}")
         (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
         by1 = max(2, y1 - th - 6)
         cv2.rectangle(annotated, (x1, by1), (min(fw - 2, x1 + tw + 8), by1 + th + 5), col, -1)

@@ -444,11 +444,11 @@ def ensure_browser_mp4(path: Path) -> bool:
         tmp = path.with_name(f"{path.stem}.h264.tmp.mp4")
         cmd = [
             exe, "-y", "-loglevel", "error", "-i", str(path), "-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "1",
             "-movflags", "+faststart", str(tmp),
         ]
-        # Normal priority: below-normal starved for over a minute on a busy PC, and the phone waits for this clip
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # Run below normal priority with 1 thread so clip export never starves the 30 FPS live camera view!
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
         try:
             done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=flags)
             if done.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 512:

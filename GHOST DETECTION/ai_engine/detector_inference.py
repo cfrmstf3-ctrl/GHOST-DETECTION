@@ -526,11 +526,10 @@ class DetectorInferenceMixin:
         frame: np.ndarray,
         bbox: Tuple[int, int, int, int],
     ) -> Tuple[float, float, float]:
-        """Run the shoplifting model (480 px, eco: 320 px) on the 2x expanded crop of a tracked person."""
+        """Run the shoplifting model (pro/GPU: 480 px; CPU balanced/eco: 320 px for ~2.5x speed)."""
         t0 = time.perf_counter()
-        # The crop model was trained at 480 px; smaller inputs change its verdicts (~14% of decisions
-        # flip at 320 px), so only the eco profile trades that for ~2x speed.
-        crop_sz = 320 if self._profile_key == "eco" else 480
+        gpu_active = bool(graphics.in_use())
+        crop_sz = 480 if (self._profile_key == "pro" or gpu_active) else 320
         with self._shop_crop_lock:
             if self._shop_crop_model is not None and getattr(self, "_shop_crop_size", None) != crop_sz:
                 self._shop_crop_model = None

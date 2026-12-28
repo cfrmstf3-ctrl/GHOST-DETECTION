@@ -205,7 +205,7 @@ class ShopliftingDetector(
         self._temporal_lock = threading.Lock()
         self._async_temporal = True
         self._alarm_wait_until = 0.0  # a hand went into a pocket: the answer of the video models is urgent until then
-        self.clip_queue = ClipRecorderQueue(max_workers=4, max_pending=8)
+        self.clip_queue = ClipRecorderQueue(max_workers=2, max_pending=8, max_writers=1)
         self._candidate_obj_model: Any = None
         self._candidate_obj_lock = threading.Lock()
         self._shop_crop_model: Any = None
@@ -1036,9 +1036,17 @@ class ShopliftingDetector(
                     apply_privacy_masks(preview, priv_polys)
 
                 if multi_mode:
-                    # Enterprise Priority Scheduler: classify camera into alert/active/idle in <0.15 ms
+                    # Enterprise Priority Scheduler: classify camera into alert/active/idle in <0.15 ms.
+                    # NEVER copy preview or run guards/CLAHE here; wait until select_batch() actually picks this camera!
                     self.cam_scheduler.observe_frame(slot.name, preview, now_loop, person_count=slot.person_count)
-                    want_analyze = not self._analysis_busy
+                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                        self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
+                    preview_counter += 1
+                    if not updated_cam_name:
+                        updated_cam_name = slot.name
+                    if not self._analysis_busy:
+                        multi_cam_ready.append((slot.name, (slot, frame, preview)))
+                    continue
                 else:
                     is_fair_turn = (len(self.slots) == 1) or (slot is oldest_slot)
                     due = analysis_due(step, now_loop - slot.last_analyzed_ts) if own_thread else slot.frame_idx % step == 0
@@ -1053,7 +1061,7 @@ class ShopliftingDetector(
                     continue
 
                 # Single-camera idle fast path: run lightweight motion gate BEFORE copying frame & full-frame CLAHE
-                if not multi_mode and not self._has_motion(preview, slot):
+                if not self._has_motion(preview, slot):
                     slot.last_analyzed_ts = now_loop
                     slot.propagator.clear()
                     slot.person_count = 0
@@ -1072,17 +1080,16 @@ class ShopliftingDetector(
                 if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
                     self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                 preview_counter += 1
-                self._run_frame_guards(slot, work_frame, now_loop)
+                if (now_mono - getattr(slot, "_last_guard_ts", -1e9)) >= 0.50:
+                    setattr(slot, "_last_guard_ts", now_mono)
+                    self._run_frame_guards(slot, work_frame, now_loop)
                 work_frame, low_light_on, _ = enhance_low_light_if_needed(
                     work_frame, enabled=bool(self.config.auto_low_light)
                 )
                 self.stats["low_light_active"] = bool(low_light_on)
                 updated_cam_name = slot.name
-                if multi_mode:
-                    multi_cam_ready.append((slot.name, (slot, frame, work_frame)))
-                else:
-                    slot.last_analyzed_ts = now_loop
-                    chosen_due = (slot, frame, work_frame)
+                slot.last_analyzed_ts = now_loop
+                chosen_due = (slot, frame, work_frame)
 
             oku_ms = round((time.perf_counter() - t_read0) * 1000.0, 1)
 
@@ -1098,10 +1105,19 @@ class ShopliftingDetector(
             if multi_mode and multi_cam_ready and not self._analysis_busy:
                 from enterprise_scale import recommended_batch_size
 
-                max_b = recommended_batch_size(len(self.slots), str(self.stats.get("infer_backend", "")))
+                max_b = recommended_batch_size(len(self.slots), str(self.stats.get("infer_backend", ""))) if own_thread else 1
                 picked = self.cam_scheduler.select_batch(multi_cam_ready, now_loop, max_batch=max_b)
                 batch_jobs: List[Tuple[CameraSlot, np.ndarray, np.ndarray, float, Optional[int]]] = []
-                for _, (sl_b, raw_b, wf_b) in picked:
+                for _, (sl_b, raw_b, prev_b) in picked:
+                    wf_b = prev_b.copy()
+                    sl_b.propagator.note_frame(prev_b, now_loop)
+                    if (now_mono - getattr(sl_b, "_last_guard_ts", -1e9)) >= 0.50:
+                        setattr(sl_b, "_last_guard_ts", now_mono)
+                        self._run_frame_guards(sl_b, wf_b, now_loop)
+                    wf_b, low_light_on, _ = enhance_low_light_if_needed(
+                        wf_b, enabled=bool(self.config.auto_low_light)
+                    )
+                    self.stats["low_light_active"] = bool(low_light_on)
                     sl_b.last_analyzed_ts = now_loop
                     batch_jobs.append((sl_b, raw_b, wf_b, now_loop, sl_b.drawn_seq))
                 if batch_jobs:

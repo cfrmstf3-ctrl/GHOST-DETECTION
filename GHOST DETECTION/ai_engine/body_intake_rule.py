@@ -235,11 +235,23 @@ def _is_own_body_origin(
     geom: BodyGeometry,
     bag_r: Optional[Tuple[float, float, float, float]],
 ) -> bool:
-    """True if wrist is currently inside own bag, pocket band, or coat/torso (excluding straight-arm swing)."""
+    """True if wrist is currently inside own bag, pocket band, or coat/torso.
+
+    Allows up to 162 deg elbow angle inside pocket_rect (reaching down into a pants/jeans
+    pocket naturally holds the arm at 135-160 deg) while keeping straight walking arms (>= 162 deg)
+    and _is_secret_body_entry (< 135 deg) unaffected.
+    """
     wx, wy = wrist
     if bag_r is not None and _pt_in_rect(wx, wy, bag_r):
         return True
-    return _is_secret_body_entry(wrist, elbow, shoulder, geom)
+    if _is_secret_body_entry(wrist, elbow, shoulder, geom):
+        return True
+    ang = elbow_angle_deg(shoulder, elbow, wrist)
+    if _pt_in_rect(wx, wy, geom.pocket_rect) and (ang is None or ang < 162.0):
+        return True
+    if _pt_in_rect(wx, wy, geom.coat_rect) and (ang is None or ang < 130.0):
+        return True
+    return False
 
 
 @dataclass
@@ -412,6 +424,8 @@ class BodyIntakeState:
         grasp_min_sec: float,
     ) -> Dict[str, Any]:
         wx, wy = wrist
+        shelf_polys = shelf_polys or ()
+        cashier_polys = cashier_polys or ()
         has_shelf = len(shelf_polys) > 0
         has_cashier = len(cashier_polys) > 0
 
@@ -446,9 +460,9 @@ class BodyIntakeState:
                 wt.reset_to_bos(just_returned_own=True)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False, "own_returned": True}
 
-            # A hand that began at the body may then reach a shelf, fridge, or display and take a store item.
-            # Trigger an item/object check once the hand slows outside body (even when no shelf polygon is drawn).
-            if (in_shelf or not has_shelf) and outside_far and is_slow:
+            # A hand that began at the body may later reach a DRAWN shelf/fridge polygon and pick up a store item.
+            # NEVER convert KENDINDEN -> DISARDAN just for holding one's own phone/wallet out in front when no shelf polygon is drawn!
+            if in_shelf and outside_far and is_slow:
                 if wt.kendinden_shelf_start_ts < 0.0:
                     wt.kendinden_shelf_start_ts = now
                 needs_item_check = (
@@ -473,15 +487,15 @@ class BodyIntakeState:
                 if wt.kendinden_drop_start_ts < 0.0:
                     wt.kendinden_drop_start_ts = now
                     wt.kendinden_drop_xy = wrist
-                elif (now - wt.kendinden_drop_start_ts) >= 0.35:
+                elif (now - wt.kendinden_drop_start_ts) >= 0.45:
                     wt.kendinden_drop_xy = wrist
             elif wt.kendinden_drop_xy is not None and outside_far:
-                if math.hypot(wx - wt.kendinden_drop_xy[0], wy - wt.kendinden_drop_xy[1]) >= 0.35 * geom.torso_w:
+                if math.hypot(wx - wt.kendinden_drop_xy[0], wy - wt.kendinden_drop_xy[1]) >= 0.42 * geom.torso_w:
                     wt.reset_to_bos(just_returned_own=False)
                     return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
-            # Expire very long stale KENDINDEN episode if hand stayed far away > 4s
-            if wt.kendinden_start_ts > 0.0 and (now - wt.kendinden_start_ts) >= 4.0:
+            # Keep KENDINDEN alive up to 12s (checking own phone/wallet/keys and returning to pocket)
+            if wt.kendinden_start_ts > 0.0 and (now - wt.kendinden_start_ts) >= 12.0:
                 wt.reset_to_bos(just_returned_own=False)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
@@ -532,9 +546,8 @@ class BodyIntakeState:
                 wt.grasp_dwell = 0.0
                 if not wt.just_returned_own and wt.bag_approach_ts < 0.0:
                     wt.in_own_frames += 1
-                    # Require >= 2 consecutive own-zone frames (or inside bag) so brief arm grazing before reaching a fridge never blocks detection
-                    if in_bag or wt.in_own_frames >= 2:
-                        wt.in_own_ready = True
+                    # Mark own-body origin on the 1st frame inside own pocket/coat/bag so fast pulls at 5 FPS are NEVER missed!
+                    wt.in_own_ready = True
                 return {
                     "state": "BOS",
                     "needs_bag_check": False,
@@ -896,6 +909,9 @@ INSERT_GAP_SEC = 3.0
 INSERT_MERGE_SEC = 2.0
 INSERT_SHOWN_SEC = 5.0  # ... and a hand that went in this long before an alert is in its video as well
 INSERT_MIN_HIP_CONF = 0.35
+# Something goes under a sweater or behind a belt with both hands at the belly, in clear view: one lifts the clothes.
+TUCK_MAX_ANGLE = 100.0
+TUCK_TOP_SHARE = 0.35  # below this part of the way from the shoulders to the hips
 HANDS_FREE_SEC = 3.0  # both hands in view and none inside for this long: nothing was put away ...
 HANDS_FREE_MIN_SPAN_SEC = 1.5  # ... but somebody has to be watched for a while before that can be said
 HANDS_FREE_SHARE = 0.70  # share of the looks that showed both hands
@@ -937,6 +953,29 @@ def phone_in_use(
     return False
 
 
+def before_the_body(
+    wrist: Tuple[float, float],
+    elbow: Optional[Tuple[float, float]],
+    shoulder: Optional[Tuple[float, float]],
+    kps: Optional[np.ndarray],
+    confs: Optional[np.ndarray],
+    max_angle: float = 95.0,
+    top_share: float = 0.22,
+) -> bool:
+    """Hand on the chest or belly with the arm folded."""
+    ang = elbow_angle_deg(shoulder, elbow, wrist)
+    shoulders = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_SHOULDER, KP_R_SHOULDER)]
+    if ang is None or ang >= max_angle or shoulders[0] is None or shoulders[1] is None:
+        return False
+    hx, hy = hand_point(wrist, elbow)
+    x1, x2 = sorted((shoulders[0][0], shoulders[1][0]))
+    top = 0.5 * (shoulders[0][1] + shoulders[1][1])
+    hips = [h[1] for h in (_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_HIP, KP_R_HIP)) if h is not None]
+    height = (max(hips) - top) if hips else 1.3 * (x2 - x1)
+    pad = 0.08 * (x2 - x1)
+    return x1 + pad <= hx <= x2 - pad and top + top_share * height <= hy <= top + 1.05 * height
+
+
 def in_insert_zone(
     wrist: Tuple[float, float],
     elbow: Optional[Tuple[float, float]],
@@ -965,15 +1004,7 @@ def in_insert_zone(
         wrist_i = min((KP_L_WRIST, KP_R_WRIST), key=lambda i: abs(float(kps[i][0]) - wrist[0]) + abs(float(kps[i][1]) - wrist[1]))
         if float(confs[wrist_i]) >= 0.55:
             return False
-    shoulders = [_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) for i in (KP_L_SHOULDER, KP_R_SHOULDER)]
-    if shoulders[0] is None or shoulders[1] is None or ang >= 95.0:
-        return False
-    x1, x2 = sorted((shoulders[0][0], shoulders[1][0]))
-    top = 0.5 * (shoulders[0][1] + shoulders[1][1])
-    seen = [h[1] for h in hips if h is not None]
-    height = (max(seen) - top) if seen else 1.3 * (x2 - x1)
-    pad = 0.08 * (x2 - x1)
-    return x1 + pad <= hx <= x2 - pad and top + 0.22 * height <= hy <= top + 1.05 * height
+    return before_the_body(wrist, elbow, shoulder, kps, confs)
 
 
 def cut_view_hand(
@@ -1169,7 +1200,7 @@ class InsertionTracker:
         hip_seen = any(_kp_valid(kps, confs, i, INSERT_MIN_HIP_CONF) is not None for i in (KP_L_HIP, KP_R_HIP))
         seen, there = 0, False
         # Both hands together at the waist are holding or adjusting something, not one hand going into a pocket.
-        together = 0
+        together = tucking = 0
         for wi, ei, si in ((KP_L_WRIST, KP_L_ELBOW, KP_L_SHOULDER), (KP_R_WRIST, KP_R_ELBOW, KP_R_SHOULDER)):
             wrist = _kp_valid(kps, confs, wi, 0.30)
             if wrist is None:
@@ -1177,6 +1208,7 @@ class InsertionTracker:
             elbow, shoulder = _kp_valid(kps, confs, ei), _kp_valid(kps, confs, si)
             if in_insert_zone(wrist, elbow, shoulder, kps, confs, geom, bag):
                 together += 1
+            tucking += before_the_body(wrist, elbow, shoulder, kps, confs, TUCK_MAX_ANGLE, TUCK_TOP_SHARE)
         for side, h, wi, ei, si, own in (
             ("L", self.left, KP_L_WRIST, KP_L_ELBOW, KP_L_SHOULDER, own_left),
             ("R", self.right, KP_R_WRIST, KP_R_ELBOW, KP_R_SHOULDER, own_right),
@@ -1241,6 +1273,8 @@ class InsertionTracker:
                 if due and (h.checks < 3 or h.item_seen) and self.check_xy is None:
                     h.last_check, h.checks = now, h.checks + 1
                     self.check_xy, self._check_side, self._check_ready = (int(hand[0]), int(hand[1])), side, False
+        if tucking == 2 and hip_seen:  # no moment of its own, but nobody can say either that the hands were only near a pocket
+            self.last_inside_ts, there = now, True
         # "No hand is inside" can only be said when the whole arm is in view: with the shoulders out of the picture the
         # pocket zones are unknown, and a hand deep in a hoodie pocket would count as outside.
         self.clear_view = seen == 2 and all(
