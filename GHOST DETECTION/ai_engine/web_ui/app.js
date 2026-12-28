@@ -424,19 +424,37 @@ async function loadIncidents() {
     S.cases = csRes.data.cases || [];
     if (csRes.data.false_alarm_reasons) S.faReasons = csRes.data.false_alarm_reasons;
   }
+  renderIncidentsFiltered();
+}
+
+function renderIncidentsFiltered() {
   const box = $('incidentsList');
-  if (!S.alerts.length) {
-    box.innerHTML = '<div style="color:var(--muted);padding:12px">Kayıtlı olay yok.</div>';
+  const q = ($('incSearch')?.value || '').trim().toLowerCase();
+  const st = $('incStatusFilter')?.value || 'all';
+  const filtered = (S.alerts || []).filter(a => {
+    if (st !== 'all') {
+      const aSt = a.status || 'pending';
+      if (st === 'caught' && aSt !== 'caught' && aSt !== 'confirmed') return false;
+      if (st !== 'caught' && aSt !== st) return false;
+    }
+    if (q) {
+      const hay = `${a.camera_name || ''} ${a.reason || ''} ${a.id || ''} ${a.timestamp || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (!filtered.length) {
+    box.innerHTML = `<div style="color:var(--muted);padding:12px">${S.alerts.length ? 'Filtreye uygun olay yok.' : 'Kayıtlı olay yok.'}</div>`;
     return;
   }
-  box.innerHTML = S.alerts.map(a => `
+  box.innerHTML = filtered.map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}${S.selectedAlertId === a.id ? ' selected' : ''}" data-id="${esc(a.id)}" onclick="renderInspector('${esc(a.id)}')">
       <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(a.timestamp)}</span></div>
       <div class="card-sub">${esc(a.camera_name)} • ${statusText(a.status)}${a.claimed_by ? ` • ${esc(a.claimed_by)} ilgileniyor` : ''}</div>
     </div>
   `).join('');
-  if (S.selectedAlertId) renderInspector(S.selectedAlertId);
-  else if (S.alerts[0]) renderInspector(S.alerts[0].id);
+  if (S.selectedAlertId && filtered.some(x => x.id === S.selectedAlertId)) renderInspector(S.selectedAlertId);
+  else if (filtered[0]) renderInspector(filtered[0].id);
 }
 
 function renderInspector(alertId) {

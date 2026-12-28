@@ -9,6 +9,22 @@
   <meta property="og:title" content="Ghost Detection Pro — Yapay Zekâ Mağaza Kayıp Önleme Sistemi" />
   <meta property="og:description" content="Ekran kartı gerekmeden mevcut kameralarınızda çalışır. 10 sn KVKK yüz bulanık delil klibi, sessiz /kasa müdahale ekranı ve Telegram komuta merkezi." />
   <meta property="og:type" content="website" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Ghost Detection Pro",
+    "applicationCategory": "SecurityApplication",
+    "operatingSystem": "Windows 10, Windows 11, Linux",
+    "softwareVersion": "2.4.0",
+    "description": "Mevcut mağaza kameralarını çift katmanlı yapay zekâ kayıp önleme sistemine dönüştüren yerel OpenVINO INT8 + KVKK uyumlu güvenlik yazılımı.",
+    "offers": {
+      "@type": "Offer",
+      "price": "1490",
+      "priceCurrency": "TRY"
+    }
+  }
+  </script>
   <link rel="icon" href="assets/favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -468,6 +484,88 @@
       transition: transform .18s ease;
     }
     .wa-fab:hover { transform: translateY(-2px); }
+
+    /* ---------- Live AI Canvas Simulator ---------- */
+    .sim-shell {
+      background: linear-gradient(180deg, rgba(19, 24, 54, 0.94), rgba(9, 12, 28, 0.96));
+      border: 1px solid var(--border-strong); border-radius: 26px; padding: 28px; box-shadow: var(--shadow);
+    }
+    .sim-scenarios { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; justify-content: center; }
+    .sim-btn {
+      padding: 10px 16px; border-radius: 12px; border: 1px solid var(--border-strong); background: rgba(7,9,23,0.72);
+      color: var(--muted); font-weight: 700; font-size: 0.85rem; cursor: pointer; font-family: inherit; transition: all .18s;
+    }
+    .sim-btn:hover { color: var(--text); border-color: var(--primary-2); }
+    .sim-btn.active { background: linear-gradient(135deg, #8b6cff, #6344f5); color: #fff; border-color: transparent; box-shadow: 0 8px 22px rgba(124,92,255,0.38); }
+    .sim-grid { display: grid; grid-template-columns: 1.32fr 0.68fr; gap: 22px; align-items: stretch; }
+    .sim-canvas-wrap {
+      position: relative; border-radius: 18px; overflow: hidden; border: 1px solid var(--border-strong);
+      background: #050814; display: flex; align-items: center; justify-content: center;
+    }
+    .sim-canvas-wrap canvas { width: 100%; height: auto; display: block; }
+    .sim-side {
+      background: rgba(7, 9, 23, 0.72); border: 1px solid var(--border); border-radius: 18px; padding: 18px;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    }
+    .sim-stat { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
+    .sim-stat small { display: block; font-size: 0.68rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; }
+    .sim-stat b { font-size: 0.94rem; }
+    .pipe-steps { display: grid; gap: 7px; }
+    .pipe-step {
+      display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; padding: 7px 10px;
+      border-radius: 9px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); color: var(--muted);
+    }
+    .pipe-step.on { border-color: rgba(52,211,153,0.45); background: rgba(16,185,129,0.12); color: #a7f3d0; font-weight: 700; }
+    .pipe-step.alarm { border-color: rgba(251,113,133,0.55); background: rgba(244,63,94,0.16); color: #fecdd3; font-weight: 800; }
+
+    /* ---------- Before/After Split Comparison Slider ---------- */
+    .ba-wrap {
+      position: relative; max-width: 920px; margin: 0 auto; border-radius: 24px; overflow: hidden;
+      border: 1px solid var(--border-strong); box-shadow: var(--shadow); aspect-ratio: 16 / 9; background: #050814;
+      user-select: none;
+    }
+    .ba-layer { position: absolute; inset: 0; }
+    .ba-layer svg { width: 100%; height: 100%; display: block; }
+    .ba-after { clip-path: inset(0 0 0 50%); }
+    .ba-divider {
+      position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; background: #fff;
+      box-shadow: 0 0 18px rgba(56,189,248,0.9); pointer-events: none; z-index: 4;
+    }
+    .ba-knob {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(135deg, #8b6cff, #38bdf8);
+      border: 3px solid #fff; display: grid; place-items: center; font-weight: 900; font-size: 0.9rem; color: #fff;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6); pointer-events: none; z-index: 5;
+    }
+    .ba-range {
+      position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; z-index: 6; margin: 0;
+    }
+    .ba-tag {
+      position: absolute; top: 14px; padding: 6px 12px; border-radius: 999px; font-size: 0.74rem; font-weight: 800;
+      backdrop-filter: blur(8px); z-index: 3; pointer-events: none;
+    }
+    .ba-tag.left { left: 14px; background: rgba(15,23,42,0.82); border: 1px solid rgba(148,163,184,0.4); color: #cbd5e1; }
+    .ba-tag.right { right: 14px; background: rgba(124,92,255,0.86); border: 1px solid rgba(255,255,255,0.28); color: #fff; }
+
+    /* ---------- Camera Brand Compatibility Finder ---------- */
+    .brand-bar {
+      margin-top: 18px; padding: 20px 22px; border-radius: 16px;
+      background: rgba(124, 92, 255, 0.08); border: 1px solid var(--border-strong);
+    }
+
+    /* ---------- Sticky Bottom Download Bar ---------- */
+    .sticky-dl {
+      position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 140%); z-index: 140;
+      display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 18px; border-radius: 999px;
+      background: rgba(11, 15, 36, 0.92); backdrop-filter: blur(16px); border: 1px solid var(--border-strong);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.65); transition: transform .32s cubic-bezier(.22,1,.36,1);
+      max-width: calc(100vw - 32px);
+    }
+    .sticky-dl.show { transform: translate(-50%, 0); }
+    .sticky-dl-txt { font-size: 0.84rem; font-weight: 700; white-space: nowrap; }
+    .sticky-dl-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 1rem; padding: 4px 6px; }
+    @media (max-width: 960px) { .sim-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 720px) { .sticky-dl { display: none; } }
     footer { border-top: 1px solid var(--border); padding: 48px 0 92px; color: var(--muted); font-size: 0.88rem; }
     .foot-grid { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; align-items: center; margin-bottom: 22px; }
     footer a:hover { color: var(--text); }
@@ -510,12 +608,12 @@
         <span class="brand-tag" id="verBadge">v2.4.0</span>
       </a>
       <nav class="nav-links">
+        <a href="#simulator">AI Simülatör</a>
         <a href="#vitrin">Canlı Vitrin</a>
         <a href="#tasarruf">ROI Hesapla</a>
         <a href="#karsilastirma">Karşılaştır</a>
         <a href="#indir">İndir</a>
         <a href="#fiyatlandirma">Fiyatlar</a>
-        <a href="#kvkk">KVKK</a>
         <a href="#defender-bundle" class="nav-accent">Ghost Defender</a>
       </nav>
       <div class="nav-actions">
@@ -612,6 +710,139 @@
           <div class="stat-box"><div class="stat-val grad-green">0 ₺ GPU</div><div class="stat-lbl">Sıradan mağaza PC'sinde OpenVINO Multi-Stream + D3D11VA ile akıcı</div></div>
           <div class="stat-box"><div class="stat-val">10 sn</div><div class="stat-lbl">Hareketli kafa takipli KVKK yüz bulanık MP4 klip + SHA-256 Delil ZIP</div></div>
           <div class="stat-box"><div class="stat-val">7/24</div><div class="stat-lbl">22:00 gün sonu patron özeti, Pazar PDF raporu ve 3 dk kamera kopma uyarısı</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE 60 FPS LIVE AI SIMULATOR -->
+    <section id="simulator">
+      <div class="container">
+        <div class="sec-head reveal">
+          <div class="sec-kicker">Canlı Yapay Zekâ Deneyimi • 60 FPS Simülatör</div>
+          <h2 class="sec-title">Yapay zekânın <span class="grad-text">nasıl karar verdiğini</span> canlı test edin</h2>
+          <p class="sec-desc">Aşağıdaki 5 gerçek mağaza senaryosundan birini seçin — iskelet takibi, KVKK yüz sansürü, sepet/personel filtresi ve çift katmanlı AI kararını anlık izleyin.</p>
+        </div>
+
+        <div class="sim-shell reveal">
+          <div class="sim-scenarios" role="tablist">
+            <button type="button" class="sim-btn active" onclick="setAiSim('pocket', this)">🚨 Cebe Ürün Gizleme</button>
+            <button type="button" class="sim-btn" onclick="setAiSim('bag', this)">🛍️ Açık Çantaya Bırakma</button>
+            <button type="button" class="sim-btn" onclick="setAiSim('basket', this)">🛒 Market Sepetine Koyma</button>
+            <button type="button" class="sim-btn" onclick="setAiSim('staff', this)">👔 Mağaza Personeli</button>
+            <button type="button" class="sim-btn" onclick="setAiSim('phone', this)">📱 Kendi Telefonu</button>
+          </div>
+
+          <div class="sim-grid">
+            <div class="sim-canvas-wrap">
+              <canvas id="aiSimCanvas" width="760" height="420"></canvas>
+            </div>
+            <div class="sim-side">
+              <div class="sim-stat">
+                <small>Seçili Senaryo</small>
+                <b id="simTitle">Cebe Ürün Gizleme (Onaylı Alarm)</b>
+              </div>
+              <div class="sim-stat">
+                <small>Motor Kararı &amp; Neden</small>
+                <b id="simVerdict" style="color:var(--rose);">🚨 ALARM → /kasa &amp; Telegram (10 sn KVKK klip)</b>
+              </div>
+              <div class="pipe-steps">
+                <div class="pipe-step on" id="ps1"><span>1. OpenVINO INT8 Pose + El</span><span class="mono">6.3 ms</span></div>
+                <div class="pipe-step on" id="ps2"><span>2. Personel / Sepet / Kendi Eşyası</span><span id="ps2Val">Geçti</span></div>
+                <div class="pipe-step on" id="ps3"><span>3. Çift AI + KVKK Yüz Sansürü</span><span id="ps3Val">Doğrulandı</span></div>
+                <div class="pipe-step alarm" id="ps4"><span>4. Çıktı: /kasa + Telegram + ZIP</span><span id="ps4Val">GÖNDERİLDİ</span></div>
+              </div>
+              <div style="font-size:0.78rem;color:var(--muted);line-height:1.45;" id="simExplain">
+                Raf bölgesinden alınan ürünün bilek yörüngesi mont cebine girip kaybolduğunda bulut AI 1.4 sn'de doğrular; yüz otomatik bulanıklaştırılır.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEFORE / AFTER SPLIT COMPARISON SLIDER -->
+    <section id="once-sonra" class="alt-bg" style="padding-top:64px;padding-bottom:64px;">
+      <div class="container">
+        <div class="sec-head reveal">
+          <div class="sec-kicker">Gözle Görülür Fark • Sürükleyip Karşılaştırın</div>
+          <h2 class="sec-title">Kör kamera vs <span class="grad-green">Ghost Detection Pro</span></h2>
+          <p class="sec-desc">Ortadaki tutamacı sağa sola sürükleyin: aynı mağaza kamerasında klasik DVR ile yapay zekâ destekli görüş farkı.</p>
+        </div>
+
+        <div class="ba-wrap reveal" id="baWrap">
+          <!-- LEFT: Classic Blind CCTV -->
+          <div class="ba-layer">
+            <svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="gFloor" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0f1526"/><stop offset="100%" stop-color="#070a14"/></linearGradient>
+              </defs>
+              <rect width="960" height="540" fill="url(#gFloor)"/>
+              <!-- Store aisles -->
+              <rect x="40" y="90" width="210" height="330" rx="8" fill="#171f36" stroke="#253152"/>
+              <rect x="710" y="90" width="210" height="330" rx="8" fill="#171f36" stroke="#253152"/>
+              <g fill="#263356"><rect x="60" y="130" width="170" height="22" rx="4"/><rect x="60" y="185" width="170" height="22" rx="4"/><rect x="60" y="240" width="170" height="22" rx="4"/><rect x="60" y="295" width="170" height="22" rx="4"/></g>
+              <g fill="#263356"><rect x="730" y="130" width="170" height="22" rx="4"/><rect x="730" y="185" width="170" height="22" rx="4"/><rect x="730" y="240" width="170" height="22" rx="4"/><rect x="730" y="295" width="170" height="22" rx="4"/></g>
+              <!-- Shopper silhouette (classic view - unmonitored) -->
+              <circle cx="520" cy="185" r="24" fill="#475569"/>
+              <rect x="486" y="214" width="68" height="120" rx="18" fill="#334155"/>
+              <rect x="492" y="330" width="24" height="110" rx="10" fill="#1e293b"/>
+              <rect x="524" y="330" width="24" height="110" rx="10" fill="#1e293b"/>
+              <path d="M548 232 L585 268 L545 292" stroke="#475569" stroke-width="14" stroke-linecap="round" fill="none"/>
+              <!-- Classic DVR timestamp -->
+              <text x="24" y="514" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="16">CAM-04 | 18:42:11 | YALNIZ KAYIT (UYARI YOK — 15 GÜN SONRA SAYIMDA FARK EDİLİR)</text>
+            </svg>
+          </div>
+
+          <!-- RIGHT: Ghost Detection Pro AI Vision -->
+          <div class="ba-layer ba-after" id="baAfter">
+            <svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="gFloorAi" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#111a36"/><stop offset="100%" stop-color="#070b1a"/></linearGradient>
+                <filter id="fBlur"><feGaussianBlur stdDeviation="7"/></filter>
+              </defs>
+              <rect width="960" height="540" fill="url(#gFloorAi)"/>
+              <!-- Shelf ROI polygon highlight -->
+              <rect x="40" y="90" width="210" height="330" rx="8" fill="#1a2444" stroke="#38bdf8" stroke-width="2" stroke-dasharray="8 6"/>
+              <rect x="710" y="90" width="210" height="330" rx="8" fill="#1a2444" stroke="#38bdf8" stroke-width="2" stroke-dasharray="8 6"/>
+              <g fill="#2b3d6d"><rect x="60" y="130" width="170" height="22" rx="4"/><rect x="60" y="185" width="170" height="22" rx="4"/><rect x="60" y="240" width="170" height="22" rx="4"/><rect x="60" y="295" width="170" height="22" rx="4"/></g>
+              <g fill="#2b3d6d"><rect x="730" y="130" width="170" height="22" rx="4"/><rect x="730" y="185" width="170" height="22" rx="4"/><rect x="730" y="240" width="170" height="22" rx="4"/><rect x="730" y="295" width="170" height="22" rx="4"/></g>
+              <text x="720" y="80" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">RAF BÖLGESİ • 2× HD ZOOM AKTİF</text>
+              <!-- Shopper silhouette + KVKK head blur + AI bbox + skeleton -->
+              <circle cx="520" cy="185" r="26" fill="#94a3b8" filter="url(#fBlur)"/>
+              <rect x="486" y="214" width="68" height="120" rx="18" fill="#334155"/>
+              <rect x="492" y="330" width="24" height="110" rx="10" fill="#1e293b"/>
+              <rect x="524" y="330" width="24" height="110" rx="10" fill="#1e293b"/>
+              <!-- Red confirmed AI bounding box -->
+              <rect x="466" y="150" width="136" height="302" rx="10" fill="rgba(251,113,133,0.12)" stroke="#fb7185" stroke-width="3"/>
+              <rect x="466" y="118" width="218" height="28" rx="6" fill="#e11d48"/>
+              <text x="476" y="137" fill="#fff" font-family="Inter, sans-serif" font-size="13" font-weight="800">🚨 ID:4 • CEBE GİZLEME (%94)</text>
+              <!-- KVKK Face Blur Label -->
+              <rect x="490" y="160" width="60" height="50" rx="12" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 3"/>
+              <text x="556" y="184" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="11">KVKK SANSÜR</text>
+              <!-- Skeleton lines & wrist trajectory -->
+              <g stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round">
+                <line x1="496" y1="226" x2="544" y2="226"/>
+                <line x1="520" y1="226" x2="520" y2="322"/>
+                <line x1="496" y1="226" x2="482" y2="290"/>
+                <line x1="544" y1="226" x2="584" y2="266"/>
+                <line x1="584" y1="266" x2="542" y2="294" stroke="#fbbf24" stroke-width="3.5"/>
+              </g>
+              <circle cx="542" cy="294" r="14" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2.5"/>
+              <!-- PiP Hand Zoom Box -->
+              <rect x="640" y="155" width="150" height="106" rx="12" fill="#091024" stroke="#fbbf24" stroke-width="2"/>
+              <text x="652" y="176" fill="#fde68a" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">2× EL / CEP ZOOM</text>
+              <circle cx="715" cy="218" r="24" fill="rgba(251,113,133,0.2)" stroke="#fb7185" stroke-width="2"/>
+              <text x="676" y="248" fill="#fda4af" font-family="JetBrains Mono, monospace" font-size="10">ÜRÜN CEBE GİRDİ</text>
+              <!-- Live action footer -->
+              <text x="24" y="514" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="15" font-weight="700">⚡ OpenVINO INT8 (6.3 ms) • ÇİFT AI ONAYLADI → /kasa + TELEGRAM'A 10 SN KLİP GÖNDERİLDİ</text>
+            </svg>
+          </div>
+
+          <span class="ba-tag left">Klasik Kamera / DVR</span>
+          <span class="ba-tag right">⚡ Ghost Detection Pro AI</span>
+          <div class="ba-divider" id="baDivider"></div>
+          <div class="ba-knob" id="baKnob">⇄</div>
+          <input type="range" min="5" max="95" value="50" class="ba-range" id="baRange" aria-label="Önce Sonra Karşılaştırma" oninput="updateBaSlider(this.value)" />
         </div>
       </div>
     </section>
@@ -1015,6 +1246,30 @@
               <strong>Önerilen PC:</strong> Intel Core i3 / i5 (8. nesil+) veya Ryzen 3/5 • 8 GB RAM • Harici GPU gerekmez. <strong>Profil:</strong> Dengeli (RTSP Main-Stream HD).
             </div>
           </div>
+
+          <!-- INTERACTIVE CAMERA BRAND & RTSP COMPATIBILITY FINDER -->
+          <div class="brand-bar">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <strong style="font-size:0.95rem;">📷 Kameram / NVR Cihazım Uyumlu mu? (Marka Seçin)</strong>
+              <span class="mono" style="color:#6ee7b7;">ONVIF Tek Tık Keşif Destekli</span>
+            </div>
+            <div class="hw-pills">
+              <button type="button" class="hw-pill active" onclick="setCamBrand('hikvision', this)">Hikvision</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('dahua', this)">Dahua</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('uniview', this)">Uniview (UNV)</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('tplink', this)">TP-Link Tapo / Vigi</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('xmeye', this)">XMeye / Generic DVR</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('reolink', this)">Reolink</button>
+              <button type="button" class="hw-pill" onclick="setCamBrand('usb', this)">USB Kamera</button>
+            </div>
+            <div id="camBrandOut" style="font-size:0.86rem;color:#e2e8f0;line-height:1.55;">
+              ✅ <strong>Hikvision %100 Uyumlu</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.
+              <div class="code-box" style="margin-top:8px;">
+                <code id="rtspTpl">rtsp://admin:SIFRE@192.168.1.64:554/Streaming/Channels/101</code>
+                <button class="copy-btn" onclick="copyCmd('rtspTpl', this)">Kopyala</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -1288,6 +1543,14 @@
     </div>
   </div>
 
+  <!-- Sticky Floating Quick-Download Bar -->
+  <div class="sticky-dl" id="stickyDl">
+    <span class="sticky-dl-txt">⚡ Ghost Detection Pro <span class="mono" style="color:var(--cyan)" id="stickyVer">v2.4.0</span> • 14 Gün Ücretsiz</span>
+    <a id="stickyWinBtn" href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest" class="btn btn-primary btn-sm">⬇ Windows İndir</a>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="openDemoSupport()">💬 Demo</button>
+    <button type="button" class="sticky-dl-x" aria-label="Kapat" onclick="dismissStickyDl()">✕</button>
+  </div>
+
   <footer>
     <div class="container">
       <div class="foot-grid">
@@ -1518,17 +1781,322 @@
       .then(r => r.ok ? r.json() : null)
       .then(rel => {
         if (!rel || !rel.assets) return;
-        if (rel.tag_name) document.getElementById('verBadge').textContent = rel.tag_name;
+        if (rel.tag_name) {
+          document.getElementById('verBadge').textContent = rel.tag_name;
+          const sv = document.getElementById('stickyVer');
+          if (sv) sv.textContent = rel.tag_name;
+        }
         const winAsset = rel.assets.find(a => /\.exe$/i.test(a.name));
         if (winAsset && winAsset.browser_download_url) {
           document.getElementById('heroWinBtn').href = winAsset.browser_download_url;
           document.getElementById('winDlBtn').href = winAsset.browser_download_url;
+          const sw = document.getElementById('stickyWinBtn');
+          if (sw) sw.href = winAsset.browser_download_url;
           const mb = (winAsset.size / (1024 * 1024)).toFixed(1);
+          const dlCount = winAsset.download_count ? ` • ${winAsset.download_count} indirme` : '';
           document.getElementById('winMeta').textContent =
-            `Sürüm: ${rel.tag_name} • Dosya: ${winAsset.name} (${mb} MB) • Sistem Python'u veya GPU gerekmez`;
+            `Sürüm: ${rel.tag_name} • Dosya: ${winAsset.name} (${mb} MB${dlCount}) • Sistem Python'u veya GPU gerekmez`;
         }
       })
       .catch(() => {});
+
+    // Escape closes modals cleanly
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closeCheckout(); closeDemoSupport(); }
+    });
+
+    // Sticky quick-download bar visibility
+    let stickyDismissed = false;
+    function dismissStickyDl() {
+      stickyDismissed = true;
+      document.getElementById('stickyDl')?.classList.remove('show');
+    }
+    window.addEventListener('scroll', () => {
+      if (stickyDismissed) return;
+      const bar = document.getElementById('stickyDl');
+      if (!bar) return;
+      const show = window.scrollY > 580 && window.scrollY < (document.body.scrollHeight - window.innerHeight - 260);
+      bar.classList.toggle('show', show);
+    }, { passive: true });
+
+    // Before / After Slider
+    function updateBaSlider(val) {
+      const pct = Math.max(5, Math.min(95, Number(val) || 50));
+      const af = document.getElementById('baAfter');
+      const dv = document.getElementById('baDivider');
+      const kn = document.getElementById('baKnob');
+      if (af) af.style.clipPath = `inset(0 0 0 ${pct}%)`;
+      if (dv) dv.style.left = pct + '%';
+      if (kn) kn.style.left = pct + '%';
+    }
+
+    // Camera Brand Compatibility Finder
+    const CAM_BRANDS = {
+      hikvision: {
+        desc: '✅ <strong>Hikvision %100 Uyumlu</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.',
+        tpl: 'rtsp://admin:SIFRE@192.168.1.64:554/Streaming/Channels/101',
+      },
+      dahua: {
+        desc: '✅ <strong>Dahua / Amcrest %100 Uyumlu</strong> — Çok kanallı NVR (channel=1..32) + subtype=0/1 akıllı HD geçişi desteklenir.',
+        tpl: 'rtsp://admin:SIFRE@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0',
+      },
+      uniview: {
+        desc: '✅ <strong>Uniview (UNV) %100 Uyumlu</strong> — ONVIF tek tık bağlantı + 4–12m uzak koridor HD yakınlaştırma tam uyumludur.',
+        tpl: 'rtsp://admin:SIFRE@192.168.1.70:554/media/video1',
+      },
+      tplink: {
+        desc: '✅ <strong>TP-Link Tapo / Vigi %100 Uyumlu</strong> — Tapo uygulamasından kamera hesabı açmanız yeterlidir, anında bağlanır.',
+        tpl: 'rtsp://kullanici:SIFRE@192.168.1.55:554/stream1',
+      },
+      xmeye: {
+        desc: '✅ <strong>XMeye / Genel H.264-H.265 DVR %100 Uyumlu</strong> — Eski analog/AHD kayıt cihazlarının RTSP çıkışıyla sorunsuz çalışır.',
+        tpl: 'rtsp://admin:SIFRE@192.168.1.10:554/user=admin&password=SIFRE&channel=1&stream=0.sdp',
+      },
+      reolink: {
+        desc: '✅ <strong>Reolink %100 Uyumlu</strong> — Yüksek çözünürlüklü h264Preview_01_main / _sub akışları otomatik tanınır.',
+        tpl: 'rtsp://admin:SIFRE@192.168.1.80:554/h264Preview_01_main',
+      },
+      usb: {
+        desc: '✅ <strong>USB Web / Mağaza Kamerası %100 Uyumlu</strong> — Tak-çalıştır! Sihirbazda kamera ID (0, 1, 2) otomatik listelenir.',
+        tpl: '0  (Kurulum sihirbazında otomatik seçilir)',
+      },
+    };
+    function setCamBrand(key, btn) {
+      btn?.parentElement?.querySelectorAll('.hw-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const info = CAM_BRANDS[key] || CAM_BRANDS.hikvision;
+      const out = document.getElementById('camBrandOut');
+      if (out) {
+        out.innerHTML = `${info.desc}<div class="code-box" style="margin-top:8px;"><code id="rtspTpl">${info.tpl}</code><button class="copy-btn" onclick="copyCmd('rtspTpl', this)">Kopyala</button></div>`;
+      }
+    }
+
+    // 60 FPS Live HTML5 Canvas AI Vision Simulator
+    const SIM_MODES = {
+      pocket: {
+        title: 'Cebe Ürün Gizleme (Onaylı Alarm)',
+        verdict: '🚨 ALARM → /kasa & Telegram (10 sn KVKK klip)',
+        vColor: '#fb7185',
+        p2: 'Geçti', p3: 'Doğrulandı (%94)', p4: 'GÖNDERİLDİ', isAlarm: true,
+        explain: 'Raf bölgesinden alınan ürünün bilek yörüngesi mont cebine girip kaybolduğunda bulut AI 1.4 sn içinde doğrular; yüz otomatik bulanıklaştırılır.',
+      },
+      bag: {
+        title: 'Açık Çantaya Ürün Bırakma (Onaylı Alarm)',
+        verdict: '🚨 ALARM → Açık Çanta Gizleme (%91)',
+        vColor: '#fb7185',
+        p2: 'Sepet Değil (Çanta)', p3: 'Doğrulandı (%91)', p4: 'GÖNDERİLDİ', isAlarm: true,
+        explain: 'El ürünü yan taraftaki kişisel sırt çantasının açık ağzına bıraktığında OpenBagDrop + Bulut VLM olayı onaylayıp kasa ekranına düşürür.',
+      },
+      basket: {
+        title: 'Market Sepetine Ürün Koyma (Sessiz Muafiyet)',
+        verdict: '✅ SESSİZ — Market Sepeti Filtresi Muaf Tuttu',
+        vColor: '#34d399',
+        p2: 'Sepet Algılandı ✓', p3: 'VLM Çağrısı Yok', p4: 'ALARM YOK', isAlarm: false,
+        explain: 'ShoppingBasketFilter müşterinin yanındaki mağaza sepetini <0.25 ms sürede tanır; sepete ürün bırakılması asla yanlış alarm üretmez.',
+      },
+      staff: {
+        title: 'Mağaza Personeli Raf Dizimi (KVKK Muaf)',
+        verdict: '👔 MUAF — ID:2 | Personel (Üniforma Rengi)',
+        vColor: '#38bdf8',
+        p2: 'Personel Önlüğü ✓', p3: 'Atlandı (0 ms)', p4: 'ALARM YOK', isAlarm: false,
+        explain: 'Yüz tanıma yapmadan yalnızca üst gövde üniforma renginden çalışanı tanır; raf düzenlerken tek bir yanlış alarm bile çıkmaz.',
+      },
+      phone: {
+        title: 'Kendi Telefonunu Cebine Koyma (Sessiz)',
+        verdict: '✅ SESSİZ — KENDİNDEN (Kendi Eşyası)',
+        vColor: '#34d399',
+        p2: 'Kendi Eşyası ✓', p3: 'Atlandı', p4: 'ALARM YOK', isAlarm: false,
+        explain: 'Telefon müşterinin kendi cebinden çıkıp kulağında/elinde kullanıldıktan sonra geri cebine konduğunda sistem bunun mağaza ürünü olmadığını bilir.',
+      },
+    };
+    let simMode = 'pocket';
+    let simT = 0;
+
+    function setAiSim(mode, btn) {
+      simMode = mode;
+      simT = 0;
+      document.querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const cfg = SIM_MODES[mode];
+      if (!cfg) return;
+      document.getElementById('simTitle').textContent = cfg.title;
+      const vEl = document.getElementById('simVerdict');
+      vEl.textContent = cfg.verdict;
+      vEl.style.color = cfg.vColor;
+      document.getElementById('ps2Val').textContent = cfg.p2;
+      document.getElementById('ps3Val').textContent = cfg.p3;
+      document.getElementById('ps4Val').textContent = cfg.p4;
+      const ps4 = document.getElementById('ps4');
+      ps4.className = 'pipe-step ' + (cfg.isAlarm ? 'alarm' : 'on');
+      document.getElementById('simExplain').textContent = cfg.explain;
+    }
+
+    (function startAiSimCanvas() {
+      const cv = document.getElementById('aiSimCanvas');
+      if (!cv || !cv.getContext) return;
+      const ctx = cv.getContext('2d');
+      const W = cv.width, H = cv.height;
+      const trail = [];
+
+      function drawFrame() {
+        simT += 0.018;
+        const cycle = (simT % 3.4) / 3.4; // 0..1 animation phase
+        ctx.clearRect(0, 0, W, H);
+
+        // Background store aisle gradient + subtle grid
+        const bg = ctx.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, '#0c1328'); bg.addColorStop(1, '#050814');
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+        // Perspective shelf on left
+        ctx.fillStyle = '#151f3b';
+        ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.fillRect(28, 52, 185, 315);
+        ctx.strokeRect(28, 52, 185, 315);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '700 11px JetBrains Mono, monospace';
+        ctx.fillText('RAF BÖLGESİ (ROI)', 40, 44);
+
+        // Shelf products
+        const prodColors = ['#8b5cf6', '#06b6d4', '#f59e0b', '#ec4899', '#10b981'];
+        for (let r = 0; r < 4; r++) {
+          ctx.fillStyle = '#1f2d52';
+          ctx.fillRect(38, 108 + r * 66, 165, 8);
+          for (let c = 0; c < 4; c++) {
+            ctx.fillStyle = prodColors[(r + c) % prodColors.length];
+            ctx.fillRect(46 + c * 38, 80 + r * 66, 26, 26);
+          }
+        }
+
+        // Person geometry (centered at x=360)
+        const px = 365, headY = 122, shY = 166, hipY = 258, footY = 368;
+        const isStaff = simMode === 'staff';
+        const isBasket = simMode === 'basket';
+        const isBag = simMode === 'bag';
+        const isPhone = simMode === 'phone';
+        const isPocket = simMode === 'pocket';
+
+        // Compute animated left hand (reaching shelf -> target)
+        let hx = px - 72, hy = 212;
+        let hasItem = false;
+        let phaseAlert = false;
+        if (isPocket) {
+          if (cycle < 0.35) { const p = cycle / 0.35; hx = px - 50 - p * 115; hy = 200 - p * 22; }
+          else if (cycle < 0.72) { const p = (cycle - 0.35) / 0.37; hx = px - 165 + p * 140; hy = 178 + p * 68; hasItem = true; }
+          else { hx = px - 25; hy = 246; phaseAlert = true; }
+        } else if (isBag) {
+          if (cycle < 0.35) { const p = cycle / 0.35; hx = px - 50 - p * 115; hy = 198 - p * 20; }
+          else if (cycle < 0.72) { const p = (cycle - 0.35) / 0.37; hx = px - 165 + p * 245; hy = 178 + p * 82; hasItem = true; }
+          else { hx = px + 80; hy = 260; phaseAlert = true; }
+        } else if (isBasket) {
+          if (cycle < 0.38) { const p = cycle / 0.38; hx = px - 50 - p * 110; hy = 200 - p * 18; }
+          else if (cycle < 0.75) { const p = (cycle - 0.38) / 0.37; hx = px - 160 + p * 242; hy = 182 + p * 98; hasItem = true; }
+          else { hx = px + 82; hy = 280; }
+        } else if (isStaff) {
+          const swing = Math.sin(cycle * Math.PI * 2);
+          hx = px - 145 + swing * 22; hy = 165 + Math.cos(cycle * Math.PI * 2) * 20; hasItem = true;
+        } else if (isPhone) {
+          if (cycle < 0.35) { const p = cycle / 0.35; hx = px - 24 - p * 16; hy = 250 - p * 95; hasItem = true; }
+          else if (cycle < 0.7) { hx = px - 40; hy = 155; hasItem = true; }
+          else { const p = (cycle - 0.7) / 0.3; hx = px - 40 + p * 16; hy = 155 + p * 95; hasItem = true; }
+        }
+
+        if (cycle < 0.03) trail.length = 0;
+        trail.push({ x: hx, y: hy });
+        if (trail.length > 22) trail.shift();
+
+        // Draw bag or retail basket beside person
+        if (isBag) {
+          ctx.fillStyle = '#334155'; ctx.strokeStyle = phaseAlert ? '#fb7185' : '#fbbf24'; ctx.lineWidth = 2;
+          ctx.fillRect(px + 54, 244, 56, 72); ctx.strokeRect(px + 54, 244, 56, 72);
+          ctx.fillStyle = '#fde68a'; ctx.font = '700 10px JetBrains Mono, monospace';
+          ctx.fillText('AÇIK ÇANTA', px + 50, 238);
+        }
+        if (isBasket) {
+          ctx.fillStyle = 'rgba(16,185,129,0.28)'; ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2.5;
+          ctx.fillRect(px + 52, 266, 68, 50); ctx.strokeRect(px + 52, 266, 68, 50);
+          ctx.fillStyle = '#6ee7b7'; ctx.font = '700 10px JetBrains Mono, monospace';
+          ctx.fillText('MARKET SEPETİ ✓', px + 42, 260);
+        }
+
+        // Torso & legs
+        ctx.fillStyle = isStaff ? '#2563eb' : '#334155';
+        ctx.beginPath(); ctx.roundRect(px - 34, shY, 68, 96, 14); ctx.fill();
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(px - 26, hipY, 20, 108); ctx.fillRect(px + 6, hipY, 20, 108);
+
+        // KVKK Dynamic Head Blur Halo
+        const hGrad = ctx.createRadialGradient(px, headY, 4, px, headY, 28);
+        hGrad.addColorStop(0, 'rgba(203,213,225,0.55)'); hGrad.addColorStop(1, 'rgba(148,163,184,0.06)');
+        ctx.fillStyle = hGrad; ctx.beginPath(); ctx.arc(px, headY, 28, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(52,211,153,0.75)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+        ctx.strokeRect(px - 26, headY - 26, 52, 52); ctx.setLineDash([]);
+        ctx.fillStyle = '#6ee7b7'; ctx.font = '700 9px JetBrains Mono, monospace';
+        ctx.fillText('KVKK SANSÜR', px - 30, headY - 31);
+
+        // Person bounding box
+        const boxColor = phaseAlert ? '#fb7185' : (isStaff ? '#38bdf8' : '#34d399');
+        ctx.strokeStyle = boxColor; ctx.lineWidth = phaseAlert ? 3 : 2;
+        ctx.strokeRect(px - 56, 86, 114, 290);
+        ctx.fillStyle = phaseAlert ? 'rgba(225,29,72,0.92)' : (isStaff ? 'rgba(37,99,235,0.9)' : 'rgba(5,150,105,0.88)');
+        const lbl = phaseAlert ? '🚨 ID:4 • ONAYLI ALARM (%94)' : (isStaff ? '👔 ID:2 | Personel (Muaf)' : (isBasket ? '🛒 ID:4 | Sepet Muaf' : (isPhone ? '📱 ID:4 | Kendi Eşyası' : 'ID:4 | İzleniyor')));
+        ctx.fillRect(px - 56, 62, 212, 22);
+        ctx.fillStyle = '#fff'; ctx.font = '700 11px Inter, sans-serif';
+        ctx.fillText(lbl, px - 49, 77);
+
+        // Wrist trajectory trail
+        if (trail.length > 2) {
+          ctx.beginPath();
+          ctx.moveTo(trail[0].x, trail[0].y);
+          for (let i = 1; i < trail.length; i++) ctx.lineTo(trail[i].x, trail[i].y);
+          ctx.strokeStyle = phaseAlert ? '#fb7185' : '#fbbf24';
+          ctx.lineWidth = 2.5; ctx.stroke();
+        }
+
+        // 17-point skeleton overlay
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(px - 28, shY + 10); ctx.lineTo(px + 28, shY + 10);
+        ctx.moveTo(px, shY + 10); ctx.lineTo(px, hipY);
+        ctx.moveTo(px - 28, shY + 10); ctx.lineTo((px - 28 + hx) * 0.5, (shY + hy) * 0.5 + 14); ctx.lineTo(hx, hy);
+        ctx.moveTo(px + 28, shY + 10); ctx.lineTo(px + 44, 228);
+        ctx.stroke();
+
+        // Active hand & tracked item
+        ctx.fillStyle = phaseAlert ? '#fb7185' : '#fbbf24';
+        ctx.beginPath(); ctx.arc(hx, hy, 7, 0, Math.PI * 2); ctx.fill();
+        if (hasItem) {
+          ctx.fillStyle = isPhone ? '#94a3b8' : '#f59e0b';
+          ctx.fillRect(hx - 10, hy - 14, 16, 18);
+        }
+
+        // Right-side live HUD inset: 2x Hand/Pocket Zoom
+        ctx.fillStyle = 'rgba(7, 11, 26, 0.92)';
+        ctx.strokeStyle = phaseAlert ? '#fb7185' : 'rgba(148,163,255,0.4)';
+        ctx.lineWidth = 1.8;
+        ctx.fillRect(556, 36, 182, 134); ctx.strokeRect(556, 36, 182, 134);
+        ctx.fillStyle = phaseAlert ? '#fda4af' : '#bae6fd';
+        ctx.font = '700 10px JetBrains Mono, monospace';
+        ctx.fillText('2× EL / CEP CANLI ZOOM', 568, 56);
+        ctx.strokeStyle = phaseAlert ? '#fb7185' : '#34d399';
+        ctx.beginPath(); ctx.arc(647, 108, 28, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px Inter, sans-serif';
+        const zTxt = phaseAlert ? 'GİZLEME ONAYLANDI' : (isStaff ? 'Üniforma Eşleşti' : (isBasket ? 'Sepete Bırakıldı' : (isPhone ? 'Kendi Telefonu' : 'Bilek Takibi')));
+        ctx.fillText(zTxt, 580, 155);
+
+        // Live telemetry footer
+        ctx.fillStyle = 'rgba(5, 8, 20, 0.85)';
+        ctx.fillRect(0, H - 32, W, 32);
+        ctx.fillStyle = '#94a3b8'; ctx.font = '600 11px JetBrains Mono, monospace';
+        ctx.fillText('OPENVINO INT8: 6.3 ms/kam  •  D3D11VA HW DECODE  •  KVKK SANSÜR: AÇIK  •  2-STAGE AI: AKTİF', 16, H - 12);
+
+        requestAnimationFrame(drawFrame);
+      }
+      requestAnimationFrame(drawFrame);
+    })();
   </script>
 
   <!-- Firebase Google Sign-In & Same-Email %50 Ghost Defender Bundle Sync (ghost-detection-2413b) -->

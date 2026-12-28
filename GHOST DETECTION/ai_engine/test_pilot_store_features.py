@@ -190,6 +190,40 @@ def test_6_pilot_preflight_diagnostics_and_kasa_page_present() -> None:
     assert kasa_html.is_file() and "KASA MÜDAHALE EKRANI" in kasa_html.read_text(encoding="utf-8")
 
 
+def test_7_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster() -> None:
+    from pilot_store_features import PeakHourAutoBooster, RepeatIncidentClothingMemory
+
+    rc = RepeatIncidentClothingMemory(min_sim=0.85, min_gap_sec=20.0)
+    frame = np.full((360, 640, 3), 180, dtype=np.uint8)
+    cv2.rectangle(frame, (220, 60), (340, 320), (30, 30, 210), -1)  # distinctive red jacket torso
+    bbox = (220, 60, 340, 320)
+
+    t_day1 = 1760000000.0
+    r1 = rc.check_and_record(frame, bbox, "Reyon 1", t_day1)
+    assert r1["matched"] is False and r1["repeat_count"] == 1
+    # Same clothing 10 minutes later on another camera -> MUST match repeat #2!
+    r2 = rc.check_and_record(frame, bbox, "Reyon 4", t_day1 + 600.0)
+    assert r2["matched"] is True and r2["repeat_count"] == 2 and r2["last_camera"] == "Reyon 1"
+    # Next calendar day (KVKK midnight auto-wipe) -> MUST reset cleanly!
+    r3 = rc.check_and_record(frame, bbox, "Reyon 1", t_day1 + 90000.0)
+    assert r3["matched"] is False and r3["repeat_count"] == 1
+
+    # PeakHourAutoBooster learns peak hour from confirmed alerts
+    ph = PeakHourAutoBooster(refresh_sec=0.0)
+    alerts = [
+        {"timestamp": "12.05.2026 18:10:00", "level": "alarm", "status": "caught"},
+        {"timestamp": "12.05.2026 18:45:00", "level": "alarm", "status": "caught"},
+        {"timestamp": "12.05.2026 10:15:00", "level": "alarm", "status": "false_alarm"},
+    ]
+    peaks = ph.update_from_alerts(alerts, now=1000.0)
+    assert 18 in peaks and 10 not in peaks
+    b18, is18 = ph.current_boost(hour=18)
+    b10, is10 = ph.current_boost(hour=10)
+    assert is18 is True and b18 >= 0.03
+    assert is10 is False and b10 == 0.0
+    assert "18:00" in ph.context_note(hour=18)
+
+
 def run_all() -> None:
     tests = [
         test_1_staff_uniform_preset_and_1click_enrollment_kvkk_safe,
@@ -198,6 +232,7 @@ def run_all() -> None:
         test_4_executive_pdf_report_and_weekly_summary,
         test_5_sha256_verified_kvkk_evidence_zip_pack,
         test_6_pilot_preflight_diagnostics_and_kasa_page_present,
+        test_7_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster,
     ]
     for fn in tests:
         fn()

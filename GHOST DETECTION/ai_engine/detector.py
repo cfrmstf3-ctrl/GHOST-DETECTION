@@ -232,7 +232,12 @@ class ShopliftingDetector(
             TeamBehaviorDetector,
         )
         from object_tracker import ObjectInHandTracker
-        from pilot_store_features import ShoppingBasketFilter, StaffUniformFilter
+        from pilot_store_features import (
+            PeakHourAutoBooster,
+            RepeatIncidentClothingMemory,
+            ShoppingBasketFilter,
+            StaffUniformFilter,
+        )
         from retail_advanced import (
             BackTurnConcealmentDetector,
             GrabAndRunDetector,
@@ -258,6 +263,8 @@ class ShopliftingDetector(
             enabled=bool(getattr(config, "basket_filter_enabled", True)),
             basket_color=str(getattr(config, "basket_color", "auto") or "auto"),
         )
+        self.repeat_clothing = RepeatIncidentClothingMemory()
+        self.peak_hour_booster = PeakHourAutoBooster()
         self.open_bag_drop = OpenBagDropDetector()
         self.package_tamper = PackageTamperAndConsumptionDetector()
         self.grab_and_run = GrabAndRunDetector()

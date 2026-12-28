@@ -919,3 +919,138 @@ def run_pilot_preflight_diagnostics(
         "cameras": camera_reports,
         "recommendations": recommendations,
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. KVKK-Safe Same-Day Repeat Clothing Memory (RAM-only, Midnight Wipe)
+# ---------------------------------------------------------------------------
+
+class RepeatIncidentClothingMemory:
+    """Tracks upper-torso clothing HSV histograms of same-day confirmed alarms strictly in RAM.
+
+    KVKK guarantees:
+      - ZERO face/biometric data (crops strictly below head/neck via `extract_torso_hsv_signature`).
+      - Never persisted to disk; automatically wiped on calendar date rollover (00:00).
+      - Detects a repeat shoplifter returning to another aisle within 25s..6h on the same day.
+    """
+
+    def __init__(self, min_sim: float = 0.88, min_gap_sec: float = 25.0, max_gap_sec: float = 6 * 3600.0) -> None:
+        self._lock = threading.RLock()
+        self.min_sim = float(min_sim)
+        self.min_gap_sec = float(min_gap_sec)
+        self.max_gap_sec = float(max_gap_sec)
+        self._day_key: str = ""
+        self._entries: List[Dict[str, Any]] = []
+
+    def _rollover_if_needed(self, now: float) -> None:
+        dk = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        if dk != self._day_key:
+            self._day_key = dk
+            self._entries.clear()
+
+    def check_and_record(
+        self,
+        frame: np.ndarray,
+        bbox: BBox,
+        camera_name: str,
+        now: float,
+    ) -> Dict[str, Any]:
+        """Match upper-torso clothing against earlier same-day alarms and record this incident."""
+        sig = extract_torso_hsv_signature(frame, bbox)
+        if sig is None:
+            return {"matched": False, "repeat_count": 1, "last_camera": "", "elapsed_min": 0}
+        _, hist = sig
+        cam = str(camera_name or "Kamera 1")
+        with self._lock:
+            self._rollover_if_needed(now)
+            best_idx = -1
+            best_sim = self.min_sim
+            for idx, rec in enumerate(self._entries):
+                dt = now - float(rec["last_ts"])
+                if dt < self.min_gap_sec or dt > self.max_gap_sec:
+                    continue
+                sim = float(np.dot(hist, rec["hist"]))
+                if sim >= best_sim:
+                    best_sim = sim
+                    best_idx = idx
+            if best_idx >= 0:
+                rec = self._entries[best_idx]
+                prev_cam = str(rec["camera"])
+                elapsed_min = max(1, int(round((now - float(rec["last_ts"])) / 60.0)))
+                rec["count"] = int(rec["count"]) + 1
+                rec["last_ts"] = float(now)
+                rec["camera"] = cam
+                # Blend normalized histogram slightly for lighting robustness
+                blended = 0.7 * rec["hist"] + 0.3 * hist
+                n = float(np.linalg.norm(blended))
+                if n > 1e-6:
+                    rec["hist"] = (blended / n).astype(np.float32)
+                return {
+                    "matched": True,
+                    "repeat_count": int(rec["count"]),
+                    "last_camera": prev_cam,
+                    "elapsed_min": elapsed_min,
+                    "similarity": round(best_sim, 3),
+                }
+            self._entries.append({"hist": hist, "camera": cam, "last_ts": float(now), "count": 1})
+            if len(self._entries) > 64:
+                self._entries = self._entries[-64:]
+            return {"matched": False, "repeat_count": 1, "last_camera": "", "elapsed_min": 0}
+
+
+# ---------------------------------------------------------------------------
+# 8. Peak-Hour Automatic Risk & Sensitivity Booster
+# ---------------------------------------------------------------------------
+
+class PeakHourAutoBooster:
+    """Learns high-risk store hours from confirmed incidents and boosts sensitivity gently during rush hours."""
+
+    def __init__(self, refresh_sec: float = 300.0) -> None:
+        self._lock = threading.RLock()
+        self.refresh_sec = float(refresh_sec)
+        self._last_refresh: float = -1e9
+        self._hour_counts: List[int] = [0] * 24
+        self._peak_hours: List[int] = []
+
+    def update_from_alerts(self, alerts: Sequence[Dict[str, Any]], now: Optional[float] = None) -> List[int]:
+        ts = float(time.time() if now is None else now)
+        with self._lock:
+            if (ts - self._last_refresh) < self.refresh_sec and self._last_refresh > 0:
+                return list(self._peak_hours)
+            self._last_refresh = ts
+            counts = [0] * 24
+            for al in alerts:
+                st = str(al.get("status") or "").lower()
+                if st in ("false_alarm", "false", "dismissed"):
+                    continue
+                if str(al.get("level") or "alarm").lower() != "alarm":
+                    continue
+                at = al.get("timestamp_unix")
+                hr = None
+                if isinstance(at, (int, float)) and at > 1e8:
+                    hr = datetime.fromtimestamp(float(at)).hour
+                else:
+                    raw_ts = str(al.get("timestamp") or "")
+                    m = re.search(r"(\d{2}):\d{2}", raw_ts)
+                    if m:
+                        hr = int(m.group(1))
+                if hr is not None and 0 <= hr <= 23:
+                    counts[hr] += 2 if st in ("caught", "confirmed") else 1
+            self._hour_counts = counts
+            self._peak_hours = [h for h, c in enumerate(counts) if c >= 2]
+            return list(self._peak_hours)
+
+    def current_boost(self, hour: Optional[int] = None) -> Tuple[float, bool]:
+        hr = int(datetime.now().hour if hour is None else hour) % 24
+        with self._lock:
+            if hr in self._peak_hours:
+                c = self._hour_counts[hr]
+                return (0.05 if c >= 4 else 0.03), True
+            return 0.0, False
+
+    def context_note(self, hour: Optional[int] = None) -> str:
+        boost, is_peak = self.current_boost(hour=hour)
+        if not is_peak:
+            return ""
+        hr = int(datetime.now().hour if hour is None else hour) % 24
+        return f"Current hour ({hr:02d}:00) is a historically high-theft peak hour for this store (+{int(boost*100)}% alertness)."

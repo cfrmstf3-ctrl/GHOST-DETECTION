@@ -47,6 +47,8 @@
           <span class="pill pill-cyan" id="lowLightPill" style="display:none">Gece Görüşü Aktif</span>
         </div>
         <div class="topbar-right">
+          <a class="btn btn-sm" href="/kasa" target="_blank" rel="noopener" style="text-decoration:none" title="Sessiz Kasa Müdahale Ekranını Yeni Sekmede Aç">🖥️ Kasa</a>
+          <a class="btn btn-sm" href="/api/reports/executive.pdf?days=7" target="_blank" rel="noopener" style="text-decoration:none" title="Haftalık Yönetici Kayıp Önleme PDF Raporu">📄 PDF</a>
           <span class="pill" id="storeNamePill">Mağaza 1</span>
           <button class="btn btn-sm" id="btnGoogleAuth">Google ile giriş</button>
         </div>
@@ -142,6 +144,15 @@
                   <h2 class="card-title">Olay listesi</h2>
                 </div>
                 <button class="btn btn-ghost btn-sm" id="btnRefreshIncidents">Yenile</button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+                <input class="input" id="incSearch" placeholder="Kamera veya neden ara..." style="flex:1;min-width:120px;padding:6px 10px;font-size:0.84rem;" oninput="renderIncidentsFiltered()">
+                <select id="incStatusFilter" style="padding:6px 8px;font-size:0.82rem;border-radius:8px;" onchange="renderIncidentsFiltered()">
+                  <option value="all">Tümü</option>
+                  <option value="pending">Bekleyen</option>
+                  <option value="caught">Doğrulanan</option>
+                  <option value="false_alarm">Yanlış</option>
+                </select>
               </div>
               <div id="incidentsList" style="max-height:680px;overflow-y:auto"></div>
             </div>

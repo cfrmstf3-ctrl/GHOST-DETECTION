@@ -549,6 +549,15 @@ class DetectorAlertDispatchMixin:
             parts.append(
                 f"Open retail shopping baskets ({bcol}) and carts are normal checkout carry, NOT theft."
             )
+        phb = getattr(self, "peak_hour_booster", None)
+        if phb is not None:
+            try:
+                phb.update_from_alerts(self.alerts_history)
+                pnote = phb.context_note()
+                if pnote:
+                    parts.append(pnote)
+            except Exception:
+                pass
         return " | ".join(parts)[:280]
 
     def _raise_alert(
@@ -1113,6 +1122,14 @@ class DetectorAlertDispatchMixin:
                 st_ref = tracks_d.get(int(track_id))
                 if st_ref is not None and st_ref.torso_hist is not None:
                     cc_tr.register_suspect(cam_emit_name, int(track_id), st_ref.torso_hist, alert_ts)
+            rc_mem = getattr(self, "repeat_clothing", None)
+            if rc_mem is not None:
+                try:
+                    rc_res = rc_mem.check_and_record(frame, bbox, cam_emit_name, alert_ts)
+                    if rc_res.get("matched"):
+                        reason += f" [Aynı gün tekrar #{rc_res['repeat_count']} — önceki: {rc_res['last_camera']}]"
+                except Exception:
+                    pass
         if check is not None and check.verdict == CONFIRMED:
             reason += CONFIRMED_NOTE
         h, w = frame.shape[:2]
