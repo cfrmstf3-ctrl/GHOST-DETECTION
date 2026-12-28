@@ -1072,15 +1072,20 @@ class DetectorPosePipelineMixin:
                 is_fall_alert = bool(fall_res["alert"])
                 is_fallen = bool(fall_res["fallen"])
 
+            # Only paint the live box RED once an alert is ACTUALLY confirmed & emitted (never before Cloud VLM verifies!).
+            confirmed_red = (is_alert and not self.config.vlm_check_enabled) or now < state.alert_shown_until
             if is_fall_alert:
                 color = (40, 40, 255)
                 label = f"ID:{tid} | DUSME / BAYILMA!"
             elif is_fallen:
                 color = (40, 40, 255)
                 label = f"ID:{tid} | YERDE HAREKETSIZ"
-            elif is_alert:
+            elif confirmed_red:
                 color = (0, 140, 255)
                 label = f"ID:{tid} | {ALERT_MESSAGE} (%{int(det_conf * 100)})"
+            elif is_alert:
+                color = (0, 190, 255)
+                label = f"ID:{tid} | Inceleniyor..."
             elif disp_lbl == "Elinde":
                 color = (0, 190, 255)
                 label = f"ID:{tid} | Elinde"
@@ -1091,11 +1096,11 @@ class DetectorPosePipelineMixin:
                 color = (60, 210, 110)
                 label = f"ID:{tid}"
 
-            # Holding something, or bringing it near a pocket, is not worth a colour change: only an alert is.
-            show_alert = is_alert or now < state.alert_shown_until
+            # Holding something, or bringing it near a pocket, is not worth a colour change: only a confirmed alert is.
+            show_alert = confirmed_red
             detailed = self.config.overlay_style == "detayli"
-            overlay_state = "alert" if (show_alert or is_fallen) else ("suspicious" if disp_lbl == "Elinde" and detailed else "normal")
-            overlay_status = "DUSME / BAYILMA!" if is_fallen else (ALERT_MESSAGE if show_alert else disp_lbl)
+            overlay_state = "alert" if (show_alert or is_fallen) else ("suspicious" if (disp_lbl == "Elinde" or is_alert) and detailed else "normal")
+            overlay_status = "DUSME / BAYILMA!" if is_fallen else (ALERT_MESSAGE if show_alert else ("Inceleniyor..." if is_alert else disp_lbl))
             draw_person_overlay(
                 annotated,
                 bbox=bbox,
@@ -1115,7 +1120,7 @@ class DetectorPosePipelineMixin:
                     "bbox": bbox,
                     "label": label,
                     "color": color,
-                    "confirmed": is_alert or is_fallen,
+                    "confirmed": show_alert or is_fallen,
                     "overlay": {
                         "activity": disp_lbl,
                         "status": overlay_status,
@@ -1286,7 +1291,7 @@ class DetectorPosePipelineMixin:
                 )
                 if checkout_cleared and hasattr(self, "cross_camera"):
                     self.cross_camera.mark_paid(cam_active_name, tid)
-                if wo_ev is not None and self.config.vlm_check_enabled:
+                if wo_ev is not None and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
                     walkout_triggered = True
                     alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 
@@ -1414,7 +1419,7 @@ class DetectorPosePipelineMixin:
             overhead_triggered = False
             overhead_score = 0.0
             ov_mon = getattr(self, "overhead_monitor", None)
-            if ov_mon is not None and self.config.vlm_check_enabled and not chest_only:
+            if ov_mon is not None and is_distant_person and self.config.vlm_check_enabled and not chest_only and own_clear_all:
                 hi_pbox_ov = (
                     max(0, int(x1 * sx_hi)),
                     max(0, int(y1 * sy_hi)),
@@ -1466,13 +1471,13 @@ class DetectorPosePipelineMixin:
                 and (
                     out.get("state") == "DISARDAN"
                     or wrist_in_shelf
-                    or near_shelf_roi
+                    or (bool(shelf_polys) and near_shelf_roi)
                     or obj_holding_now
                     or bool(state.item_state.has_item)
                     or item_vanish_triggered
                     or overhead_triggered
                     or shelf_delta_triggered
-                    or float(s_score) >= 0.36
+                    or float(s_score) >= 0.42
                 )
             ):
                 state.had_shelf_interaction = True

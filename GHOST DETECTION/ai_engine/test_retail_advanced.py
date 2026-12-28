@@ -9,7 +9,6 @@ from detection_boosters import ShopliftingRiskAggregator
 from evidence_pipeline import compute_dynamic_kvkk_head_boxes, create_kvkk_blurred_video
 from retail_advanced import (
     BackTurnConcealmentDetector,
-    CameraAngleShiftGuard,
     GrabAndRunDetector,
     KP_L_EAR,
     KP_L_ELBOW,
@@ -170,50 +169,6 @@ def _make_aisle_frame(brightness: float = 1.0) -> np.ndarray:
         cv2.rectangle(img, (x - 12, 36), (x + 12, 66), (40, 180, 220), -1)
         cv2.rectangle(img, (x - 10, 78), (x + 14, 104), (190, 90, 40), -1)
     return np.clip(img.astype(np.float32) * float(brightness), 0, 255).astype(np.uint8)
-
-
-def _make_ceiling_frame() -> np.ndarray:
-    img = np.full((180, 320, 3), 130, dtype=np.uint8)
-    # Completely different diagonal geometry (tilted camera looking at ceiling/pipes)
-    cv2.line(img, (0, 170), (319, 10), (245, 245, 245), 7)
-    cv2.line(img, (20, 179), (280, 0), (40, 40, 40), 5)
-    cv2.circle(img, (240, 130), 34, (235, 235, 235), 4)
-    return img
-
-
-def test_camera_angle_shift_illumination_invariant_and_detects_nudge() -> None:
-    guard = CameraAngleShiftGuard(corr_threshold=0.34, sustain_sec=8.0, check_interval_sec=1.5)
-    aisle = _make_aisle_frame(1.0)
-    aisle_dim = _make_aisle_frame(0.55)
-    ceiling = _make_ceiling_frame()
-
-    # Build 3-frame static aisle reference
-    for t in (0.0, 2.0, 4.0):
-        assert guard.update("Kam1", aisle, t, person_count=0) is None
-    assert guard.view_is_back("Kam1") is True
-
-    # Dimmed store lighting (same aisle structure) -> MUST NOT trigger!
-    for t in (6.0, 9.0, 12.0, 15.0, 18.0):
-        assert guard.update("Kam1", aisle_dim, t, person_count=0) is None
-
-    # Crowd temporarily blocking view (person_count >= 3) -> MUST NOT trigger!
-    for t in (20.0, 23.0, 26.0, 29.0, 32.0):
-        assert guard.update("Kam1", ceiling, t, person_count=4) is None
-
-    # Physical camera redirection with empty/normal scene sustained >= 8s -> MUST trigger!
-    fired = None
-    for t in (40.0, 42.0, 44.0, 46.0, 48.5, 50.5):
-        ev = guard.update("Kam1", ceiling, t, person_count=0)
-        if ev is not None:
-            fired = ev
-            break
-    assert fired is not None
-    assert fired["kind"] == "angle_shifted"
-    assert guard.view_is_back("Kam1") is False
-
-    # Restoring original camera view clears told flag
-    assert guard.update("Kam1", aisle, 55.0, person_count=0) is None
-    assert guard.view_is_back("Kam1") is True
 
 
 def test_vlm_closeup_zoom_renders_sharpened_panel_and_remapped_trajectory() -> None:
@@ -389,7 +344,7 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
     )()
 
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    # 1) Weak single-cue candidate (prio=3) at conf=0.78 (< 0.86) -> MUST NOT alert
+    # Weak single-cue candidate (prio=3) at conf=0.78 (< 0.82) -> MUST NOT alert
     st_weak = PersonTrackState(track_id=1)
     for idx in range(4):
         st_weak.vlm_tube.append((10.0 + idx * 0.25, frame.copy(), None))
@@ -400,7 +355,7 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
     )
     assert len(emitted) == 0
 
-    # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.78 (>= 0.76) -> MUST alert!
+    # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.78 (>= 0.70) -> MUST alert!
     st_strong = PersonTrackState(track_id=2)
     for idx in range(4):
         st_strong.vlm_tube.append((20.0 + idx * 0.25, frame.copy(), None))
@@ -429,15 +384,17 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
 
 
 def test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto() -> None:
-    # Weak yellow 'suspect' dropped on normal @ 0.75, own_item @ 0.68, and uncertain!
-    assert apply_vlm_verdict({"available": True, "verdict": "normal", "confidence": 0.75}, "suspect", "visual_hit", "r")[0] is None
-    assert apply_vlm_verdict({"available": True, "verdict": "own_item", "confidence": 0.68}, "suspect", "pose_rule", "r")[0] is None
+    # Weak yellow 'suspect' dropped on high-conf normal (>=0.82), own_item (>=0.72), and weak visual uncertain!
+    assert apply_vlm_verdict({"available": True, "verdict": "normal", "confidence": 0.85}, "suspect", "visual_hit", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "own_item", "confidence": 0.75}, "suspect", "pose_rule", "r")[0] is None
     assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.55}, "suspect", "visual_hit", "r")[0] is None
+    # Physical pocket/bag trigger survives blurry VLM 'uncertain' instead of silently disappearing!
+    assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.50}, "suspect", "pose_rule", "r")[0] == "suspect"
     # Hallucinated theft with hand_after='put_back' or item_seen='no' -> dropped on suspect!
     assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "hand_after": "put_back"}, "suspect", "pose_rule", "r")[0] is None
-    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "item_seen": "no"}, "suspect", "pose_rule", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "item_seen": "no"}, "suspect", "visual_hit", "r")[0] is None
     # Real verified theft still upgrades cleanly to red 'alarm'!
-    lvl, rsn = apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.88, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Urunu cebine koydu"}, "suspect", "pose_rule", "Urun")
+    lvl, rsn = apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.65, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Urunu cebine koydu"}, "suspect", "pose_rule", "Urun")
     assert lvl == "alarm" and "Urunu cebine koydu" in rsn
 
 
@@ -644,7 +601,6 @@ def run_all() -> None:
         test_consumption_and_phone_ear_veto,
         test_package_ripping_oscillation_and_static_veto,
         test_grab_and_run_sprint_and_vetoes,
-        test_camera_angle_shift_illumination_invariant_and_detects_nudge,
         test_vlm_closeup_zoom_renders_sharpened_panel_and_remapped_trajectory,
         test_risk_aggregator_accepts_advanced_cues,
         test_back_turn_concealment_captures_before_frame_and_detects_tuck,

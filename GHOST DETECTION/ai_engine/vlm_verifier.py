@@ -491,19 +491,20 @@ def apply_vlm_verdict(
     elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"):
         verdict = "uncertain"
 
-    if verdict == "theft" and conf >= 0.65:
+    if verdict == "theft" and conf >= 0.62:
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
         return "alarm", reason
 
     if verdict in ("own_item", "placing_back"):
-        if (current_level != "alarm" and conf >= 0.65) or (current_level == "alarm" and conf >= 0.85):
+        if (current_level != "alarm" and conf >= 0.72) or (current_level == "alarm" and conf >= 0.85):
             return None, reason_tr or verdict
     if verdict == "normal":
-        if (current_level != "alarm" and conf >= 0.72) or (current_level == "alarm" and conf >= 0.90):
+        if (current_level != "alarm" and conf >= 0.82) or (current_level == "alarm" and conf >= 0.92):
             return None, reason_tr or verdict
     if verdict == "uncertain" and current_level != "alarm":
-        # Weak yellow 'suspect' notes that Gemini cannot confirm as theft after 10 frames are dropped to stop false alarms
-        return None, reason_tr or "uncertain_suspect_dropped"
+        # Drop weak visual-only notes on uncertain, but keep physical pocket/bag triggers intact
+        if trigger not in ("pose_rule", "bag_rule", "pocket_insert", "pocket_insert_lean", "pose_persistent", "bag_persistent"):
+            return None, reason_tr or "uncertain_suspect_dropped"
 
     return current_level, current_reason
 

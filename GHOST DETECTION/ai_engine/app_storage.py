@@ -271,7 +271,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "save_face_crops": False,  # KVKK default: OFF
     "graphics_boost": True,  # the networks may use the built-in Intel graphics chip (gpu_twin.py)
     "kvkk_blur_faces": True,   # KVKK default: ON — blur customer faces in Telegram/external alerts; keep original on local PC
-    "tamper_alert_enabled": True,  # Alert when camera is covered, blacked out, or signal drops
+    "tamper_alert_enabled": False,
     "auto_low_light": True,        # Adaptive gamma+CLAHE lift only when scene luminance is genuinely dark
     "conf_threshold": 0.30,
     "nms_iou": 0.50,
@@ -630,50 +630,6 @@ def send_telegram_alert_async(
     th = threading.Thread(target=_worker, daemon=True)
     th.start()
     return th
-
-
-def send_telegram_tamper_async(
-    bot_token: str,
-    chat_id: str,
-    camera_name: str,
-    reason: str,
-    image_path: Optional[Path] = None,
-    logger: Optional[logging.Logger] = None,
-) -> None:
-    """Send urgent camera sabotage / blackout / signal-loss alert to Telegram."""
-    tok = str(bot_token or "").strip()
-    cid = str(chat_id or "").strip()
-    if not tok or not cid:
-        return
-    ts_str = time.strftime("%d.%m.%Y %H:%M:%S")
-    text = (
-        f"🚨 KAMERA SABOTAJI / GÖRÜNTÜ KESİLDİ\n"
-        f"Kamera: {camera_name}\n"
-        f"Saat: {ts_str}\n"
-        f"Sebep: {reason}"
-    )
-
-    def _worker() -> None:
-        try:
-            import requests
-
-            if image_path is not None and image_path.is_file():
-                url = f"https://api.telegram.org/bot{tok}/sendPhoto"
-                with image_path.open("rb") as fh:
-                    requests.post(
-                        url,
-                        data={"chat_id": cid, "caption": text},
-                        files={"photo": (image_path.name, fh, "image/jpeg")},
-                        timeout=6.0,
-                    )
-            else:
-                url = f"https://api.telegram.org/bot{tok}/sendMessage"
-                requests.post(url, json={"chat_id": cid, "text": text}, timeout=6.0)
-        except (OSError, ValueError, ImportError) as exc:
-            if logger is not None:
-                logger.warning("Telegram sabotaj bildirimi gonderilemedi: %s", redact_secrets(str(exc)))
-
-    threading.Thread(target=_worker, daemon=True).start()
 
 
 def send_test_telegram(cfg: Dict[str, Any]) -> str:

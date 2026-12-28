@@ -30,7 +30,6 @@ from app_storage import (
     ensure_data_dirs,
     get_engine_logger,
     redact_secrets,
-    send_telegram_tamper_async,
 )
 from camera_adapter import LegacyCameraAdapter, restart_engine
 from clip_ai import ClipChecks, find_folder
@@ -111,7 +110,6 @@ from pipeline_utils import (
 from skeleton_stgcn import SkeletonActionClassifier
 from skeleton_temporal import SkeletonGraphTemporalScorer
 from smart_analytics import (
-    CameraHealthGuard,
     FallDetector,
     StoreHeatmap,
     enhance_low_light_if_needed,
@@ -235,7 +233,6 @@ class ShopliftingDetector(
         from object_tracker import ObjectInHandTracker
         from retail_advanced import (
             BackTurnConcealmentDetector,
-            CameraAngleShiftGuard,
             GrabAndRunDetector,
             OpenBagDropDetector,
             PackageTamperAndConsumptionDetector,
@@ -255,7 +252,6 @@ class ShopliftingDetector(
         self.grab_and_run = GrabAndRunDetector()
         self.back_turn = BackTurnConcealmentDetector()
         self.waist_crouch = WaistbandAndCrouchDetector()
-        self.camera_angle_guard = CameraAngleShiftGuard()
         self.garment_bulge = GarmentBulgeDetector()
         self.head_scan = HeadScanDetector()
         self.walkout_monitor = WalkoutAndCheckoutMonitor()
@@ -345,7 +341,6 @@ class ShopliftingDetector(
             require_visible_torso=True, max_head_height=0.40,
         )
         self.heatmap = StoreHeatmap(grid_w=64, grid_h=36, decay=0.996)
-        self.camera_guard = CameraHealthGuard(sustain_sec=4.0, signal_loss_sec=20.0, cooldown_sec=300.0)
         self._telegram_muted_until: float = 0.0
         self._note_budget = NoteBudget()
         self._last_alarm: Dict[str, Tuple[int, float]] = {}  # camera -> (person, wall time) of its latest alarm
@@ -997,19 +992,6 @@ class ShopliftingDetector(
                     if self.watchdog.check_needs_reconnect(slot.name, now_loop):
                         self._logger.warning("Kamera koptu / yeniden baglaniyor: %s", slot.name)
                         self.event_bus.publish("watchdog", {"camera": slot.name, "status": "reconnecting"})
-                    if self.config.tamper_alert_enabled:
-                        lost_ev = self.camera_guard.check_signal_lost(slot.name, now_loop)
-                        if lost_ev is not None:
-                            self.stats["tamper_warning"] = f"{slot.name}: {lost_ev['reason']}"
-                            self._logger.warning("KAMERA SABOTAJ / KOPMA: %s — %s", slot.name, lost_ev["reason"])
-                            if self.config.telegram_bot_token and self.config.telegram_chat_id:
-                                send_telegram_tamper_async(
-                                    self.config.telegram_bot_token,
-                                    self.config.telegram_chat_id,
-                                    slot.name,
-                                    str(lost_ev["reason"]),
-                                    logger=self._logger,
-                                )
                     continue
 
                 frame = slot.camera.read_latest(timeout=0.012 if len(self.slots) == 1 else 0.003)
@@ -1196,65 +1178,7 @@ class ShopliftingDetector(
                 time.sleep(0.001)
 
     def _run_frame_guards(self, slot: CameraSlot, work_frame: np.ndarray, now_loop: float) -> None:
-        """Run tamper, angle-shift, fire, and after-hours guards without mutating `work_frame`."""
-        if self.config.tamper_alert_enabled:
-            tamper_ev = self.camera_guard.update(slot.name, work_frame, now_loop)
-            if tamper_ev is not None:
-                is_blackout_night = False
-                if tamper_ev.get("kind") == "blackout":
-                    try:
-                        open_hm = str(getattr(self.config, "opening_time", "08:00") or "08:00").split(":")
-                        close_hm = str(getattr(self.config, "closing_time", "22:00") or "22:00").split(":")
-                        o_min = int(open_hm[0]) * 60 + int(open_hm[1])
-                        c_min = int(close_hm[0]) * 60 + int(close_hm[1])
-                        lt = time.localtime(now_loop)
-                        cur_min = lt.tm_hour * 60 + lt.tm_min
-                        if o_min < c_min:
-                            is_blackout_night = (cur_min < o_min or cur_min >= c_min)
-                        elif o_min > c_min:
-                            is_blackout_night = (c_min <= cur_min < o_min)
-                    except Exception:
-                        is_blackout_night = False
-                if is_blackout_night:
-                    self._logger.info("Gece kapali saatlerde karanlik goruntu (sabotaj bildirimi bastirildi): %s", slot.name)
-                    tamper_ev = None
-            angle_guard = getattr(self, "camera_angle_guard", None)
-            if tamper_ev is None and angle_guard is not None:
-                tamper_ev = angle_guard.update(
-                    slot.name,
-                    work_frame,
-                    now_loop,
-                    person_count=int(getattr(slot, "person_count", 0) or self.stats.get("person_count", 0)),
-                )
-            if tamper_ev is not None:
-                self._active_camera_name = slot.name
-                self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
-                fh_t, fw_t = work_frame.shape[:2]
-                self._emit_alert(
-                    frame=work_frame,
-                    bbox=(0, 0, fw_t, fh_t),
-                    confidence=0.95,
-                    reason=f"KAMERA SABOTAJI: {tamper_ev['reason']}",
-                    track_id=0,
-                    calib_features={"trigger": f"tamper_{tamper_ev['kind']}"},
-                    level="alarm",
-                    event_type="camera_tamper",
-                )
-                if self.config.telegram_bot_token and self.config.telegram_chat_id:
-                    send_telegram_tamper_async(
-                        self.config.telegram_bot_token,
-                        self.config.telegram_chat_id,
-                        slot.name,
-                        str(tamper_ev["reason"]),
-                        logger=self._logger,
-                    )
-            elif (
-                self.stats["tamper_warning"].startswith(f"{slot.name}: ")
-                and self.camera_guard.view_is_back(slot.name)
-                and (angle_guard is None or angle_guard.view_is_back(slot.name))
-            ):
-                self.stats["tamper_warning"] = ""
-
+        """Run fire and after-hours safety guards without mutating `work_frame`."""
         if self.config.fire_alert_enabled or self.config.after_hours_alert_enabled:
             excl_p = (self.zone_manager.zones.get(slot.name) or {}).get("exclude") or ()
             safety_evs = slot.safety.update(

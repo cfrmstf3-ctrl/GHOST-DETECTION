@@ -307,7 +307,9 @@ class DetectorAlertDispatchMixin:
         state.acts.reported(now)
         if level is not None or held.moment:  # merged: the video of the alert just before shows the hand going in
             state.insertion.reported(now, 2 if level == "alarm" or trigger == INSERT_TRIGGER else 1)
-        state.alert_shown_until = now + ALERT_SHOWN_SEC
+        # Only paint the live box RED here when Cloud VLM is OFF; when VLM is ON, _raise_alert() turns it red ONLY after confirmation!
+        if not bool(getattr(self.config, "vlm_check_enabled", False)):
+            state.alert_shown_until = now + ALERT_SHOWN_SEC
         self._focus_until[state.track_id] = now + 5.0
         if level == "alarm":
             state.last_alarm_time = now
@@ -423,7 +425,7 @@ class DetectorAlertDispatchMixin:
         # Feed Serverless Store-Local Auto-Calibrator & Pilot Active-Learning Labeled Archive (theft events ONLY)
         # Alerts read back from the database after a restart carry no event_type, only the reason text
         kind, why = str((matched or {}).get("event_type") or ""), str((matched or {}).get("reason") or "")
-        is_theft_event = kind == "theft" or (not kind and why != FALL_ALERT_MESSAGE and not why.startswith("KAMERA SABOTAJ"))
+        is_theft_event = kind == "theft" or (not kind and why != FALL_ALERT_MESSAGE)
         if v_low != "keep_evidence" and is_theft_event:
             try:
                 cal_sum = self.calibrator.record_verdict(alert_id, verdict, alert_record=matched)
@@ -497,9 +499,9 @@ class DetectorAlertDispatchMixin:
             )
 
     def _goes_to_telegram(self, level: str, event_type: str) -> bool:
-        """Every catch, also the ones that are not certain (marked in the message), unless the owner wants alarms only."""
-        if event_type == "camera_tamper" or time.time() < self._telegram_muted_until:
-            return False  # tamper alerts have their own message (send_telegram_tamper_async)
+        """Every confirmed alarm goes to Telegram (and yellow suspects too if notify_suspects is enabled)."""
+        if time.time() < self._telegram_muted_until:
+            return False
         wanted = level == "alarm" or self.config.notify_suspects
         return bool(wanted and self.config.telegram_bot_token and self.config.telegram_chat_id)
 
@@ -566,6 +568,8 @@ class DetectorAlertDispatchMixin:
             "bag_rule+temporal",
             "bag_persistent",
             "pose_persistent",
+            "pocket_insert",
+            "pocket_insert_lean",
             "multimodal",
             "visual_sustained",
             "visual_sustained+temporal",
@@ -592,6 +596,14 @@ class DetectorAlertDispatchMixin:
                             if isinstance(cf, dict):
                                 cf["vlm_verdict"] = str(vlm_res.get("verdict", ""))
                                 cf["vlm_conf"] = float(vlm_res.get("confidence") or 0.0)
+                            # If a strong physical trigger survived VLM (not dropped as normal/own_item/placing_back),
+                            # promote to 'alarm' so what appears in the Web Panel ALSO reaches Telegram!
+                            if level == "suspect" and (
+                                trigger in _STRONG_LOCAL_TRIGGERS
+                                or float(alert.get("confidence") or 0.0) >= 0.72
+                                or int(alert.get("episode_num") or 1) >= 2
+                            ):
+                                level = "alarm"
                         else:
                             vlm_err = str(vlm_res.get("reason") or "unavailable")
                             self._logger.warning("Bulut VLM cevap vermedi (%s): yerel kararla devam ediliyor (%s, %s)", vlm_err, cam, trigger)
@@ -641,6 +653,7 @@ class DetectorAlertDispatchMixin:
                         return
                     alert["level"] = level
                     ev_out = self._emit_alert(**alert)
+                    state.alert_shown_until = max(float(getattr(state, "alert_shown_until", 0.0)), time.time() + ALERT_SHOWN_SEC)
                     emitted_ref.append(ev_out)
                     sent.append(str(ev_out.get("id", "")))
                     memory.expect(sent[0], cam)
@@ -890,12 +903,23 @@ class DetectorAlertDispatchMixin:
                     hand_after == "put_back"
                     or (item_seen == "no" and trigger_kind not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"))
                 )
-                # Tiered VLM acceptance (tuned for low false alarms):
-                # Priority-0 physical/corroborated cues >= 0.76, Priority-1 >= 0.80, weak single-cue >= 0.86.
+                # Tiered VLM acceptance (balanced recall + low false alarms):
+                # Priority-0 physical/corroborated cues >= 0.70, Priority-1 >= 0.74, weak single-cue >= 0.82.
                 min_vlm_conf = (
-                    0.76
+                    0.70
                     if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
-                    else (0.80 if prio == 1 else 0.86)
+                    else (0.74 if prio == 1 else 0.82)
+                )
+                self._logger.info(
+                    "VLM aday sonucu (%s, %s): avail=%s verdict=%s conf=%.2f (esik=%.2f) item=%s hand=%s",
+                    camera_name,
+                    trigger_kind,
+                    bool(res.get("available")),
+                    verdict,
+                    conf,
+                    min_vlm_conf,
+                    item_seen or "-",
+                    hand_after or "-",
                 )
                 if res.get("available") and verdict == "theft" and not cot_veto and conf >= min_vlm_conf:
                     vec: Optional[np.ndarray] = None
@@ -917,7 +941,7 @@ class DetectorAlertDispatchMixin:
                     state.last_alert_time = now
                     state.last_alarm_time = now
                     state.acts.reported(now)
-                    state.alert_shown_until = now + ALERT_SHOWN_SEC
+                    state.alert_shown_until = time.time() + ALERT_SHOWN_SEC
                     self._focus_until[tid] = now + 5.0
                     self._camera_last_alert_tid[camera_name] = tid
                     CameraPacer(
@@ -1098,7 +1122,7 @@ class DetectorAlertDispatchMixin:
             body_copy = highlight_body_evidence(body_crop, bbox, (cx1, cy1), kps=kps, confs=confs, bag_box=bag_box)
         else:
             body_copy = body_crop.copy()
-        kvkk_blur = bool(getattr(self.config, "kvkk_blur_faces", True)) and event_type != "camera_tamper"
+        kvkk_blur = bool(getattr(self.config, "kvkk_blur_faces", True))
         if kvkk_blur:
             body_copy = blur_faces_for_kvkk(body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs)
         tg_body_file = body_file
@@ -1249,7 +1273,7 @@ class DetectorAlertDispatchMixin:
                     "Bu kameradan kısa sürede çok sayıda kesin olmayan olay geldi. Bir süre bunların 2 dakikada yalnız biri "
                     "gönderilecek; hepsi Olaylar sayfasında. 🚨 kesin alarmlar her zaman gelir."
                 )
-        if not to_telegram and event_type != "camera_tamper":
+        if not to_telegram:
             if not (self.config.telegram_bot_token and self.config.telegram_chat_id):
                 tg_skip = "token/chat_id eksik"
             elif time.time() < self._telegram_muted_until:
