@@ -1,5 +1,5 @@
 #define MyAppName "Ghost Detection Pro"
-#define MyAppVersion "2.3.0"
+#define MyAppVersion "2.4.0"
 #define MyAppPublisher "Ghost Detection Security"
 #define MyServiceName "GhostDetectionService"
 
@@ -11,7 +11,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
 AppSupportURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
 AppUpdatesURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
-VersionInfoVersion=2.3.0.0
+VersionInfoVersion=2.4.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Kurulum Paketi
 VersionInfoProductName={#MyAppName}
@@ -138,8 +138,8 @@ Source: "..\ai_engine\compression_report.json"; DestDir: "{app}\ai_engine"; Flag
 
 ; Ready-made AI that watches the 10 s clip of an alert (ai_engine\clip_ai.py): llama.cpp + MiniCPM-V 4.6, see scripts\fetch_clip_ai.ps1.
 ; The model files hardly get smaller by compression.
-Source: "..\clip_ai\*"; DestDir: "{app}\clip_ai"; Excludes: "*.gguf"; Flags: ignoreversion
-Source: "..\clip_ai\*.gguf"; DestDir: "{app}\clip_ai"; Flags: ignoreversion nocompression
+Source: "..\clip_ai\*"; DestDir: "{app}\clip_ai"; Excludes: "*.gguf"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\clip_ai\*.gguf"; DestDir: "{app}\clip_ai"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 
 ; Shipping Inference Models (YOLO26 End-to-End OpenVINO/ONNX + 50-epoch Shoplifting + INT8 Temporal + ST-GCN + Multimodal Ensemble)
 Source: "..\ai_engine\yolo26n.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion skipifsourcedoesntexist
@@ -194,7 +194,8 @@ var
   ResultCode: Integer;
   SysDir: String;
   AppDir: String;
-  PsCmd: String;
+  PsFile: String;
+  PsScript: String;
 begin
   SysDir := ExpandConstant('{sys}');
   AppDir := ExpandConstant('{app}');
@@ -208,32 +209,76 @@ begin
   Exec(SysDir + '\net.exe', 'stop {#MyServiceName} /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(SysDir + '\sc.exe', 'stop {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
-  { 3) Kill UI/watchdogs FIRST so nothing respawns core_engine.exe, then kill engine & tunnel trees }
+  { 3) Kill UI/watchdogs FIRST so nothing respawns core_engine.exe, then kill engine, clip AI & tunnel trees }
   Exec(SysDir + '\taskkill.exe', '/F /T /IM GhostDetection.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(SysDir + '\taskkill.exe', '/F /T /IM updater_service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(SysDir + '\taskkill.exe', '/F /T /IM core_engine.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(SysDir + '\taskkill.exe', '/F /T /IM cloudflared.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(SysDir + '\taskkill.exe', '/F /T /IM llama-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   { 4) Remove old service registration }
   Exec(SysDir + '\sc.exe', 'delete {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
-  { 5) Poll up to 10s until all target-folder processes exit and core_engine.exe handle is fully released }
-  PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command "' +
-    '$dir = ''' + AppDir + '''; ' +
-    'for ($i = 0; $i -lt 30; $i++) { ' +
-      'Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
-      '$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $PID }); ' +
-      'foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
-      '$alive = @(Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared -ErrorAction SilentlyContinue); ' +
-      'if ($alive.Count -eq 0 -and $procs.Count -eq 0) { ' +
-        '$ce = Join-Path $dir ''core_engine.exe''; ' +
-        'if (-not (Test-Path $ce)) { break }; ' +
-        'try { Remove-Item -LiteralPath $ce -Force -ErrorAction Stop; break } catch {} ' +
-      '}; ' +
-      'Start-Sleep -Milliseconds 300 ' +
-    '}"';
-  Exec(SysDir + '\WindowsPowerShell\v1.0\powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
+  { 5) Write & run bulletproof cleanup script covering current + legacy install folders and Code-5 rename fallback }
+  PsFile := ExpandConstant('{tmp}\stop_ghost_upgrade.ps1');
+  PsScript :=
+    '$ErrorActionPreference = ''SilentlyContinue''' + #13#10 +
+    '$appDir = ''' + AppDir + '''' + #13#10 +
+    '$pf = [Environment]::GetFolderPath(''ProgramFiles'')' + #13#10 +
+    '$dirs = @($appDir, (Join-Path $pf ''Ghost Detection''), (Join-Path $pf ''Ghost Detection Pro'')) | Where-Object { $_ } | Select-Object -Unique' + #13#10 +
+    '$targets = @(''core_engine.exe'', ''updater_service.exe'', ''GhostDetection.exe'', ''ghost_native_core.dll'')' + #13#10 +
+    'Add-Type -TypeDefinition ''using System; using System.Runtime.InteropServices; public static class GhostWin32 { [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags); }'' -ErrorAction SilentlyContinue' + #13#10 +
+    'for ($i = 0; $i -lt 35; $i++) {' + #13#10 +
+    '  Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared,llama-server -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {' + #13#10 +
+    '    $p = $_; if ($p.ProcessId -eq $PID) { return $false }' + #13#10 +
+    '    foreach ($d in $dirs) {' + #13#10 +
+    '      if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }' + #13#10 +
+    '      if ($p.CommandLine -and $p.CommandLine.IndexOf($d, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }' + #13#10 +
+    '    }' + #13#10 +
+    '    return $false' + #13#10 +
+    '  })' + #13#10 +
+    '  foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '  $p8080 = @(Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue)' + #13#10 +
+    '  foreach ($c in $p8080) {' + #13#10 +
+    '    $owner = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess) -ErrorAction SilentlyContinue' + #13#10 +
+    '    if ($owner -and (($owner.ExecutablePath -match ''Ghost Detection'') -or ($owner.CommandLine -match ''server\.py|fleet_worker\.py''))) {' + #13#10 +
+    '      Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '    }' + #13#10 +
+    '  }' + #13#10 +
+    '  $alive = @(Get-Process -Name core_engine,updater_service,GhostDetection,cloudflared,llama-server -ErrorAction SilentlyContinue)' + #13#10 +
+    '  if ($alive.Count -eq 0 -and $procs.Count -eq 0) {' + #13#10 +
+    '    $allFree = $true' + #13#10 +
+    '    foreach ($t in $targets) {' + #13#10 +
+    '      $fp = Join-Path $appDir $t' + #13#10 +
+    '      if (-not (Test-Path $fp)) { $fp = Join-Path (Join-Path $appDir ''ai_engine'') $t }' + #13#10 +
+    '      if (Test-Path $fp) {' + #13#10 +
+    '        try { attrib -R -S -H $fp 2>$null; Remove-Item -LiteralPath $fp -Force -ErrorAction Stop } catch { $allFree = $false }' + #13#10 +
+    '      }' + #13#10 +
+    '    }' + #13#10 +
+    '    if ($allFree) { break }' + #13#10 +
+    '  }' + #13#10 +
+    '  Start-Sleep -Milliseconds 300' + #13#10 +
+    '}' + #13#10 +
+    '$stamp = [DateTime]::UtcNow.ToString(''yyyyMMddHHmmss'')' + #13#10 +
+    'foreach ($t in $targets) {' + #13#10 +
+    '  $fp = Join-Path $appDir $t' + #13#10 +
+    '  if (-not (Test-Path $fp)) { $fp = Join-Path (Join-Path $appDir ''ai_engine'') $t }' + #13#10 +
+    '  if (Test-Path $fp) {' + #13#10 +
+    '    try { Remove-Item -LiteralPath $fp -Force -ErrorAction Stop } catch {' + #13#10 +
+    '      $bak = $fp + ''.old.'' + $stamp' + #13#10 +
+    '      try {' + #13#10 +
+    '        Rename-Item -LiteralPath $fp -NewName (Split-Path $bak -Leaf) -Force -ErrorAction Stop' + #13#10 +
+    '        [GhostWin32]::MoveFileEx($bak, $null, 4) | Out-Null' + #13#10 +
+    '      } catch {}' + #13#10 +
+    '    }' + #13#10 +
+    '  }' + #13#10 +
+    '}' + #13#10 +
+    'Get-ChildItem -Path $appDir -Filter ''*.old.*'' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue' + #13#10;
+  SaveStringToFile(PsFile, PsScript, False);
+  Exec(SysDir + '\WindowsPowerShell\v1.0\powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  DeleteFile(PsFile);
+  Sleep(400);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -245,6 +290,14 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
+  begin
+    StopGhostProcessesAndService();
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
   begin
     StopGhostProcessesAndService();
   end;
