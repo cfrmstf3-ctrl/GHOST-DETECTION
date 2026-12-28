@@ -7,17 +7,23 @@ import cv2
 
 from detection_boosters import ShopliftingRiskAggregator
 from retail_advanced import (
+    BackTurnConcealmentDetector,
     CameraAngleShiftGuard,
     GrabAndRunDetector,
     KP_L_EAR,
+    KP_L_ELBOW,
+    KP_L_SHOULDER,
     KP_L_WRIST,
     KP_NOSE,
     KP_R_EAR,
+    KP_R_ELBOW,
+    KP_R_SHOULDER,
     KP_R_WRIST,
     OpenBagDropDetector,
     PackageTamperAndConsumptionDetector,
+    WaistbandAndCrouchDetector,
 )
-from vlm_verifier import _compose_vlm_frame
+from vlm_verifier import _compose_vlm_frame, _sample_chronological
 
 
 def _make_kps(pts: dict[int, tuple[float, float]]) -> tuple[np.ndarray, np.ndarray]:
@@ -252,6 +258,159 @@ def test_risk_aggregator_accepts_advanced_cues() -> None:
     assert "open_bag_drop" in ev.cues
 
 
+def test_back_turn_concealment_captures_before_frame_and_detects_tuck() -> None:
+    det = BackTurnConcealmentDetector(min_tuck_sec=0.85, cooldown_sec=12.0)
+    bbox = (100, 50, 260, 450)  # bw=160, bh=400
+
+    # 1) Facing shelf with wrists visible -> builds shoulder baseline and pins BEFORE frame
+    k_face, c_face = _make_kps({
+        KP_NOSE: (180, 95),
+        KP_L_SHOULDER: (145, 145),
+        KP_R_SHOULDER: (215, 145),
+        KP_L_ELBOW: (135, 210),
+        KP_R_ELBOW: (225, 210),
+        KP_L_WRIST: (140, 260),
+        KP_R_WRIST: (220, 260),
+    })
+    before_sentinel = ("before_vlm_frame", 1.5)
+    assert det.update("Kam1", 50, 1.0, bbox, k_face, c_face, had_shelf_or_item=False) is None
+    assert det.update("Kam1", 50, 1.5, bbox, k_face, c_face, had_shelf_or_item=True, latest_vlm_frame=before_sentinel) is None
+
+    # 2) Turns back to camera (nose hidden, wrists hidden, elbows tucked inward)
+    k_back = np.zeros((17, 2), dtype=np.float32)
+    c_back = np.zeros((17,), dtype=np.float32)
+    k_back[KP_L_SHOULDER], c_back[KP_L_SHOULDER] = (150, 145), 0.85
+    k_back[KP_R_SHOULDER], c_back[KP_R_SHOULDER] = (210, 145), 0.85
+    k_back[KP_L_ELBOW], c_back[KP_L_ELBOW] = (156, 215), 0.78
+    k_back[KP_R_ELBOW], c_back[KP_R_ELBOW] = (204, 215), 0.78
+    c_back[KP_NOSE] = 0.05
+    c_back[KP_L_WRIST] = 0.08
+    c_back[KP_R_WRIST] = 0.09
+
+    # Without shelf/item on another track -> MUST NOT fire
+    for t in (2.0, 2.5, 3.0, 3.5):
+        assert det.update("Kam1", 51, t, bbox, k_back, c_back, had_shelf_or_item=False) is None
+
+    # With shelf/item on track 50 -> fires at >= 0.85s and carries pinned BEFORE frame!
+    assert det.update("Kam1", 50, 2.0, bbox, k_back, c_back, had_shelf_or_item=True) is None
+    assert det.update("Kam1", 50, 2.5, bbox, k_back, c_back, had_shelf_or_item=True) is None
+    ev = det.update("Kam1", 50, 3.0, bbox, k_back, c_back, had_shelf_or_item=True)
+    assert ev is not None
+    assert ev.duration_sec >= 0.85
+    assert ev.baseline_frame == before_sentinel
+
+
+def test_waistband_tuck_and_floor_anchored_crouch_concealment() -> None:
+    det = WaistbandAndCrouchDetector(waist_dwell_sec=0.42, crouch_dwell_sec=0.90, cooldown_sec=12.0)
+    bbox = (100, 100, 220, 340)  # bw=120, bh=240 (aspect=2.0)
+
+    # A) Two-hand waistband/inner-jacket lift-and-tuck
+    k_waist, c_waist = _make_kps({KP_L_WRIST: (146, 215), KP_R_WRIST: (182, 225)})  # dist=37.4 in [16.8, 74.4]
+    assert det.update("Kam1", 60, 1.0, bbox, k_waist, c_waist, had_shelf_or_item=False) is None
+    assert det.update("Kam1", 60, 1.6, bbox, k_waist, c_waist, had_shelf_or_item=False) is None
+
+    assert det.update("Kam1", 61, 1.0, bbox, k_waist, c_waist, had_shelf_or_item=True) is None
+    ev_w = det.update("Kam1", 61, 1.5, bbox, k_waist, c_waist, had_shelf_or_item=True)
+    assert ev_w is not None
+    assert ev_w.kind == "waistband_tuck"
+
+    # B) Floor-anchored crouch vs walking away deeper into the aisle
+    for idx in range(4):
+        assert det.update("Kam1", 62, float(idx) * 0.3, (100, 160, 200, 360), None, None, had_shelf_or_item=True) is None
+    # True bottom-shelf crouch: bh shrinks 200 -> 136 while feet y2 stay anchored at 358 -> MUST fire!
+    assert det.update("Kam1", 62, 2.0, (100, 222, 205, 358), None, None, had_shelf_or_item=True) is None
+    assert det.update("Kam1", 62, 2.5, (100, 224, 205, 359), None, None, had_shelf_or_item=True) is None
+    ev_c = det.update("Kam1", 62, 3.05, (100, 222, 205, 358), None, None, had_shelf_or_item=True)
+    assert ev_c is not None
+    assert ev_c.kind == "crouch_conceal"
+
+    # C) Walking away deeper on another track: bh shrinks 200 -> 130, feet y2 rise 360 -> 270 (NOT anchored) -> MUST NOT fire!
+    for idx in range(4):
+        assert det.update("Kam1", 63, float(idx) * 0.3, (100, 160, 200, 360), None, None, had_shelf_or_item=True) is None
+    for t in (2.0, 2.4, 2.8, 3.2):
+        assert det.update("Kam1", 63, t, (115, 140, 195, 270), None, None, had_shelf_or_item=True) is None
+
+
+def test_action_dense_10_frame_vlm_sampler() -> None:
+    frames = []
+    for i in range(30):
+        img = np.full((64, 64, 3), 80 + (i % 40), dtype=np.uint8)
+        cv2.rectangle(img, (10, 10), (50, 50), (220, 220, 220), 2)
+        frames.append((float(i) * 0.25, img))
+    picks = _sample_chronological(frames, max_frames=10, pick_sharpest=True, action_dense=True)
+    assert len(picks) == 10
+    ts_list = [float(p[0]) for p in picks]
+    assert ts_list == sorted(ts_list)
+    assert len(set(ts_list)) == 10
+    # Second half (t >= 3.25s) must receive at least 6 of 10 frames (higher density during concealment!)
+    late_count = sum(1 for t in ts_list if t >= 3.25)
+    assert late_count >= 6
+
+
+def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
+    import threading
+    from detector import ShopliftingDetector
+    from detector_models import DetectorConfig, PersonTrackState
+
+    det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det.config = DetectorConfig()
+    det._async_temporal = False
+    det.running = True
+    det.camera = None
+    det.stats = {}
+    det._vlm_rescue_lock = threading.Lock()
+    det._vlm_rescue_inflight = set()
+    det._camera_vlm_rescue_ts = {}
+    det._camera_last_alert_tid = {}
+    det._camera_alert_times = {}
+    det._camera_recent_alarms = {}
+    det._focus_until = {}
+    det._frame_co_present = {}
+    det._vlm_dispatcher = None
+    det.mainstream_grabber = None
+    det.vlm_context = None
+
+    class _FakeMem:
+        def counts(self, cam):
+            return (0, 0)
+        def remember(self, aid, cam, vec):
+            pass
+
+    det.calibrator = type("_Cal", (), {"memory": _FakeMem()})()
+    det._movement_trace = lambda *a, **k: None
+    det._logger = type("_Log", (), {"info": lambda *a, **k: None, "warning": lambda *a, **k: None})()
+    emitted = []
+    det._emit_alert = lambda **kw: (emitted.append(kw), {"id": f"a{len(emitted)}"})[1]
+    det.vlm_verifier = type(
+        "_VLM",
+        (),
+        {"verify": lambda self, *a, **k: {"available": True, "verdict": "theft", "confidence": 0.74, "reason_tr": "Cebe gizledi"}},
+    )()
+
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    # 1) Weak single-cue candidate (prio=3) at conf=0.74 (< 0.80) -> MUST NOT alert
+    st_weak = PersonTrackState(track_id=1)
+    for idx in range(4):
+        st_weak.vlm_tube.append((10.0 + idx * 0.25, frame.copy(), None))
+    det._maybe_cloud_vlm_rescue(
+        state=st_weak, now=11.0, frame=frame, bbox=(50, 20, 150, 220),
+        kps=None, confs=None, bag_box=None, calib_features={},
+        camera_name="Kam1", trigger_kind="vlm_candidate", escalate_borderline=False,
+    )
+    assert len(emitted) == 0
+
+    # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.74 (>= 0.72) -> MUST alert!
+    st_strong = PersonTrackState(track_id=2)
+    for idx in range(4):
+        st_strong.vlm_tube.append((20.0 + idx * 0.25, frame.copy(), None))
+    det._maybe_cloud_vlm_rescue(
+        state=st_strong, now=21.0, frame=frame, bbox=(50, 20, 150, 220),
+        kps=None, confs=None, bag_box=None, calib_features={},
+        camera_name="Kam1", trigger_kind="multi_cue_corroborated", escalate_borderline=True,
+    )
+    assert len(emitted) == 1
+
+
 def run_all() -> None:
     tests = [
         test_open_bag_drop_fires_and_respects_vetoes,
@@ -261,6 +420,10 @@ def run_all() -> None:
         test_camera_angle_shift_illumination_invariant_and_detects_nudge,
         test_vlm_closeup_zoom_renders_sharpened_panel_and_remapped_trajectory,
         test_risk_aggregator_accepts_advanced_cues,
+        test_back_turn_concealment_captures_before_frame_and_detects_tuck,
+        test_waistband_tuck_and_floor_anchored_crouch_concealment,
+        test_action_dense_10_frame_vlm_sampler,
+        test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate,
     ]
     for fn in tests:
         fn()

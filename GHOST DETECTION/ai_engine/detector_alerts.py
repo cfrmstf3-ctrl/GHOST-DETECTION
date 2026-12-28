@@ -698,7 +698,15 @@ class DetectorAlertDispatchMixin:
 
         next_ep_idx = int(state.episode.episode_num) + 1
         job_key = (str(camera_name), tid, next_ep_idx)
-        if trigger_kind in ("shelf_sweep", "object_tracked_conceal", "multi_cue_corroborated", "grab_and_run", "open_bag_drop"):
+        if trigger_kind in (
+            "shelf_sweep",
+            "object_tracked_conceal",
+            "multi_cue_corroborated",
+            "grab_and_run",
+            "open_bag_drop",
+            "back_turn_conceal",
+            "waistband_tuck",
+        ):
             prio = 0
         elif escalate_borderline or trigger_kind in (
             INSERT_TRIGGER,
@@ -708,6 +716,7 @@ class DetectorAlertDispatchMixin:
             "walkout_unpaid_exit",
             "in_store_consumption",
             "package_tamper_detag",
+            "crouch_conceal",
         ):
             prio = 1
         elif distant_cctv:
@@ -786,7 +795,14 @@ class DetectorAlertDispatchMixin:
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                if res.get("available") and verdict == "theft" and conf >= 0.80:
+                # Tiered VLM acceptance: corroborated / physical Priority-0 cues confirm at >= 0.72,
+                # Priority-1 cues at >= 0.75, while weak single-cue candidates stay strict at >= 0.80.
+                min_vlm_conf = (
+                    0.72
+                    if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
+                    else (0.75 if prio == 1 else 0.80)
+                )
+                if res.get("available") and verdict == "theft" and conf >= min_vlm_conf:
                     vec: Optional[np.ndarray] = None
                     try:
                         vec = self._movement_trace(crop_frames, spare_emb)
@@ -883,7 +899,14 @@ class DetectorAlertDispatchMixin:
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                if res.get("available") and verdict == "theft" and conf >= 0.80:
+                # Tiered VLM acceptance: corroborated / physical Priority-0 cues confirm at >= 0.72,
+                # Priority-1 cues at >= 0.75, while weak single-cue candidates stay strict at >= 0.80.
+                min_vlm_conf = (
+                    0.72
+                    if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
+                    else (0.75 if prio == 1 else 0.80)
+                )
+                if res.get("available") and verdict == "theft" and conf >= min_vlm_conf:
                     label = "EKIP PASLASMA HIRSIZLIGI" if tev.kind == "team_handoff" else "PERDELEME / GOZCU HIRSIZLIGI"
                     msg = f"KRITIK: {label} (ID:{tev.tids[0]} & ID:{tev.tids[1]})!"
                     if reason_tr:

@@ -408,7 +408,7 @@ class DetectorPosePipelineMixin:
                         if now < state.last_vlm_sample_ts:
                             state.last_vlm_sample_ts = -1e9
                             state.vlm_tube.clear()
-                        if (now - state.last_vlm_sample_ts) >= 0.38 or len(state.vlm_tube) == 0:
+                        if (now - state.last_vlm_sample_ts) >= 0.24 or len(state.vlm_tube) == 0:
                             ph_v, pw_v = pcrop.shape[:2]
                             if max(ph_v, pw_v) > 512:
                                 sc_v = 512.0 / float(max(ph_v, pw_v))
@@ -440,9 +440,28 @@ class DetectorPosePipelineMixin:
                                 fy2 = min(1.0, max(pts_y) + pad_r)
                                 if (fx2 - fx1) >= 0.18 and (fy2 - fy1) >= 0.18:
                                     focus_rel = (fx1, fy1, fx2, fy2)
-                            # Upgrade #1 + #3: For distant shoppers (<28% height), attach wide KVKK-safe
-                            # aisle/shelf context crop + Set-of-Mark wrist motion trajectory trails.
+                            # Always record Set-of-Mark wrist motion trajectory trails (for BOTH close-up EL/CEP ZOOM & distant HD YAKIN)
+                            tl = getattr(state, "vlm_hand_trail_l", None)
+                            tr = getattr(state, "vlm_hand_trail_r", None)
+                            if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                                if tl is not None and float(kcf_f[KP_L_WRIST]) >= 0.24:
+                                    lx_r = (float(kps_f[KP_L_WRIST][0]) * sx_hi - hx1) / cw_hi
+                                    ly_r = (float(kps_f[KP_L_WRIST][1]) * sy_hi - hy1) / ch_hi
+                                    if 0.0 <= lx_r <= 1.0 and 0.24 <= ly_r <= 1.0:
+                                        tl.append((round(lx_r, 3), round(ly_r, 3)))
+                                if tr is not None and float(kcf_f[KP_R_WRIST]) >= 0.24:
+                                    rx_r = (float(kps_f[KP_R_WRIST][0]) * sx_hi - hx1) / cw_hi
+                                    ry_r = (float(kps_f[KP_R_WRIST][1]) * sy_hi - hy1) / ch_hi
+                                    if 0.0 <= rx_r <= 1.0 and 0.24 <= ry_r <= 1.0:
+                                        tr.append((round(rx_r, 3), round(ry_r, 3)))
+                            trail_snap: Optional[Dict[str, List[Tuple[float, float]]]] = None
+                            l_pts = list(tl)[-7:] if tl is not None else []
+                            r_pts = list(tr)[-7:] if tr is not None else []
+                            if len(l_pts) >= 2 or len(r_pts) >= 2:
+                                trail_snap = {"L": l_pts, "R": r_pts}
+                            # Upgrade #1 + #3: For distant shoppers (<28% height), also attach wide KVKK-safe aisle/shelf context crop
                             is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.28
+                            ctx_crop: Optional[np.ndarray] = None
                             if is_distant_vlm:
                                 from distant_cctv import build_distant_context_crop
 
@@ -458,27 +477,7 @@ class DetectorPosePipelineMixin:
                                     blur_face=bool(getattr(self.config, "kvkk_blur_faces", True)),
                                     max_side=384,
                                 )
-                                tl = getattr(state, "vlm_hand_trail_l", None)
-                                tr = getattr(state, "vlm_hand_trail_r", None)
-                                if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
-                                    if tl is not None and float(kcf_f[KP_L_WRIST]) >= 0.24:
-                                        lx_r = (float(kps_f[KP_L_WRIST][0]) * sx_hi - hx1) / cw_hi
-                                        ly_r = (float(kps_f[KP_L_WRIST][1]) * sy_hi - hy1) / ch_hi
-                                        if 0.0 <= lx_r <= 1.0 and 0.24 <= ly_r <= 1.0:
-                                            tl.append((round(lx_r, 3), round(ly_r, 3)))
-                                    if tr is not None and float(kcf_f[KP_R_WRIST]) >= 0.24:
-                                        rx_r = (float(kps_f[KP_R_WRIST][0]) * sx_hi - hx1) / cw_hi
-                                        ry_r = (float(kps_f[KP_R_WRIST][1]) * sy_hi - hy1) / ch_hi
-                                        if 0.0 <= rx_r <= 1.0 and 0.24 <= ry_r <= 1.0:
-                                            tr.append((round(rx_r, 3), round(ry_r, 3)))
-                                trail_snap: Optional[Dict[str, List[Tuple[float, float]]]] = None
-                                l_pts = list(tl)[-6:] if tl is not None else []
-                                r_pts = list(tr)[-6:] if tr is not None else []
-                                if len(l_pts) >= 2 or len(r_pts) >= 2:
-                                    trail_snap = {"L": l_pts, "R": r_pts}
-                                state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap))
-                            else:
-                                state.vlm_tube.append((float(now), vcrop, focus_rel))
+                            state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap))
                             state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
@@ -887,7 +886,7 @@ class DetectorPosePipelineMixin:
                 obj_tr = getattr(self, "object_tracker", None)
                 if obj_tr is not None:
                     obj_tr.reset_track(cam_ep_name, tid)
-                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator", "open_bag_drop", "package_tamper", "grab_and_run"):
+                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator", "open_bag_drop", "package_tamper", "grab_and_run", "back_turn", "waist_crouch"):
                     _rst_obj = getattr(self, _rst_attr, None)
                     if _rst_obj is not None:
                         _rst_obj.reset_track(cam_ep_name, tid)
@@ -1327,6 +1326,45 @@ class DetectorPosePipelineMixin:
                     alert_feats["sprint_bh_sec"] = float(gar_ev.speed_bh_per_sec)
                     alert_feats["sprint_accel"] = float(gar_ev.accel_ratio)
 
+            back_turn_triggered = False
+            back_turn_baseline_frame = None
+            bt_mon = getattr(self, "back_turn", None)
+            if bt_mon is not None and self.config.vlm_check_enabled and kps_f is not None and kcf_f is not None and not chest_only:
+                latest_vf_bt = state.vlm_tube[-1] if len(state.vlm_tube) > 0 else None
+                bt_ev = bt_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    kps_f,
+                    kcf_f,
+                    had_shelf_or_item=had_shelf_or_item,
+                    latest_vlm_frame=latest_vf_bt,
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok and not checkout_cleared),
+                )
+                if bt_ev is not None:
+                    back_turn_triggered = True
+                    back_turn_baseline_frame = bt_ev.baseline_frame
+                    alert_feats["back_turn_sec"] = float(bt_ev.duration_sec)
+
+            waist_or_crouch_kind = ""
+            wc_mon = getattr(self, "waist_crouch", None)
+            if wc_mon is not None and self.config.vlm_check_enabled and not chest_only:
+                wc_ev = wc_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    kps_f,
+                    kcf_f,
+                    had_shelf_or_item=had_shelf_or_item,
+                    near_shelf=bool(near_shelf_roi),
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok and not checkout_cleared),
+                )
+                if wc_ev is not None:
+                    waist_or_crouch_kind = str(wc_ev.kind)
+                    alert_feats["waist_crouch_sec"] = float(wc_ev.duration_sec)
+
             # --- Booster #2: Class-Agnostic Item-in-Hand Vanish Detector (catches non-COCO retail SKUs!) ---
             item_vanish_triggered = False
             iv_mon = getattr(self, "item_vanish", None)
@@ -1405,7 +1443,7 @@ class DetectorPosePipelineMixin:
                     shelf_delta_triggered = True
                     alert_feats["shelf_delta_frac"] = float(sd_frac)
 
-            # Mark shelf/aisle interaction so Departure Final VLM Check can catch delayed concealments
+            # Mark shelf/aisle interaction so Departure & Advanced Detectors catch unlabeled displays too
             if (
                 not in_cashier_roi
                 and not on_phone
@@ -1413,6 +1451,9 @@ class DetectorPosePipelineMixin:
                     out.get("state") == "DISARDAN"
                     or wrist_in_shelf
                     or near_shelf_roi
+                    or obj_holding_now
+                    or bool(state.item_state.has_item)
+                    or item_vanish_triggered
                     or overhead_triggered
                     or shelf_delta_triggered
                     or float(s_score) >= 0.36
@@ -1561,6 +1602,10 @@ class DetectorPosePipelineMixin:
                     micro_cues.append("open_bag_drop")
                 if grab_and_run_triggered:
                     micro_cues.append("grab_and_run")
+                if back_turn_triggered:
+                    micro_cues.append("back_turn_conceal")
+                if waist_or_crouch_kind:
+                    micro_cues.append(waist_or_crouch_kind)
                 if consume_or_tamper_kind:
                     micro_cues.append(consume_or_tamper_kind)
                 if item_vanish_triggered:
@@ -1610,7 +1655,15 @@ class DetectorPosePipelineMixin:
                 and not checkout_cleared
                 and not dec_in.in_cashier
                 and dec_in.own_ok
-                and dec_in.phone_ok
+                and (
+                    dec_in.phone_ok
+                    or object_conceal_triggered
+                    or open_bag_drop_triggered
+                    or grab_and_run_triggered
+                    or back_turn_triggered
+                    or waist_or_crouch_kind == "waistband_tuck"
+                    or multi_cue_ev is not None
+                )
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
                 and len(state.vlm_tube) >= (
@@ -1621,6 +1674,8 @@ class DetectorPosePipelineMixin:
                         if (
                             multi_cue_ev is not None
                             or open_bag_drop_triggered
+                            or back_turn_triggered
+                            or bool(waist_or_crouch_kind)
                             or bool(consume_or_tamper_kind)
                             or object_conceal_triggered
                             or bulge_triggered
@@ -1635,6 +1690,8 @@ class DetectorPosePipelineMixin:
                 and (
                     grab_and_run_triggered
                     or open_bag_drop_triggered
+                    or back_turn_triggered
+                    or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
                     or multi_cue_ev is not None
                     or object_conceal_triggered
@@ -1661,33 +1718,41 @@ class DetectorPosePipelineMixin:
                         "open_bag_drop"
                         if open_bag_drop_triggered
                         else (
-                            consume_or_tamper_kind
-                            if consume_or_tamper_kind
+                            "back_turn_conceal"
+                            if back_turn_triggered
                             else (
-                                "multi_cue_corroborated"
-                                if multi_cue_ev is not None
+                                waist_or_crouch_kind
+                                if waist_or_crouch_kind
                                 else (
-                                    "object_tracked_conceal"
-                                    if object_conceal_triggered
+                                    consume_or_tamper_kind
+                                    if consume_or_tamper_kind
                                     else (
-                                        "bulge_conceal"
-                                        if bulge_triggered
+                                        "multi_cue_corroborated"
+                                        if multi_cue_ev is not None
                                         else (
-                                            "walkout_unpaid_exit"
-                                            if walkout_triggered
+                                            "object_tracked_conceal"
+                                            if object_conceal_triggered
                                             else (
-                                                "item_vanish_conceal"
-                                                if item_vanish_triggered
+                                                "bulge_conceal"
+                                                if bulge_triggered
                                                 else (
-                                                    "departure_final_check"
-                                                    if departure_triggered
+                                                    "walkout_unpaid_exit"
+                                                    if walkout_triggered
                                                     else (
-                                                        "shelf_delta_conceal"
-                                                        if shelf_delta_triggered
+                                                        "item_vanish_conceal"
+                                                        if item_vanish_triggered
                                                         else (
-                                                            "overhead_conceal"
-                                                            if overhead_triggered
-                                                            else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                                            "departure_final_check"
+                                                            if departure_triggered
+                                                            else (
+                                                                "shelf_delta_conceal"
+                                                                if shelf_delta_triggered
+                                                                else (
+                                                                    "overhead_conceal"
+                                                                    if overhead_triggered
+                                                                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                                                )
+                                                            )
                                                         )
                                                     )
                                                 )
@@ -1702,6 +1767,8 @@ class DetectorPosePipelineMixin:
                 high_prio = bool(
                     grab_and_run_triggered
                     or open_bag_drop_triggered
+                    or back_turn_triggered
+                    or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
                     or multi_cue_ev is not None
                     or object_conceal_triggered
@@ -1724,12 +1791,24 @@ class DetectorPosePipelineMixin:
                         "ACIK CANTAYA URUN BIRAKMA!"
                         if rescue_trig == "open_bag_drop"
                         else (
-                            "MAGAZA ICI TUKETIM SUPHESI!"
-                            if rescue_trig == "in_store_consumption"
+                            "ARKA DONEREK GIZLEME SUPHESI!"
+                            if rescue_trig == "back_turn_conceal"
                             else (
-                                "PAKET ACMA / ALARM SOKME SUPHESI!"
-                                if rescue_trig == "package_tamper_detag"
-                                else ""
+                                "BEL / MONT ICINE GIZLEME SUPHESI!"
+                                if rescue_trig == "waistband_tuck"
+                                else (
+                                    "ALT RAF COMELEREK GIZLEME SUPHESI!"
+                                    if rescue_trig == "crouch_conceal"
+                                    else (
+                                        "MAGAZA ICI TUKETIM SUPHESI!"
+                                        if rescue_trig == "in_store_consumption"
+                                        else (
+                                            "PAKET ACMA / ALARM SOKME SUPHESI!"
+                                            if rescue_trig == "package_tamper_detag"
+                                            else ""
+                                        )
+                                    )
+                                )
                             )
                         )
                     )
@@ -1739,6 +1818,7 @@ class DetectorPosePipelineMixin:
                     if multi_cue_ev is not None
                     else ("Shopper scanned left/right around aisle before concealment" if head_scanning else "")
                 )
+                extra_base = bulge_baseline_frame if bulge_baseline_frame is not None else back_turn_baseline_frame
                 self._maybe_cloud_vlm_rescue(
                     state=state,
                     now=now,
@@ -1762,7 +1842,7 @@ class DetectorPosePipelineMixin:
                     custom_prefix=adv_prefix,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
                     min_gap_sec=(2.5 if grab_and_run_triggered else (3.4 if departure_triggered else 5.0)),
-                    extra_baseline_frame=bulge_baseline_frame,
+                    extra_baseline_frame=extra_base,
                     cue_summary=cue_note,
                 )
 

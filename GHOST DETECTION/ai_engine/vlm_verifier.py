@@ -170,8 +170,18 @@ def _draw_trajectory_overlay(
     return out
 
 
-def _sample_chronological(frames: Sequence[Any], max_frames: int = 8, pick_sharpest: bool = True) -> List[Any]:
-    """Chronological sampling with sharpest-keyframe selection per time bin (Upgrade #6)."""
+def _sample_chronological(
+    frames: Sequence[Any],
+    max_frames: int = 10,
+    pick_sharpest: bool = True,
+    action_dense: bool = True,
+) -> List[Any]:
+    """Action-weighted chronological sampling with sharpest-keyframe selection per bin.
+
+    Allocates ~30% of frames to the BEFORE/shelf-grab span (first 45% of sequence) and
+    ~70% of frames at 2x density across the critical concealment & post-trigger outcome
+    window (last 55%), so sub-second pocket/waistband slips are captured cleanly.
+    """
     seq = []
     for f in frames:
         _, img, _, _, _ = _unpack_item(f)
@@ -179,13 +189,23 @@ def _sample_chronological(frames: Sequence[Any], max_frames: int = 8, pick_sharp
             seq.append(f)
     if not seq:
         return []
-    if len(seq) <= max_frames:
+    n = len(seq)
+    if n <= max_frames:
         return seq
     if not pick_sharpest:
-        idxs = np.linspace(0, len(seq) - 1, max_frames, dtype=int)
+        idxs = np.linspace(0, n - 1, max_frames, dtype=int)
         return [seq[int(i)] for i in idxs]
 
-    bins = np.array_split(np.arange(len(seq)), max_frames)
+    if action_dense and max_frames >= 6 and n >= max_frames + 3:
+        n_early = max(2, int(round(max_frames * 0.30)))
+        n_late = max_frames - n_early
+        split = max(n_early, min(n - n_late, int(round(n * 0.45))))
+        early_bins = list(np.array_split(np.arange(0, split), n_early))
+        late_bins = list(np.array_split(np.arange(split, n), n_late))
+        bins = early_bins + late_bins
+    else:
+        bins = list(np.array_split(np.arange(n), max_frames))
+
     picked: List[Any] = []
     for b_idx, idx_arr in enumerate(bins):
         cand_idxs = [int(i) for i in idx_arr]
@@ -418,14 +438,19 @@ class CloudVLMVerifier:
         license_id: str = "",
         hwid: str = "",
         blur_faces: bool = True,
-        max_frames: int = 8,
+        max_frames: int = 10,
         hand_zoom: bool = True,
         escalate_borderline: bool = False,
         distant_cctv: bool = False,
         store_context: str = "",
         has_post_trigger: bool = False,
     ) -> Dict[str, Any]:
-        picks = _sample_chronological(tube_frames, max_frames=max(4, min(8, int(max_frames))), pick_sharpest=True)
+        picks = _sample_chronological(
+            tube_frames,
+            max_frames=max(4, min(10, int(max_frames))),
+            pick_sharpest=True,
+            action_dense=True,
+        )
         if not picks or not self.url:
             return {"available": False, "verdict": "uncertain", "reason": "no_frames_or_url"}
 

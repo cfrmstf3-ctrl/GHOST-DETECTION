@@ -37,18 +37,19 @@ from hub_ui import ADMIN_DASHBOARD_HTML
 from license_crypto import can_issue_keys, issue_signed_license, verify_signed_license_key
 
 PROMPT_TEXT = "\n".join([
-    "You are an expert retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one tracked person.",
-    "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a close-up of the person's hands, pockets, waist, or bag.",
-    "Evaluate the ACTUAL concealment action carefully across the sequence: choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag (or puts an unpaid item to their mouth to consume it).",
-    "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, or bag (tight camera angles often crop the shelf out).",
-    "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding it.",
+    "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of one tracked person.",
+    "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a sharpened close-up of hands, pockets, waist, or bag (thin cyan->yellow arrows trace recent wrist movement).",
+    "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) action_flow: where did the hand/item move (shelf -> pocket/waistband/coat/bag/mouth vs shelf -> back onto shelf vs own pocket -> own phone)? (3) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
+    "Choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR puts an unpaid item to their mouth to consume it, OR sprints out / walks out unpaid.",
+    "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, waistband, or bag (tight camera angles often crop the shelf out).",
+    "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty throughout, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding or exiting.",
     "Classify into ONE verdict:",
-    '- "theft": Clearly conceals/stuffs an item into a pocket, jacket, hoodie, under clothes, waistband, or bag (or consumes an unpaid item).',
+    '- "theft": Conceals/stuffs/drops an item into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
     '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
     '- "placing_back": Picks up an item and puts it back down onto a shelf, rack, table, or counter.',
     '- "normal": Empty hands, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
     '- "uncertain": Too blurry, too dark, occluded, or genuinely ambiguous.',
-    'Return ONLY valid JSON: {"verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
+    'Return ONLY valid JSON with observations FIRST: {"item_seen":"yes|no|unclear","action_flow":"short 6-12 word English motion summary","hand_after":"empty|holding|put_back|unclear","verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ])
 
 MAX_EVIDENCE_VIDEO_BYTES = 12 * 1024 * 1024  # 12 MB safety cap per 10s clip
@@ -158,7 +159,7 @@ def _call_gemini_model(
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
     gen_cfg: Dict[str, Any] = {
         "temperature": 0.1,
-        "maxOutputTokens": 180,
+        "maxOutputTokens": 280,
         "responseMimeType": "application/json",
     }
     if thinking_budget is not None:
@@ -194,6 +195,8 @@ def _call_gemini_model(
         "verdict": str(parsed.get("verdict") or "uncertain").lower(),
         "confidence": max(0.0, min(1.0, float(parsed.get("confidence") or 0.0))),
         "reason_tr": str(parsed.get("reason_tr") or "")[:180],
+        "item_seen": str(parsed.get("item_seen") or "")[:24],
+        "hand_after": str(parsed.get("hand_after") or "")[:24],
     }
 
 
@@ -223,9 +226,9 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
     c = float(s1["confidence"])
     should_esc = (
         v == "uncertain"
-        or (v == "theft" and c < (0.85 if distant_cctv else 0.80))
-        or (v == "normal" and c < (0.90 if distant_cctv else 0.85))
-        or (escalate_borderline and v in ("normal", "own_item") and c < 0.94)
+        or (v == "theft" and c < (0.88 if distant_cctv else 0.86))
+        or (v == "normal" and c < 0.90)
+        or (escalate_borderline and v in ("normal", "own_item", "placing_back") and c < 0.94)
     )
     if should_esc:
         s2_note = (
@@ -725,7 +728,7 @@ def make_handler(ctx: HubContext):
                     return
 
                 raw_frames = body.get("frames_b64")
-                frames = [f for f in (raw_frames if isinstance(raw_frames, list) else []) if isinstance(f, str) and 100 < len(f) < 480000][:8]
+                frames = [f for f in (raw_frames if isinstance(raw_frames, list) else []) if isinstance(f, str) and 100 < len(f) < 480000][:10]
                 if not frames:
                     self._send_json(400, {"ok": False, "error": "No valid JPEG frames provided"})
                     return
@@ -748,7 +751,7 @@ def make_handler(ctx: HubContext):
                 has_traj = bool(body.get("has_trajectory"))
                 has_post = bool(body.get("has_post_trigger"))
                 store_ctx = re.sub(r"[\r\n\t]+", " ", str(body.get("store_context") or "")).strip()[:280]
-                traj_hint = " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." if has_traj else ""
+                traj_hint = " Thin cyan->yellow arrows on the zoomed panel ('EL/CEP ZOOM' or 'HD YAKIN') trace the shopper's wrist/hand movement path." if has_traj else ""
                 extra = ""
                 if trigger == "team_handoff":
                     extra = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag."
@@ -758,6 +761,12 @@ def make_handler(ctx: HubContext):
                     extra = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat."
                 elif trigger == "open_bag_drop":
                     extra = " | OPEN BAG / STROLLER DROP CHECK: The shopper's hand hovered above an open bag/backpack/stroller mouth right after shelf interaction and plunged downward into the opening. Verify whether an unpaid store item was dropped inside the bag."
+                elif trigger == "back_turn_conceal":
+                    extra = " | BACK-TURN BODY-SHIELDING CONCEALMENT CHECK: Frame #1 shows the shopper interacting with the shelf/item, then they turned their back/side to the camera hiding their wrists with elbows tucked inward before turning away. Compare BEFORE (holding item) vs AFTER (empty hands / coat or bag bulge) to confirm concealment."
+                elif trigger == "waistband_tuck":
+                    extra = " | TWO-HAND WAISTBAND / INNER-JACKET TUCK CHECK: After shelf interaction, both hands converged at the central torso/belt/inner-jacket (classic lift-jacket-and-stuff concealment). Verify carefully across frames."
+                elif trigger == "crouch_conceal":
+                    extra = " | LOW-SHELF CROUCH CONCEALMENT CHECK: Shopper crouched down near a bottom shelf after shelf interaction and lingered/tucked near low coat/backpack/ankles before standing up. Verify whether an unpaid store item was concealed rather than merely inspecting low-shelf labels."
                 elif trigger == "in_store_consumption":
                     extra = " | IN-STORE CONSUMPTION CHECK: After shelf interaction, the shopper repeatedly/sustainedly brought an item to their mouth (not a phone call at the ear). Confirm 'theft' if they are eating/drinking unpaid store merchandise in the aisle."
                 elif trigger == "package_tamper_detag":
@@ -780,6 +789,8 @@ def make_handler(ctx: HubContext):
                     extra = f" | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing with empty hands. Check left 'RAF' panel + right 'HD YAKIN' close-up to confirm if a store item was concealed into pocket, coat, or bag.{traj_hint}"
                 elif distant_cctv:
                     extra = f" | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK).{traj_hint}"
+                if not distant_cctv and traj_hint:
+                    extra += traj_hint
                 if has_post:
                     extra += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item."
                 if store_ctx:

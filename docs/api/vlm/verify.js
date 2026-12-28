@@ -121,18 +121,19 @@ function authorizeStoreRequest(req, body) {
 }
 
 const PROMPT_TEXT = [
-  "You are an expert retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one tracked person.",
-  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a close-up of the person's hands, pockets, waist, or bag.",
-  "Evaluate the ACTUAL concealment action carefully across the sequence: choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag (or puts an unpaid item to their mouth to consume it).",
-  "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, or bag (tight camera angles often crop the shelf out).",
-  "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding it.",
+  "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of one tracked person.",
+  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a sharpened close-up of hands, pockets, waist, or bag (thin cyan->yellow arrows trace recent wrist movement).",
+  "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) action_flow: where did the hand/item move (shelf -> pocket/waistband/coat/bag/mouth vs shelf -> back onto shelf vs own pocket -> own phone)? (3) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
+  "Choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR puts an unpaid item to their mouth to consume it, OR sprints out / walks out unpaid.",
+  "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, waistband, or bag (tight camera angles often crop the shelf out).",
+  "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty throughout, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding or exiting.",
   "Classify into ONE verdict:",
-  '- "theft": Clearly conceals/stuffs an item into a pocket, jacket, hoodie, under clothes, waistband, or bag (or consumes an unpaid item).',
+  '- "theft": Conceals/stuffs/drops an item into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
   '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
   '- "placing_back": Picks up an item and puts it back down onto a shelf, rack, table, or counter.',
   '- "normal": Empty hands, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
   '- "uncertain": Too blurry, too dark, occluded, or genuinely ambiguous.',
-  'Return ONLY valid JSON: {"verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
+  'Return ONLY valid JSON with observations FIRST: {"item_seen":"yes|no|unclear","action_flow":"short 6-12 word English motion summary","hand_after":"empty|holding|put_back|unclear","verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ].join("\n");
 
 function toAction(verdict, confidence) {
@@ -174,7 +175,7 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
 
   const genConfig = {
     temperature: 0.1,
-    maxOutputTokens: 180,
+    maxOutputTokens: 280,
     responseMimeType: "application/json",
   };
   if (thinkingBudget !== null) {
@@ -220,6 +221,8 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
     verdict: String(parsed.verdict || "uncertain").toLowerCase(),
     confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)),
     reason_tr: String(parsed.reason_tr || "").slice(0, 180),
+    item_seen: String(parsed.item_seen || "").slice(0, 24),
+    hand_after: String(parsed.hand_after || "").slice(0, 24),
   };
 }
 
@@ -228,9 +231,9 @@ function shouldEscalateToPro(stage1, escalateBorderline, distantCctv = false) {
   const v = stage1.verdict;
   const c = Number(stage1.confidence || 0);
   if (v === "uncertain") return true;
-  if (v === "theft" && c < (distantCctv ? 0.85 : 0.80)) return true;
-  if (v === "normal" && c < (distantCctv ? 0.90 : 0.85)) return true;
-  if (escalateBorderline && (v === "normal" || v === "own_item") && c < 0.94) return true;
+  if (v === "theft" && c < (distantCctv ? 0.88 : 0.86)) return true;
+  if (v === "normal" && c < 0.90) return true;
+  if (escalateBorderline && (v === "normal" || v === "own_item" || v === "placing_back") && c < 0.94) return true;
   return false;
 }
 
@@ -291,7 +294,7 @@ async function callOpenAiCompatible(framesB64, contextNote) {
     body: JSON.stringify({
       model,
       temperature: 0.1,
-      max_tokens: 160,
+      max_tokens: 260,
       messages: [{ role: "user", content }],
     }),
   });
@@ -402,7 +405,7 @@ module.exports = async function handler(req, res) {
   const rawFrames = Array.isArray(body.frames_b64) ? body.frames_b64 : [];
   const frames = rawFrames
     .filter((f) => typeof f === "string" && f.length > 100 && f.length < 480000)
-    .slice(0, 8);
+    .slice(0, 10);
   if (frames.length === 0) {
     return res.status(400).json({ ok: false, error: "No valid JPEG frames provided" });
   }
@@ -411,7 +414,7 @@ module.exports = async function handler(req, res) {
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
   const escalateBorderline = Boolean(body.escalate_borderline);
   const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal" || trigger === "departure_final_check");
-  const trajHint = body.has_trajectory ? " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." : "";
+  const trajHint = body.has_trajectory ? " Thin cyan->yellow arrows on the zoomed panel ('EL/CEP ZOOM' or 'HD YAKIN') trace the shopper's wrist/hand movement path." : "";
   const hasPost = Boolean(body.has_post_trigger);
   const storeCtx = String(body.store_context || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 280);
   let extraScene = "";
@@ -423,6 +426,12 @@ module.exports = async function handler(req, res) {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
   } else if (trigger === "open_bag_drop") {
     extraScene = " | OPEN BAG / STROLLER DROP CHECK: The shopper's hand hovered above an open bag/backpack/stroller mouth right after shelf interaction and plunged downward into the opening. Verify whether an unpaid store item was dropped inside the bag.";
+  } else if (trigger === "back_turn_conceal") {
+    extraScene = " | BACK-TURN BODY-SHIELDING CONCEALMENT CHECK: Frame #1 shows the shopper interacting with the shelf/item, then they turned their back/side to the camera hiding their wrists with elbows tucked inward before turning away. Compare BEFORE (holding item) vs AFTER (empty hands / coat or bag bulge) to confirm concealment.";
+  } else if (trigger === "waistband_tuck") {
+    extraScene = " | TWO-HAND WAISTBAND / INNER-JACKET TUCK CHECK: After shelf interaction, both hands converged at the central torso/belt/inner-jacket (classic lift-jacket-and-stuff concealment). Verify carefully across frames.";
+  } else if (trigger === "crouch_conceal") {
+    extraScene = " | LOW-SHELF CROUCH CONCEALMENT CHECK: Shopper crouched down near a bottom shelf after shelf interaction and lingered/tucked near low coat/backpack/ankles before standing up. Verify whether an unpaid store item was concealed rather than merely inspecting low-shelf labels.";
   } else if (trigger === "in_store_consumption") {
     extraScene = " | IN-STORE CONSUMPTION CHECK: After shelf interaction, the shopper repeatedly/sustainedly brought an item to their mouth (not a phone call at the ear). Confirm 'theft' if they are eating/drinking unpaid store merchandise in the aisle.";
   } else if (trigger === "package_tamper_detag") {
@@ -445,6 +454,9 @@ module.exports = async function handler(req, res) {
     extraScene = ` | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing. Compare left 'RAF' wide panel and right 'HD YAKIN' close-up to confirm if a store item was concealed into a pocket, coat, or personal bag.${trajHint}`;
   } else if (distantCctv) {
     extraScene = ` | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.${trajHint}`;
+  }
+  if (!distantCctv && trajHint) {
+    extraScene += trajHint;
   }
   if (hasPost) {
     extraScene += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item.";

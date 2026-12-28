@@ -231,10 +231,12 @@ class ShopliftingDetector(
         )
         from object_tracker import ObjectInHandTracker
         from retail_advanced import (
+            BackTurnConcealmentDetector,
             CameraAngleShiftGuard,
             GrabAndRunDetector,
             OpenBagDropDetector,
             PackageTamperAndConsumptionDetector,
+            WaistbandAndCrouchDetector,
         )
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
@@ -248,6 +250,8 @@ class ShopliftingDetector(
         self.open_bag_drop = OpenBagDropDetector()
         self.package_tamper = PackageTamperAndConsumptionDetector()
         self.grab_and_run = GrabAndRunDetector()
+        self.back_turn = BackTurnConcealmentDetector()
+        self.waist_crouch = WaistbandAndCrouchDetector()
         self.camera_angle_guard = CameraAngleShiftGuard()
         self.garment_bulge = GarmentBulgeDetector()
         self.head_scan = HeadScanDetector()
