@@ -59,6 +59,9 @@ def run_windows_acceptance() -> dict:
         ENGINE_DIR / "web_ui" / "index.html",
         ENGINE_DIR / "web_ui" / "setup.html",
         ENGINE_DIR / "web_ui" / "app.js",
+        APP_ROOT / "clip_ai" / "llama-server.exe",
+        APP_ROOT / "clip_ai" / "model.gguf",
+        APP_ROOT / "clip_ai" / "mmproj.gguf",
         APP_ROOT / "installer" / "GhostDetection.iss",
     ]
     missing = [str(p.relative_to(APP_ROOT)) for p in required_files if not p.is_file()]

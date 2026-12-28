@@ -382,11 +382,12 @@ function renderLiveAlerts() {
   box.innerHTML = S.alerts.slice(0, 6).map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}" onclick="openIncident('${esc(a.id)}')">
       <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(String(a.timestamp || '').split(' ').pop().slice(0, 5))}</span></div>
-      <div class="card-sub">${esc(a.camera_name || 'Kamera')}${a.status && a.status !== 'pending' ? ` • ${statusText(a.status)}` : ''}</div>
+      <div class="card-sub">${esc(a.camera_name || 'Kamera')}${clipChecked(a) ? ' • Yapay zekâ klibi izledi, doğruladı' : ''}${a.status && a.status !== 'pending' ? ` • ${statusText(a.status)}` : ''}</div>
       ${!a.status || a.status === 'pending' ? `
       <div class="alert-actions">
         <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">Doğru</button>
         <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">Yanlış</button>
+        <button class="btn btn-sm" title="KVKK uyumlu üniforma renginden personel kaydet" onclick="event.stopPropagation();enrollStaffFromAlert('${esc(a.id)}')">👔 Personel</button>
       </div>` : ''}
     </div>
   `).join('');
@@ -402,6 +403,9 @@ function alertTitle(a) {
   if (type !== 'theft') return a.reason || 'Uyarı';
   return a.level === 'suspect' ? 'Şüpheli hareket' : 'Ürün gizlendi';
 }
+
+// `CONFIRMED_NOTE` in detector.py: the AI on this computer has watched the clip and agrees.
+const clipChecked = a => /klibi izledi ve dogruladi/.test(a.reason || '');
 
 function levelPill(a) {
   return `<span class="pill ${a.level === 'suspect' ? 'pill-amber' : 'pill-red'}">${esc(alertTitle(a))}</span>`;
@@ -426,7 +430,7 @@ async function loadIncidents() {
     return;
   }
   box.innerHTML = S.alerts.map(a => `
-    <div class="alert-item ${esc(a.status || 'pending')} ${S.selectedAlertId === a.id ? 'selected' : ''}" data-id="${esc(a.id)}" onclick="renderInspector('${esc(a.id)}')">
+    <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}${S.selectedAlertId === a.id ? ' selected' : ''}" data-id="${esc(a.id)}" onclick="renderInspector('${esc(a.id)}')">
       <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(a.timestamp)}</span></div>
       <div class="card-sub">${esc(a.camera_name)} • ${statusText(a.status)}${a.claimed_by ? ` • ${esc(a.claimed_by)} ilgileniyor` : ''}</div>
     </div>
@@ -456,11 +460,12 @@ function renderInspector(alertId) {
     <div class="ins-head">
       <div>
         <h2 class="card-title">${esc(alertTitle(a))}</h2>
-        <div class="card-sub">${esc(a.camera_name)} • ${esc(a.timestamp)} • Güven %${esc(a.confidence)} • ${statusText(a.status)}</div>
+        <div class="card-sub">${esc(a.camera_name)} • ${esc(a.timestamp)} • Güven %${esc(a.confidence)} • ${statusText(a.status)}${clipChecked(a) ? ' • Yapay zekâ klibi izledi, doğruladı' : ''}</div>
       </div>
       <div class="alert-actions">
         <button class="btn btn-success btn-sm" onclick="sendFeedback('${id}','confirmed')">Doğru</button>
         <button class="btn btn-danger btn-sm" onclick="sendFeedback('${id}','false_alarm',document.getElementById('insFaReason').value)">Yanlış</button>
+        <button class="btn btn-sm" title="Yüz tanıma olmadan üniforma renginden personel muafiyeti ekle" onclick="enrollStaffFromAlert('${id}')">👔 Bu Kişi Personel</button>
       </div>
     </div>
     <details class="ins-more">
@@ -480,6 +485,7 @@ function renderInspector(alertId) {
       <div class="alert-actions">
         <button class="btn btn-sm" onclick="claimAlert('${id}')">Ben ilgileniyorum</button>
         <button class="btn btn-sm" onclick="sendFeedback('${id}','keep_evidence')">Kanıtı sakla</button>
+        <a class="btn btn-sm" href="/api/alerts/${url}/evidence-pack.zip">📦 SHA-256 KVKK Delil (ZIP)</a>
         <a class="btn btn-sm" href="${zip}">Kanıt ve tutanak (ZIP)</a>
         ${a.case_id ? `<a class="btn btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Tutanak (PDF)</a>` : ''}
       </div>
@@ -514,6 +520,16 @@ async function sendFeedback(id, verdict, reason = '') {
   if (r.ok) {
     toast(r.data?.learned?.text || 'Karar kaydedildi.');
     loadIncidents();
+  }
+}
+
+async function enrollStaffFromAlert(id) {
+  const r = await api(`/api/pilot/staff-uniforms/enroll-alert/${encodeURIComponent(id)}`, { method: 'POST' });
+  if (r.ok && r.data?.ok) {
+    toast('👔 Personel üniforma rengi kaydedildi (KVKK uyumlu) — bu çalışan artık muaf.');
+    loadIncidents();
+  } else {
+    toast(r.data?.error || 'Personel kaydı yapılamadı (olay görseli bulunamadı).');
   }
 }
 
@@ -1311,7 +1327,17 @@ function connectWS() {
   };
 }
 
+/* What the AI that watches the clips is doing (`ClipChecks.state`) */
+const CLIP_AI_TEXT = {
+  watching: 'Şu an bir klibi izliyor.',
+  resting: 'Şu an çalışamıyor; uyarılar beklemeden gidiyor.',
+  short: 'Şu an yeterli boş bellek yok; uyarılar kontrol edilmeden gidiyor.',
+  missing: 'Bu bilgisayarda kurulu değil; uyarılar beklemeden gidiyor.',
+};
+
 function updateStats(st) {
+  $('clipAiPill').style.display = st.clip_ai === 'watching' ? 'inline-flex' : 'none';
+  $('clipAiNow').textContent = CLIP_AI_TEXT[st.clip_ai] || '';
   if (st.version) $('sbVersion').textContent = `Sürüm ${st.version}`;
   $('fpsPill').textContent = st.too_slow
     ? 'Bilgisayar yetişemiyor, hırsızlık kaçabilir. Açık oyunu ya da ağır programı kapatın.'
@@ -1319,11 +1345,6 @@ function updateStats(st) {
   $('fpsPill').style.color = st.too_slow ? 'var(--amber)' : '';
   if ($('lowLightPill')) {
     $('lowLightPill').style.display = st.low_light_active ? 'inline-flex' : 'none';
-  }
-  if ($('tamperPill')) {
-    const hasTamper = Boolean(st.tamper_warning);
-    $('tamperPill').style.display = hasTamper ? 'inline-flex' : 'none';
-    if (hasTamper) $('tamperPill').title = String(st.tamper_warning);
   }
   if (Array.isArray(st.camera_statuses)) {
     const prevKey = S.cameras.map(c => c.name + c.connected).join('|');

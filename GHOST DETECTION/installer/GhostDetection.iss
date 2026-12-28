@@ -165,6 +165,8 @@ Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; F
 Source: "..\ai_engine\multimodal_ensemble.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\hand_look.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\ai_engine\yolo26n-pose_int8_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_int8_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\ai_engine\shoplifting_model_int8_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_int8_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\shoplifting_model_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolov8n-seg_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n-seg_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs

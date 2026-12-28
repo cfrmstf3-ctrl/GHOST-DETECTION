@@ -60,7 +60,6 @@ class Scene:
     empty: Optional[np.ndarray] = None  # the place without people, as far as it has been seen
     known: Optional[np.ndarray] = None
     clothes: Dict[int, Tuple[float, bool, np.ndarray]] = field(default_factory=dict)  # track id -> time, enough looks, colours
-    worn: Dict[int, Tuple[float, bool, np.ndarray]] = field(default_factory=dict)  # the same for `hand_state`, which asks at other times
     clean: Dict[int, float] = field(default_factory=dict)  # track id -> when the hands were last found empty
 
 
@@ -208,7 +207,6 @@ class HandWatch:
             looks.clear()  # another video, or the camera was away
             scene.empty = None
             scene.clothes.clear()
-            scene.worn.clear()
             scene.clean.clear()
         people: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         hands: List[Tuple[float, float, float]] = []

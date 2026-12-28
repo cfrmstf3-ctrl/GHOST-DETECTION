@@ -27,8 +27,7 @@ _RELEASE_ARTIFACTS = (
     "temporal_action_model_v3_int8.onnx",
     "multimodal_ensemble.joblib",
     "multimodal_ensemble.npz",
-    "hand_state.onnx",
-    "hand_state.npz",
+    "hand_look.onnx",
     "ghost_native_core.dll",
     "shoplifting_model_openvino_model/shoplifting_model.xml",
 )

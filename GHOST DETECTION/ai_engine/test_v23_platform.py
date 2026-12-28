@@ -47,7 +47,7 @@ def _use_ephemeral_vendor_key() -> None:
 
 def test_single_source_version_consistency() -> None:
     ver_file = (APP_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert ver_file == APP_VERSION == STORAGE_VERSION == "2.3.0"
+    assert ver_file == APP_VERSION == STORAGE_VERSION == "2.4.0"
 
     iss = (APP_ROOT / "installer" / "GhostDetection.iss").read_text(encoding="utf-8")
     assert f'#define MyAppVersion "{APP_VERSION}"' in iss
@@ -320,22 +320,17 @@ def test_exit_without_checkout_rule() -> None:
 
 def test_alert_levels_alarm_vs_panel_only_suspect() -> None:
     from types import SimpleNamespace
-    from detector import ShopliftingDetector
+    from alert_decision import alert_level
     from server_state import ServerRuntimeState
 
-    det = ShopliftingDetector.__new__(ShopliftingDetector)
-    det._profile_key = "balanced"
-    det._active_camera_name = "Kamera 1"
-    det.temporal_verifier = SimpleNamespace(available=True)
-    det.config = SimpleNamespace(sensitivity=0.65)  # medium -> temporal confirmation 0.60
-    det.calibrator = SimpleNamespace(get_threshold_offset=lambda cam: 0.0)
-    lvl = det._alert_level
+    def lvl(trigger, features):
+        return alert_level(trigger, features, 0.60)  # medium sensitivity
+
     assert lvl("exit_without_checkout", {}) == "alarm"
     assert lvl("bag_rule+temporal", {"t_shop": 0.95}) == "suspect"                       # one high score: panel only
     assert lvl("visual_sustained", {"t_mean": 0.75, "t_checks": 3}) == "alarm"            # video model stayed high
     assert lvl("visual_sustained+temporal", {"t_mean": 0.65, "t_checks": 3}) == "suspect"
-    det._profile_key = "eco"                                                              # no video model on eco
-    assert lvl("visual_hit", {"t_shop": 0.9, "s_peak": 0.9}) == "suspect"
+    assert lvl("visual_hit", {"t_shop": 0.9, "s_peak": 0.9}) == "suspect"                 # old computer without a video model
 
     pushed = []
     st = ServerRuntimeState()

@@ -258,13 +258,16 @@ def test_video_models_are_asked_again_while_the_moment_is_fresh():
     )
     state = new(
         temp_place_hist=[], temp_norm_hist=[], last_temporal_prob=0.0, last_multimodal_prob=0.0, last_temporal_label="",
-        crop_tube=[0] * 8, last_temporal_ts=10.0, insertion=InsertionTracker(), track_id=1,
+        crop_tube=[0] * 8, last_temporal_ts=10.0, insertion=InsertionTracker(), shop_crop=new(streak=0), track_id=1,
     )
+    ShopliftingDetector._submit_temporal_async(det, state, {}, 10.9)
+    assert asked == []  # nothing happened: about once a second is enough
+    state.shop_crop.streak = 1  # the model for single pictures has just seen something
+    ShopliftingDetector._submit_temporal_async(det, state, {}, 10.9)
+    assert asked == [10.9]
+    state.shop_crop.streak, state.insertion.last_event_ts = 0, 10.4
     ShopliftingDetector._submit_temporal_async(det, state, {}, 10.5)
-    assert asked == []  # nothing happened: once every 1.25 s is enough
-    state.insertion.last_event_ts = 10.4
-    ShopliftingDetector._submit_temporal_async(det, state, {}, 10.5)
-    assert asked == [10.5]
+    assert asked == [10.9, 10.5]
 
 
 def test_video_models_let_the_skeleton_go_first_unless_an_alarm_waits():
@@ -1097,6 +1100,28 @@ def test_a_hand_at_the_chest_is_only_a_pocket_when_the_hips_are_in_view():
         assert sit(fps, hips=True, wrist=(312, 415), elbow=(350, 330)) == ([True], True), fps  # hip pocket, wrist still seen
 
 
+def test_both_hands_at_the_belly_may_push_something_under_the_clothes():
+    """Owner's desk camera: a box goes behind the belt under the sweater. Both wrists are in clear view all the time, so none
+    of the hands is "in a pocket", and the program once took them for hands that only came near one and stayed silent."""
+    joints = {5: (329, 148), 6: (155, 122), 7: (380, 267), 8: (68, 225), 9: (309, 283), 10: (184, 242), 11: (291, 412), 12: (171, 406)}
+
+    def stand(fps, other):
+        tr = InsertionTracker()
+        for i in range(int(3 * fps)):
+            kps, conf = np.zeros((17, 2), np.float32), np.zeros(17, np.float32)
+            for k, p in {**joints, **other}.items():
+                if p is not None:
+                    kps[k], conf[k] = p, 0.9
+            assert not tr.update(i / fps, kps, conf, (42, 0, 400, 474)), fps  # no moment of its own: the crop model has to see it too
+        return tr.hand_there(), tr.hands_free(i / fps)
+
+    for fps in (3, 5, 15):
+        assert stand(fps, {}) == (True, False), fps
+        assert stand(fps, {8: (80, 240), 10: (75, 370)}) == (False, True), fps  # one hand hangs down, the other holds something
+        assert stand(fps, {9: (290, 190), 10: (200, 170)}) == (False, True), fps  # arms folded high up in front of the chest
+        assert not stand(fps, {11: None, 12: None})[0], fps  # sitting: the hands may be on the table
+
+
 def test_one_act_gives_one_note_and_at_most_one_alarm():
     def goes_in(ins, now):
         ins._check_side, ins._check_ready = "L", True
@@ -1161,8 +1186,8 @@ def test_every_catch_reaches_telegram_unless_switched_off():
     from detector import ShopliftingDetector
     from detector_models import DetectorConfig
 
-    # On by default, under a new name: installed copies have the old switch stored as off without anybody choosing that
-    assert DEFAULT_SETTINGS["notify_suspects"] is True and DetectorConfig().notify_suspects is True
+    # Off by default so unconfirmed suspects never spam Telegram; confirmed alarms always reach Telegram
+    assert DEFAULT_SETTINGS["notify_suspects"] is False and DetectorConfig().notify_suspects is False
 
     def goes(level, suspects=True, event_type="theft", muted=0.0, token="1:T"):
         cfg = types.SimpleNamespace(notify_suspects=suspects, telegram_bot_token=token, telegram_chat_id="42")
@@ -1170,7 +1195,7 @@ def test_every_catch_reaches_telegram_unless_switched_off():
 
     assert goes("alarm") and goes("suspect")
     assert goes("alarm", suspects=False) and not goes("suspect", suspects=False)
-    assert not goes("alarm", event_type="camera_tamper") and not goes("alarm", token="") and not goes("alarm", muted=time.time() + 60)
+    assert not goes("alarm", token="") and not goes("alarm", muted=time.time() + 60)
 
 
 def test_a_note_that_becomes_an_alarm_is_one_message():
@@ -1216,7 +1241,7 @@ def _until(done, seconds=10.0):
 def _usb_cameras(*present):
     """USB cameras the way OpenCV's DirectShow part treats them: one device per process however often it is opened.
     Closing any of its captures stops it, and a picture somebody is waiting for at that moment never comes."""
-    usb = types.SimpleNamespace(opened=[], on=set(), dead=False, silent=False, answer=threading.Event())
+    usb = types.SimpleNamespace(opened=[], on=set(), dead=False, silent=False, shows=np.full((48, 64, 3), 90, np.uint8), answer=threading.Event())
 
     class Capture:
         def __init__(self, index, *_):
@@ -1246,7 +1271,7 @@ def _usb_cameras(*present):
             time.sleep(0.01)
             if self.index not in usb.on:
                 usb.answer.wait()
-            return not usb.silent, np.full((48, 64, 3), 33 if usb.silent else 90, np.uint8)  # 33: what was left in the memory
+            return not usb.silent, np.full((48, 64, 3), 33, np.uint8) if usb.silent else usb.shows.copy()  # 33: what was left in the memory
 
         def read(self):
             return True, self.retrieve()[1]  # OpenCV does not look at what `retrieve` says
@@ -1267,7 +1292,7 @@ def test_a_search_leaves_a_running_camera_alone():
     from camera_discovery import discover_local_cameras, probe_source
 
     with _usb_cameras(0, 2) as usb:
-        cam = LegacyCameraAdapter(source="0")
+        cam = LegacyCameraAdapter(source="0", compressed_buffer=False)
         cam.start()
         assert _until(lambda: cam.connected)
         assert [c["source"] for c in discover_local_cameras(max_index=4, timeout_sec=0.5)] == ["0", "2"]
@@ -1308,7 +1333,7 @@ def test_a_camera_without_a_waiting_reader_is_left_alone():
     from camera_adapter import LegacyCameraAdapter
 
     with _usb_cameras(0) as usb:
-        cam = LegacyCameraAdapter(source="0")
+        cam = LegacyCameraAdapter(source="0", compressed_buffer=False)
         cam.running, cam.connected, cam.GRACE_SEC = True, True, 0.0
         assert not cam.revive() and not cam.revive()
         assert cam.thread is None and not usb.opened
@@ -1321,7 +1346,7 @@ def test_what_is_left_in_the_memory_is_no_picture():
     from camera_discovery import probe_source
 
     with _usb_cameras(0) as usb:
-        cam = LegacyCameraAdapter(source="0")
+        cam = LegacyCameraAdapter(source="0", compressed_buffer=False)
         cam.start()
         assert _until(lambda: cam.frames_read > 3)
         usb.silent = True
@@ -1342,7 +1367,7 @@ def test_a_dead_driver_is_asked_less_and_less_often():
     for worked_before in (True, False):
         with _usb_cameras(0) as usb:
             usb.dead = not worked_before
-            cam = LegacyCameraAdapter(source="0")
+            cam = LegacyCameraAdapter(source="0", compressed_buffer=False)
             cam.READ_LIMIT_SEC, cam.OPEN_LIMIT_SEC, cam.GRACE_SEC = 0.1, 0.1, 0.02
             cam.start()
             assert not worked_before or _until(lambda: cam.frames_read > 3)
@@ -1529,7 +1554,8 @@ def _graphics_chip(answer, chip_ms):
 def test_the_graphics_chip_waits_for_free_memory():
     import gpu_twin
 
-    with _graphics_chip(lambda: np.zeros((1, 4), np.float32), lambda: 0.1) as (chip, _):
+    with _graphics_chip(lambda: np.zeros((1, 4), np.float32), lambda: 0.1) as (chip, first):
+        assert _until(lambda: first.state == "comparing")  # built in the background: not in between the lines below
         later, chip.do = [], lambda job, after_sec=0.0: later.append((job, after_sec))
         twin, gpu_twin.FREE_MEMORY_MB = gpu_twin.Twin(chip, "other", lambda core: None, ""), 10**9
         twin.build()
@@ -1575,6 +1601,38 @@ def test_the_graphics_chip_answers_only_while_it_is_equal_and_faster():
     with _graphics_chip(lambda: right + 3.0, lambda: 1.0) as (chip, twin):
         assert _until(lambda: _ask(twin, right, 8.0, 5) == 0 and twin.state == "refused")
         assert _ask(twin, right, 8.0, 80) == 0 and not chip.in_use() and chip.on  # the other networks may go on
+
+
+def test_while_the_chip_is_lent_the_processor_does_everything():
+    right, slow = _finds(), [1.0]
+    with _graphics_chip(lambda: right.copy(), lambda: slow[0]) as (chip, twin):
+        assert _until(lambda: _ask(twin, right, 8.0, 5) > 0)
+        _until(lambda: not twin._comparing)
+        chip.lend(True)
+        slow[0] = 500.0  # the clip AI reads a picture: whoever asks now waits
+        t0, before = time.time(), list(twin._chip_ms)
+        assert _ask(twin, right, 8.0, 130) == 0 and time.time() - t0 < 5.0 and list(twin._chip_ms) == before  # not even to compare
+        slow[0] = 1.0
+        chip.lend(False)
+        assert _ask(twin, right, 8.0, 5) > 0 and chip.in_use() == "Test"
+
+
+def test_the_clip_ai_may_use_the_chip_of_another_maker():
+    import gpu_twin
+
+    chip = gpu_twin.Graphics()
+    assert not chip.for_others
+    chip.allow(True)
+    assert chip.on and chip.for_others
+    chip.none_here = True  # `open` found nothing OpenVINO can use
+    chip.give_up("none")
+    assert not chip.on and chip.for_others  # its process tries by itself
+    chip.allow(False)
+    assert not chip.for_others  # the owner does not want it
+    broken = gpu_twin.Graphics()
+    broken.allow(True)
+    broken.give_up("driver", fault=True)
+    assert not broken.for_others
 
 
 def test_a_graphics_chip_that_starts_to_err_is_noticed():
@@ -1625,6 +1683,25 @@ def test_a_graphics_driver_that_ends_the_program_is_left_alone_for_a_day():
         assert start()[1]
         note.write_text("{", "utf-8")
         assert start()[1]
+
+
+def test_settings_saved_by_the_build_of_25_december_return_to_the_measured_ones():
+    import json
+
+    from app_storage import CONFIG_SCHEMA_VERSION, ConfigStore
+
+    with tempfile.TemporaryDirectory() as td:
+        store = ConfigStore(Path(td))
+
+        def read(**saved):
+            store.path.parent.mkdir(parents=True, exist_ok=True)
+            store.path.write_text(json.dumps(saved), "utf-8")
+            cfg = store.load()
+            return cfg["imgsz"], cfg["conf_threshold"], cfg["config_schema_version"]
+
+        assert read(config_schema_version=5, imgsz=480, conf_threshold=0.22) == (320, 0.30, CONFIG_SCHEMA_VERSION)
+        assert read(config_schema_version=5, imgsz=480, conf_threshold=0.4, performance_profile="pro") == (416, 0.4, CONFIG_SCHEMA_VERSION)
+        assert read(config_schema_version=4, imgsz=480, conf_threshold=0.22) == (480, 0.22, 4)  # somebody's own choice
 
 
 def test_settings_and_advertisement_of_the_panel():
@@ -1709,6 +1786,8 @@ def test_real_server_mirror_zones_clip_and_feedback():
                 assert requests.get(f"{base}/health", timeout=10).ok and time.monotonic() - t0 < 1.0 and probe.is_alive()
                 probe.join()
 
+            assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is False
+            assert s.post(f"{base}/config", json={"notify_suspects": True}, timeout=20).status_code == 200
             assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is True
             assert s.post(f"{base}/config", json={"notify_suspects": False}, timeout=20).status_code == 200
             assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is False

@@ -1046,8 +1046,7 @@ class ShopliftingDetector(
                 if priv_polys:
                     apply_privacy_masks(preview, priv_polys)
 
-                draw_min_gap = (1.0 / max(5.0, self._target_preview_fps())) if viewer_active else 1.0
-                draw_due = (now_mono - getattr(slot, "_last_draw_mono", -1e9)) >= draw_min_gap
+                draw_due = viewer_active or (now_mono - getattr(slot, "_last_draw_mono", -1e9)) >= 1.0
 
                 if multi_mode:
                     # Enterprise Priority Scheduler: classify camera into alert/active/idle in <0.15 ms.

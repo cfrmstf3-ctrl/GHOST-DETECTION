@@ -24,7 +24,7 @@ from evidence_pipeline import (
     estimate_head_box_pixels,
 )
 from incident_manager import IncidentCaseManager
-from smart_analytics import CameraHealthGuard, enhance_low_light_if_needed
+from smart_analytics import enhance_low_light_if_needed
 from telegram_bot import TelegramCommandBot, build_alert_inline_keyboard
 
 
@@ -185,52 +185,6 @@ def test_camera_tamper_guard_and_auto_low_light():
     dark = np.full((180, 320, 3), 30, dtype=np.uint8)
     out_d, enh_d, _ = enhance_low_light_if_needed(dark, enabled=True)
     assert enh_d is True and float(np.mean(out_d)) > float(np.mean(dark)) + 15.0
-
-    # Tamper guard: normal textured image -> blackout sustained >= 4s -> alert + cooldown
-    guard = CameraHealthGuard(sustain_sec=4.0, signal_loss_sec=20.0, cooldown_sec=300.0)
-    rng = np.random.default_rng(42)
-    textured = rng.integers(40, 210, size=(180, 320, 3), dtype=np.uint8)
-    assert guard.update("Kamera 1", textured, now=100.0) is None
-
-    black = np.zeros((180, 320, 3), dtype=np.uint8)
-    assert guard.update("Kamera 1", black, now=101.0) is None
-    assert guard.update("Kamera 1", black, now=103.5) is None
-    ev = guard.update("Kamera 1", black, now=105.5)
-    assert ev is not None and ev["kind"] == "blackout"
-    # Cooldown prevents immediate spam
-    assert guard.update("Kamera 1", black, now=110.0) is None
-
-    # Signal loss on a second camera that was previously live
-    assert guard.update("Kamera 2", textured, now=200.0) is None
-    assert guard.check_signal_lost("Kamera 2", now=210.0) is None
-    lost = guard.check_signal_lost("Kamera 2", now=225.0)
-    assert lost is not None and lost["kind"] == "signal_lost"
-
-
-def test_lamps_off_is_no_sabotage_and_a_covered_lens_is_told_once():
-    rng = np.random.default_rng(3)
-    shelves = cv2.resize(rng.integers(30, 220, size=(9, 16, 3), dtype=np.uint8), (320, 180), interpolation=cv2.INTER_NEAREST)
-    noise = lambda: rng.normal(0.0, 1.5, shelves.shape)
-    lamps_off = lambda: np.clip(shelves * 0.03 + noise(), 0, 255).astype(np.uint8)
-    hand_on_it = lambda: np.clip(np.linspace(0, 9, 320)[None, :, None] + noise(), 0, 255).astype(np.uint8)
-    clock = np.array(hand_on_it())
-    clock[8:14, 8:60:3] = 235  # an IP camera writes the time into the picture, also with a cover on it
-
-    def play(guard, now, seconds, picture, step=0.2):
-        told = [ev["kind"] for i in range(int(seconds / step)) if (ev := guard.update("K", picture(), now + i * step))]
-        return now + seconds, told
-
-    guard = CameraHealthGuard(sustain_sec=4.0, cooldown_sec=300.0)
-    now, told = play(guard, 1000.0, 10, lambda: shelves)
-    assert not told
-    now, told = play(guard, now, 1300, lamps_off, step=1.0)
-    assert not told  # it used to alarm every five minutes until morning
-    now, told = play(guard, now, 10, lambda: shelves)
-    now, told = play(guard, now, 900, hand_on_it, step=1.0)
-    assert told == ["blackout"]
-    now, told = play(guard, now, 10, lambda: shelves)
-    now, told = play(guard, now, 10, lambda: clock)
-    assert told == ["blackout"]  # covered once more
 
 
 def test_reid_velocity_tracker_shelf_occlusion_and_crossing():

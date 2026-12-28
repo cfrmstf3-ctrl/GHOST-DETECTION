@@ -245,6 +245,42 @@ def test_lasting_visual_cue_must_be_strong() -> None:
         assert cue.update(replace(inp, now=10.4), "visual_hit") == want
 
 
+def test_the_hand_may_be_seen_inside_a_moment_after_the_crop_model_was_sure() -> None:
+    # Owner's desk camera, 2026-12-24 10:44: a black packet goes into black trousers. Once it is gone the average drops at once.
+    sure = replace(QUIET, s_peak=0.75, shop_ema=0.65, height_frac=0.98)
+    inside = replace(sure, shop_ema=0.43, hand_there=True)
+    for change, wait, want in (
+        ({}, 0.25, "visual_persistent"), ({}, 0.9, "visual_persistent"), ({}, 1.3, ""), ({"hand_there": False}, 0.25, ""),
+        ({"covered": 0.5}, 0.25, ""), ({"empty_hands": True}, 0.25, ""), ({"t_place": 0.65}, 0.25, ""), ({"height_frac": 0.7}, 0.25, "visual_persistent"),
+    ):
+        cue = PersistentCue()
+        assert not any(cue.update(replace(sure, now=10.0 + 0.2 * k), "visual_sustained") for k in range(5))
+        assert cue.update(replace(inside, now=10.8 + wait, **change), "visual_hit") == want, (change, wait)
+    cue = PersistentCue()
+    weak = replace(sure, shop_ema=0.50)  # never sure: the hand alone is not enough
+    assert not any(cue.update(replace(weak, now=10.0 + 0.2 * k, hand_there=k > 2), "visual_hit") for k in range(6))
+    cue.update(replace(sure, now=12.0), "visual_hit")
+    assert not cue.update(replace(inside, now=3.0), "visual_hit") and cue.last_sure == float("-inf")  # another video
+
+
+def test_a_sure_crop_model_without_a_hand_inside_is_only_a_doubt() -> None:
+    """Nothing is reported for it, but the AI may watch the clip (`clip_ai`)."""
+    sure = replace(QUIET, s_peak=0.75, shop_ema=0.60, height_frac=0.95)
+    for change, doubt in (
+        ({}, True), ({"hand_there": True}, False), ({"only_approach": True}, False), ({"shop_ema": 0.50}, False),
+        ({"s_peak": 0.65}, False), ({"height_frac": 0.70}, False), ({"covered": 0.5}, False),
+    ):
+        cue = PersistentCue()
+        assert not cue.update(replace(sure, **change), "visual_sustained") and not cue.doubt  # one look is not enough
+        assert bool(cue.update(replace(sure, now=10.4, **change), "visual_hit")) is ("hand_there" in change)
+        assert cue.doubt is doubt, change
+        assert not cue.update(replace(sure, now=10.6, **change), "") and not cue.doubt  # nothing to be seen at this look
+    for since, doubt in ((30.0, False), (70.0, True)):  # a note about this person has just gone out, or that is long ago
+        cue = PersistentCue(last_fired=10.0)
+        cue.update(replace(sure, now=10.0 + since), "visual_sustained")
+        assert not cue.update(replace(sure, now=10.4 + since), "visual_hit") and cue.doubt is doubt, since
+
+
 def test_crop_only_note_needs_a_picture_of_one_person() -> None:
     # Owner's desk camera, 2026-12-23 14:35: somebody walked past behind the person sitting in front
     behind, in_front = (11, 9, 335, 459), (39, 179, 486, 478)

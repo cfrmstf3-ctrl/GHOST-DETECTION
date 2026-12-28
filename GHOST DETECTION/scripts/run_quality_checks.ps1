@@ -43,6 +43,7 @@ $Tests = @(
     "ai_engine\test_v23_platform.py",
     "ai_engine\test_v24_live_feedback.py",
     "ai_engine\test_v25_own_items.py",
+    "ai_engine\test_v26_clip_ai.py",
     "scripts\windows_acceptance_check.py"
 )
 

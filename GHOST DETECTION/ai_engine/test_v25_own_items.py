@@ -16,6 +16,7 @@ import numpy as np
 import hand_state
 import last_look
 from alert_decision import INSERT_LEAN_TRIGGER, INSERT_TRIGGER, DecisionInputs, harmless
+from clip_ai import ClipChecks
 from detector import CAMERA_QUIET_SEC, ShopliftingDetector
 from detector_models import PersonTrackState
 from hand_item import HandWatch
@@ -582,6 +583,7 @@ def _detector(**kw):
     settings = dict(
         hand_states=states, camera=_Camera(), config=config, sent=[], _active_camera_name="cam", _waiting=[], _looked={}, _focus_until={},
         _camera_alert_times={}, _async_temporal=False, _logger=types.SimpleNamespace(info=lambda *a: None, exception=lambda *a: None),
+        clip_checks=ClipChecks(None),  # not installed
     )
     for name, value in {**settings, **kw}.items():
         setattr(det, name, value)

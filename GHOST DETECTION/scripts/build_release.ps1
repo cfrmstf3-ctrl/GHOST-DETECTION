@@ -2,7 +2,7 @@
 .SYNOPSIS
     Ghost Detection Pro — 1-Click Windows Release & Installer Packager.
     Prepares embedded CPython 3.12 runtime/, installs lean OpenVINO+ONNX+FastAPI deps,
-    fetches ffmpeg.exe & cloudflared.exe (0 TL tunnel), optionally rebuilds C++ EXEs,
+    fetches ffmpeg.exe, cloudflared.exe (0 TL tunnel) & the AI that watches the clips (clip_ai\), optionally rebuilds C++ EXEs,
     compiles dist\GhostDetection_Setup.exe via Inno Setup 6, and optionally signs it.
 
 .EXAMPLE
@@ -136,6 +136,12 @@ if (-not $SkipCloudflared -and -not (Test-Path $CfDst)) {
     Write-Host "Bundled cloudflared.exe -> $CfDst" -ForegroundColor Green
 } else {
     Write-Host "`n[4/5] cloudflared.exe ready (or skipped)." -ForegroundColor Green
+}
+
+# Ready-made AI that watches the 10 s clip of an alert (llama.cpp + MiniCPM-V 4.6, 1.7 GB are downloaded the first time)
+$ClipAiFiles = "llama-server.exe", "model.gguf", "mmproj.gguf" | ForEach-Object { Join-Path $Root "clip_ai\$_" }
+if (($ClipAiFiles | Where-Object { -not (Test-Path $_) }).Count -gt 0) {
+    & (Join-Path $PSScriptRoot "fetch_clip_ai.ps1") -Cache $TempDir
 }
 
 # ---------------------------------------------------------------------------

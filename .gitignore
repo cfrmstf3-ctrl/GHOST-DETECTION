@@ -25,6 +25,8 @@ test_videolar/*
 *.pth
 *.onnx
 *.engine
+*.gguf
+GHOST DETECTION/clip_ai/
 !GHOST DETECTION/ai_engine/shoplifting_model.pt
 !GHOST DETECTION/ai_engine/shoplifting_model.onnx
 !GHOST DETECTION/ai_engine/skeleton_stgcn_action.onnx

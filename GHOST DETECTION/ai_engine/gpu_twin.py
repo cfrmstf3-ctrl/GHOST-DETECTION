@@ -3,7 +3,8 @@
 The processor version of a network always exists and answers first. A second version for the graphics chip is built in the
 background. Once it has given the processor's answers for three live pictures, the faster of the two does the work. Both are
 timed all along: when a game or a film keeps the chip busy, the processor takes over again. The answers stay under
-comparison as well.
+comparison as well. While the AI that watches the clips (`clip_ai.py`) reads pictures on the chip, it is lent to it: a
+network that asked for it then would wait for up to two seconds.
 
 Full precision (f32) on purpose: half precision is 15% faster, but it moved scores by up to 0.36 and would change alerts.
 """
@@ -94,7 +95,7 @@ class Twin:
     def answer(self, blob: np.ndarray) -> Optional[List[np.ndarray]]:
         """The graphics chip's answer; None when the processor should do this picture."""
         self._calls += 1
-        if not self.chosen or self._calls % PROBE_EVERY == 0:
+        if not self.chosen or self._chip.lent or self._calls % PROBE_EVERY == 0:
             return None
         try:
             return self._run(blob)
@@ -105,7 +106,7 @@ class Twin:
     def processor_did(self, blob: np.ndarray, outs: List[np.ndarray], ms: float) -> None:
         self._processor_ms.append(ms)
         due = self.state == "comparing" or (self.state == "ready" and self._calls % PROBE_EVERY == 0)
-        if due and not self._comparing:
+        if due and not self._comparing and not self._chip.lent:
             self._comparing = True
             self._chip.do(lambda: self._compare(blob, outs))
         self._choose()
@@ -153,8 +154,10 @@ class Graphics:
     """The graphics chip of this PC, shared by all networks. Nothing of it is loaded before `allow(True)`."""
 
     def __init__(self) -> None:
-        self.on = False
+        self.on = self._wanted = False
+        self.none_here = False  # nothing OpenVINO could use: it knows only Intel's
         self.always = False  # measuring tools: use it even when it is slower
+        self.lent = False  # to the AI that watches the clips
         self.name = ""
         self.problem = ""
         self.never_back: List[Any] = []
@@ -171,12 +174,18 @@ class Graphics:
         env = os.environ.get("GHOST_OV_DEVICE", "").strip().upper()
         self.always = env == "GPU"
         with self._lock:
-            self.on = bool(yes) and env != "CPU" and not self.problem
+            self._wanted = bool(yes) and env != "CPU"
+            self.on = self._wanted and not self.problem
             if not self.on:
                 self._twins = {}
             if self._core is not None and self._running != self.on:  # switched while the program runs
                 self._running = self.on
                 self._write_note()
+
+    @property
+    def for_others(self) -> bool:
+        """May a program in a process of its own use a graphics chip, whoever made it? Not after trouble with the driver."""
+        return self.on or (self._wanted and self.none_here)
 
     def twin(self, key: Any, label: str, read_model: Callable[[Any], Any], cache_dir: str) -> Optional[Twin]:
         found = self._twins.get(key)
@@ -193,6 +202,9 @@ class Graphics:
     def in_use(self) -> str:
         """Name of the chip while it does the work, else empty."""
         return self.name if any(t.chosen for t in list(self._twins.values())) else ""
+
+    def lend(self, yes: bool) -> None:
+        self.lent = bool(yes)
 
     def do(self, job: Callable[[], None], after_sec: float = 0.0) -> None:
         """Run `job` on the background thread."""
@@ -229,6 +241,7 @@ class Graphics:
 
             core = ov.Core()
             if not any(str(d).startswith("GPU") for d in core.available_devices):
+                self.none_here = True
                 self.give_up("bu bilgisayarda uygun ekran karti yok")
                 return None
             self.name = str(core.get_property("GPU", "FULL_DEVICE_NAME"))

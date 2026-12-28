@@ -4,7 +4,8 @@ The movement and the video models say "this looks like a theft" also while the i
 somebody puts the own phone back, or with empty hands. So the alert is held back until the hands of the seconds before it
 have been read (`hand_state`):
 
-- the own item put back, or empty hands: it is dropped, and nothing is left of it that could hold back the next one,
+- the own item put back, or empty hands: it is dropped, and nothing is left of it that could hold back the next one
+  (a small item in a closed hand is easily overlooked: the AI may watch that clip, see `clip_ai`),
 - the item is still in the hand: it waits, and goes out when the item disappears at the body,
 - everything else, also when nobody can tell or the answer takes too long: it goes out.
 """
@@ -51,6 +52,7 @@ class LastLook:
     moments: Deque[Tuple[float, float]] = field(default_factory=deque)  # still to be judged; when the person was last seen then
     calm_ts: float = float("-inf")
     dropped: str = ""  # why the last `settle` left nothing over: "own", "empty", "held", ...
+    lost: Optional[Held] = None  # ... and the harmless alert that was dropped
 
     def __bool__(self) -> bool:
         return bool(self.queue) or self.open is not None
@@ -70,7 +72,7 @@ class LastLook:
 
     def settle(self, now: float, hands: Hands, last_seen: float, works: bool = True) -> Optional[Held]:
         """The alert that goes out now, if any. `last_seen`: the person; `works`: the hands can be read at all."""
-        self.dropped = ""
+        self.dropped, self.lost = "", None
         self.moments.append((now, last_seen))
         known, alert = hands.known_until(now), None
         while self and self.moments and alert is None:
@@ -99,7 +101,7 @@ class LastLook:
             said = "" if echo else hands.say(first.ts)
             self.queue.popleft()
             if echo or harmless(first.inp, said):
-                self.calm_ts = self.calm_ts if echo else first.ts
+                self.calm_ts, self.lost = (self.calm_ts, self.lost) if echo else (first.ts, first)
                 self.dropped = said or self.dropped
             elif said not in ("held", "wait", "out"):
                 return first
@@ -112,7 +114,7 @@ class LastLook:
         left = at - last_seen > LEFT_SEC
         said = hands.say(last_seen if left else at)
         if harmless(self.open.inp, said) or left and said in ("held", "out"):
-            self.dropped, self.open = said or "held", None
+            self.dropped, self.lost, self.open = said or "held", self.open, None
         elif left or said not in ("held", "wait", "out"):
             return replace(self.open, ts=at)
         elif at - self.open.ts > WATCH_SEC:
