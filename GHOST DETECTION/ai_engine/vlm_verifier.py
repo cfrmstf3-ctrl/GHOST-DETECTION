@@ -491,7 +491,7 @@ def apply_vlm_verdict(
     elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"):
         verdict = "uncertain"
 
-    if verdict == "theft" and conf >= 0.72:
+    if verdict == "theft" and conf >= 0.65:
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
         return "alarm", reason
 

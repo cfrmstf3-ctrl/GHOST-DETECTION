@@ -532,6 +532,112 @@ def test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf() -> None:
     assert o_ret["own_returned"] is True
 
 
+def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
+    """1) apply_vlm_verdict upgrades locally-triggered suspect -> alarm at conf >= 0.65.
+    2) When Cloud VLM is unavailable (e.g., HTTP 429 quota / offline), a strong local theft
+       (>= 0.75 or consecutive repeat episode_num >= 2) promotes suspect -> alarm so Telegram receives it!
+    3) If wait timer fires before slow VLM returns, late VLM 'theft' retroactively upgrades & sends Telegram!"""
+    import time
+    import detector_alerts as da_mod
+    from alert_decision import DecisionInputs
+    from detector import ShopliftingDetector
+    from detector_models import DetectorConfig, PersonTrackState
+
+    # 1) apply_vlm_verdict @ 0.68 -> upgrades to alarm
+    lvl_68, rsn_68 = apply_vlm_verdict(
+        {"available": True, "verdict": "theft", "confidence": 0.68, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Cebe atti"},
+        "suspect",
+        "pose_rule",
+        "Urun",
+    )
+    assert lvl_68 == "alarm" and "Cebe atti" in rsn_68
+
+    def _make_stub_det(vlm_fn, *, async_mode: bool = False):
+        det = ShopliftingDetector.__new__(ShopliftingDetector)
+        det.config = DetectorConfig(vlm_check_enabled=True, telegram_bot_token="12345:TESTTOKEN", telegram_chat_id="9999")
+        det._profile_key = "balanced"
+        det._async_temporal = async_mode
+        det.running = True
+        det.stats = {}
+        det._camera_alert_times = {}
+        det._telegram_muted_until = 0.0
+        det._alarm_wait_until = 0.0
+        det.alert_store = None
+        det._pace_video_models = lambda: None
+        det._movement_trace = lambda tube, spare: None
+        det._store_vlm_context = lambda cam: ""
+        det._logger = type("_L", (), {"info": lambda *a, **k: None, "warning": lambda *a, **k: None})()
+
+        class _Mem:
+            def counts(self, cam):
+                return (0, 0)
+            def expect(self, aid, cam):
+                pass
+            def remember(self, aid, cam, vec):
+                pass
+
+        det.calibrator = type("_C", (), {"memory": _Mem()})()
+        det.vlm_verifier = type("_V", (), {"verify": staticmethod(vlm_fn)})()
+        emitted = []
+        det._emit_alert = lambda **kw: (
+            emitted.append({"id": f"e{len(emitted)+1}", **kw}),
+            emitted[-1],
+        )[1]
+        return det, emitted
+
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    st = PersonTrackState(track_id=7)
+    inp = DecisionInputs(
+        now=100.0, s_score=0.78, n_score=0.05, s_peak=0.80, shop_ema=0.65, hist_len=4,
+        t_shop=0.45, t_place=0.05, mm_p=0.55, mm_thr=0.63, veto_placing=False,
+        rule_alert=True, bag_alert=False, skel_prob=0.55, skel_hard_neg=False,
+        run_shop_now=True, cooldown_ok=True, phone_ok=True, own_ok=True,
+        in_cashier=False, near_shelf=True, sensitivity=0.65, conf_t=0.52,
+    )
+
+    # 2) VLM unavailable (HTTP 429) on strong local theft (confidence=0.85, episode_num=2) -> MUST promote to 'alarm'!
+    det429, em429 = _make_stub_det(lambda *a, **k: {"available": False, "verdict": "uncertain", "reason": "HTTP 429: quota"})
+    det429._raise_alert(
+        st, inp, "pose_rule", None,
+        frame=frame, bbox=(10, 10, 80, 110), confidence=0.85, reason="Urun bedene alindi",
+        track_id=7, level="suspect", camera_name="Kamera 1", camera=None, at=100.0,
+        episode_num=2, tube=[frame], spare=None, vlm_tube=[(100.0, frame, None)],
+    )
+    assert len(em429) == 1 and em429[0]["level"] == "alarm", f"Expected alarm fallback on VLM 429, got {em429}"
+
+    # 3) Late VLM confirmation after timer expiry retroactively upgrades panel 'suspect' -> 'alarm' & sends Telegram!
+    sent_tg = []
+    orig_send = da_mod.send_telegram_alert_async
+    orig_post_wait = da_mod.POST_TRIGGER_WAIT_SEC
+    try:
+        da_mod.send_telegram_alert_async = lambda tok, cid, ev, **kw: sent_tg.append((tok, cid, dict(ev)))
+        da_mod.POST_TRIGGER_WAIT_SEC = 0.0
+        # Verify late-upgrade by invoking _raise_alert with weak trigger + slow VLM + tiny timer
+        def _slow_vlm(*a, **k):
+            time.sleep(0.15)
+            return {"available": True, "verdict": "theft", "confidence": 0.88, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Gec gelen onay"}
+
+        det_late, em_late = _make_stub_det(_slow_vlm, async_mode=True)
+        # Monkeypatch threading.Timer inside detector_alerts temporarily for fast deterministic 0.04s timeout
+        orig_timer = da_mod.threading.Timer
+        da_mod.threading.Timer = lambda _sec, fn: orig_timer(0.04, fn)
+        try:
+            det_late._raise_alert(
+                st, inp, "visual_persistent", None,
+                frame=frame, bbox=(10, 10, 80, 110), confidence=0.68, reason="Urun bedene alindi",
+                track_id=7, level="suspect", camera_name="Kamera 1", camera=None, at=100.0,
+                episode_num=1, tube=[frame], spare=None, vlm_tube=[(100.0, frame, None)],
+            )
+            time.sleep(0.35)
+        finally:
+            da_mod.threading.Timer = orig_timer
+        assert len(em_late) == 1 and em_late[0]["level"] == "alarm", f"Late upgrade failed: {em_late}"
+        assert len(sent_tg) == 1 and "Gec gelen onay" in sent_tg[0][2]["reason"]
+    finally:
+        da_mod.send_telegram_alert_async = orig_send
+        da_mod.POST_TRIGGER_WAIT_SEC = orig_post_wait
+
+
 def run_all() -> None:
     tests = [
         test_open_bag_drop_fires_and_respects_vetoes,
@@ -548,6 +654,7 @@ def run_all() -> None:
         test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto,
         test_dynamic_kvkk_head_tracking_follows_moving_person,
         test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf,
+        test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade,
     ]
     for fn in tests:
         fn()

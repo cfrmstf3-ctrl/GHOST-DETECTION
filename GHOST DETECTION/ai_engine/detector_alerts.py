@@ -557,8 +557,27 @@ class DetectorAlertDispatchMixin:
         if waits and camera is not None and alert.get("before") is None:  # it forgets its pictures after seven seconds
             alert["before"] = camera.snapshot_ring_buffer_before(alert["at"], float(self.config.clip_pre_seconds))
         turn, sent = threading.Lock(), []  # the id of the alert once it is out, "" when it was dropped
+        emitted_ref: List[Dict[str, Any]] = []
+        limit_ref: List[threading.Timer] = []
+        _STRONG_LOCAL_TRIGGERS = {
+            "pose_rule",
+            "bag_rule",
+            "pose_rule+temporal",
+            "bag_rule+temporal",
+            "bag_persistent",
+            "pose_persistent",
+            "multimodal",
+            "visual_sustained",
+            "visual_sustained+temporal",
+        }
 
         def _go_on(vec: Optional[np.ndarray] = None, answered: bool = False, vlm_res: Optional[Dict[str, Any]] = None) -> None:
+            if answered and limit_ref:
+                try:
+                    limit_ref[0].cancel()
+                except Exception:
+                    pass
+            late_upgrade_ev: Optional[Dict[str, Any]] = None
             with turn:  # the answer and the end of the waiting time may come together
                 if not sent:
                     level = alert["level"]
@@ -573,9 +592,34 @@ class DetectorAlertDispatchMixin:
                             if isinstance(cf, dict):
                                 cf["vlm_verdict"] = str(vlm_res.get("verdict", ""))
                                 cf["vlm_conf"] = float(vlm_res.get("confidence") or 0.0)
-                    if level != alert["level"] and self._camera_alert_times.get(cam) == reserved:
+                        else:
+                            vlm_err = str(vlm_res.get("reason") or "unavailable")
+                            self._logger.warning("Bulut VLM cevap vermedi (%s): yerel kararla devam ediliyor (%s, %s)", vlm_err, cam, trigger)
+                            # When Cloud VLM is offline / quota-limited (e.g. HTTP 429), promote strong local thefts
+                            # so real alerts shown in the panel still reach Telegram instead of staying silent.
+                            if level == "suspect" and (
+                                float(alert.get("confidence") or 0.0) >= 0.75
+                                or int(alert.get("episode_num") or 1) >= 2
+                                or trigger in _STRONG_LOCAL_TRIGGERS
+                            ):
+                                level = "alarm"
+                    elif level == "suspect" and use_cloud_vlm and vlm_res is None and not answered:
+                        # Wait-limit timer fired before VLM replied (slow network / 2-stage escalation)
+                        self._logger.warning("Bulut VLM zaman asimina ugradi: yerel kararla devam ediliyor (%s, %s)", cam, trigger)
+                        if (
+                            float(alert.get("confidence") or 0.0) >= 0.78
+                            or int(alert.get("episode_num") or 1) >= 2
+                            or trigger in _STRONG_LOCAL_TRIGGERS
+                        ):
+                            level = "alarm"
+                    if level != alert["level"] and reserved is not None and self._camera_alert_times.get(cam) == reserved:
                         before = paced or (float("-inf"), float("-inf"))
-                        self._camera_alert_times[cam] = before if level is None else (reserved[0], before[1])
+                        if level is None:
+                            self._camera_alert_times[cam] = before
+                        elif level == "alarm":
+                            self._camera_alert_times[cam] = (reserved[0], max(reserved[0], before[1]))
+                        else:
+                            self._camera_alert_times[cam] = (reserved[0], before[1])
                     if level is None:
                         sent.append("")
                         dropped_by_vlm = bool(use_cloud_vlm and vlm_res and vlm_res.get("available"))
@@ -596,13 +640,53 @@ class DetectorAlertDispatchMixin:
                         self._logger.info("Uyari gonderilmedi (%s): %s, %s", skip_src, cam, trigger)
                         return
                     alert["level"] = level
-                    sent.append(str(self._emit_alert(**alert).get("id", "")))
+                    ev_out = self._emit_alert(**alert)
+                    emitted_ref.append(ev_out)
+                    sent.append(str(ev_out.get("id", "")))
                     memory.expect(sent[0], cam)
+                else:
+                    # Late VLM confirmation after wait timer: retroactively upgrade suspect -> alarm & send Telegram!
+                    if (
+                        answered
+                        and sent[0]
+                        and emitted_ref
+                        and use_cloud_vlm
+                        and vlm_res is not None
+                        and vlm_res.get("available")
+                        and str(emitted_ref[0].get("level", "")) == "suspect"
+                    ):
+                        from vlm_verifier import apply_vlm_verdict
+                        up_lvl, up_reason = apply_vlm_verdict(
+                            vlm_res, "suspect", trigger, str(emitted_ref[0].get("reason", ""))
+                        )
+                        if up_lvl == "alarm":
+                            emitted_ref[0]["level"] = "alarm"
+                            emitted_ref[0]["reason"] = up_reason
+                            late_upgrade_ev = dict(emitted_ref[0])
                 if answered and sent[0]:
                     try:
                         memory.remember(sent[0], cam, vec)
                     except OSError as exc:
                         self._logger.warning("Hareket izi kaydedilemedi: %s", exc)
+            if late_upgrade_ev is not None:
+                if self.alert_store is not None:
+                    try:
+                        self.alert_store.save_alert(late_upgrade_ev)
+                    except Exception:
+                        pass
+                if self._goes_to_telegram("alarm", str(late_upgrade_ev.get("event_type", "theft"))):
+                    vp_str = str(late_upgrade_ev.get("video_path") or "")
+                    vp_path = Path(vp_str) if vp_str and Path(vp_str).is_file() else None
+                    send_telegram_alert_async(
+                        self.config.telegram_bot_token,
+                        self.config.telegram_chat_id,
+                        late_upgrade_ev,
+                        video_path=vp_path,
+                        logger=self._logger,
+                        ad_footer=self.config.ad_telegram_footer,
+                        reply_markup=build_alert_inline_keyboard(str(late_upgrade_ev.get("id", ""))),
+                    )
+                    self._logger.info("Geciken VLM onayi ile Telegram alarmi gonderildi: id=%s", late_upgrade_ev.get("id", ""))
 
         def _ask() -> None:
             vec: Optional[np.ndarray] = None
@@ -637,15 +721,20 @@ class DetectorAlertDispatchMixin:
 
         if waits:
             base_trace_wait = _trace_wait_sec()
-            wait_limit = max(base_trace_wait, 12.0) if use_cloud_vlm else base_trace_wait
+            wait_limit = max(base_trace_wait, 18.0) if use_cloud_vlm else base_trace_wait
             self._alarm_wait_until = time.time() + wait_limit
             limit = threading.Timer(wait_limit, _go_on)
             limit.daemon = True
+            limit_ref.append(limit)
             limit.start()
         else:
             _go_on()
         if self._async_temporal:
-            self._temporal_worker.submit_first(_ask)
+            if use_cloud_vlm:
+                # Run Cloud VLM alert verification on its own thread so slow CPU R(2+1)D jobs never stall Telegram alarms
+                threading.Thread(target=_ask, name=f"vlm-alert-{state.track_id}", daemon=True).start()
+            else:
+                self._temporal_worker.submit_first(_ask)
         else:  # measuring tools
             _ask()
 
@@ -1160,6 +1249,16 @@ class DetectorAlertDispatchMixin:
                     "Bu kameradan kısa sürede çok sayıda kesin olmayan olay geldi. Bir süre bunların 2 dakikada yalnız biri "
                     "gönderilecek; hepsi Olaylar sayfasında. 🚨 kesin alarmlar her zaman gelir."
                 )
+        if not to_telegram and event_type != "camera_tamper":
+            if not (self.config.telegram_bot_token and self.config.telegram_chat_id):
+                tg_skip = "token/chat_id eksik"
+            elif time.time() < self._telegram_muted_until:
+                tg_skip = "telegram sessizde"
+            elif level != "alarm" and not self.config.notify_suspects:
+                tg_skip = "level=suspect (notify_suspects=False)"
+            else:
+                tg_skip = "supheli bildirim kotasi"
+            self._logger.info("Telegram bildirimi atlandi (id=%s, %s)", alert_id, tg_skip)
 
         def _send_telegram(clip: Optional[Path]) -> None:
             """The short clip is ready ~2 s after the alert and already dynamically head-blurred by ClipRecorderQueue."""

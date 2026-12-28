@@ -71,14 +71,15 @@ def dpapi_protect(plaintext: str) -> str:
     buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
     out_blob = _DATA_BLOB()
-    # Flags = 0x1 (CRYPTPROTECT_UI_FORBIDDEN); bound to current Windows user by default
+    # Flags = 0x5 (CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE):
+    # Readable by both LocalSystem Windows Service and interactive desktop user on this store PC.
     ok = crypt32.CryptProtectData(
         ctypes.byref(in_blob),
         "GhostDetectionSecret",
         None,
         None,
         None,
-        0x1,
+        0x5,
         ctypes.byref(out_blob),
     )
     if not ok:
