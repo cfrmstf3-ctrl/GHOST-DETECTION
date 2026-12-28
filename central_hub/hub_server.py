@@ -183,7 +183,7 @@ def _call_gemini_model(
     txt = ""
     if cands and isinstance(cands[0], dict):
         p_list = ((cands[0].get("content") or {}).get("parts")) or []
-        txt = "".join(str(p.get("text") or "") for p in p_list if isinstance(p, dict))
+        txt = "".join(str(p.get("text") or "") for p in p_list if isinstance(p, dict) and not p.get("thought"))
     parsed = _parse_json_loose(txt)
     if not parsed:
         return {"ok": False, "error": "gemini_parse_failed", "transient": False}
@@ -197,12 +197,16 @@ def _call_gemini_model(
 
 
 def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borderline: bool, distant_cctv: bool) -> Dict[str, Any]:
-    """2-stage Gemini Vision with automatic 503 High-Demand fallback chain."""
+    """2-stage Gemini Vision with live-verified 503 fallback & real Stage-2 Pro reasoning chain.
+
+    Stage-1 fast chain: gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3-flash-preview
+    Stage-2 expert chain: gemini-3-flash-preview -> gemini-3.5-flash-lite (thinkingBudget=512)
+    """
     lite_primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-    pro_primary = os.environ.get("GEMINI_PRO_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+    pro_primary = os.environ.get("GEMINI_PRO_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview"
 
     stage1_chain: List[str] = []
-    for m in (lite_primary, "gemini-2.5-flash-lite", "gemini-2.5-flash"):
+    for m in (lite_primary, "gemini-3.1-flash-lite", "gemini-3-flash-preview"):
         if m and m not in stage1_chain:
             stage1_chain.append(m)
 
@@ -220,25 +224,29 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
         v == "uncertain"
         or (v == "theft" and c < (0.85 if distant_cctv else 0.80))
         or (v == "normal" and c < (0.88 if distant_cctv else 0.82))
-        or (escalate_borderline and v == "normal" and c < (0.90 if distant_cctv else 0.85))
+        or (escalate_borderline and v == "normal" and c < (0.91 if distant_cctv else 0.85))
     )
     if should_esc:
         s2_note = (
-            "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it)."
+            "Second-pass distant ceiling CCTV expert review: carefully compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up (including any thin cyan->yellow hand trajectory arrows) across all timestamps from start to finish. Check whether a store item was taken from the shelf/rack and visibly concealed inside a pocket, jacket, coat, waistband, or personal bag before walking away. Still avoid false alarms on empty-handed browsing."
             if distant_cctv
             else "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping."
         )
-        stage2_chain: List[str] = []
-        for m in (pro_primary, "gemini-2.5-flash"):
-            if m and m != s1["provider"] and m not in stage2_chain:
-                stage2_chain.append(m)
-        for m in stage2_chain:
-            tb = 0 if ("2.5-flash" in m or "3.5-flash" in m) else None
-            s2 = _call_gemini_model(frames_b64, context_note, m, extra_instruction=s2_note, timeout_sec=7.5, thinking_budget=tb)
+        stage2_specs: List[Tuple[str, Optional[int]]] = []
+        if pro_primary and pro_primary != s1["provider"]:
+            stage2_specs.append((pro_primary, None))
+        if "gemini-3-flash-preview" != pro_primary and "gemini-3-flash-preview" != s1["provider"]:
+            stage2_specs.append(("gemini-3-flash-preview", None))
+        # Guaranteed reasoning fallback using 512-token thinking budget on Flash-Lite
+        stage2_specs.append((lite_primary, 512))
+
+        for m, tb in stage2_specs:
+            s2 = _call_gemini_model(frames_b64, context_note, m, extra_instruction=s2_note, timeout_sec=8.5, thinking_budget=tb)
             if s2.get("ok"):
-                return {**s2, "provider": f"{s1['provider']}->{m}", "escalated": True}
+                lbl = f"{m}[think]" if tb else m
+                return {**s2, "provider": f"{s1['provider']}->{lbl}", "escalated": True}
             if not s2.get("transient"):
-                break
+                continue
     return {**s1, "escalated": False}
 
 
@@ -483,8 +491,8 @@ def make_handler(ctx: HubContext):
                     "ok": True,
                     "ready": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
                     "provider": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-                    "fallback_provider": "gemini-2.5-flash-lite",
-                    "escalation_provider": os.environ.get("GEMINI_PRO_MODEL", "gemini-3.5-flash"),
+                    "fallback_provider": "gemini-3.1-flash-lite",
+                    "escalation_provider": os.environ.get("GEMINI_PRO_MODEL", "gemini-3-flash-preview"),
                     "auth_enforced": True,
                     "persistent_sqlite_quota": True,
                     "daily_quota_paid": int(os.environ.get("VLM_DAILY_QUOTA_PAID", "250")),
@@ -735,7 +743,9 @@ def make_handler(ctx: HubContext):
                 trigger = str(body.get("trigger") or "unknown")[:48]
                 cam = str(body.get("camera_name") or "Kamera")[:48]
                 esc_border = bool(body.get("escalate_borderline"))
-                distant_cctv = bool(body.get("distant_cctv") or trigger in ("overhead_conceal", "shelf_delta_conceal"))
+                distant_cctv = bool(body.get("distant_cctv") or trigger in ("overhead_conceal", "shelf_delta_conceal", "departure_final_check"))
+                has_traj = bool(body.get("has_trajectory"))
+                traj_hint = " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." if has_traj else ""
                 extra = ""
                 if trigger == "team_handoff":
                     extra = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag."
@@ -743,10 +753,12 @@ def make_handler(ctx: HubContext):
                     extra = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag."
                 elif trigger == "shelf_sweep":
                     extra = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat."
+                elif trigger == "departure_final_check":
+                    extra = f" | FULL-ARC DEPARTURE CHECK: This distant shopper interacted with a shelf and is now leaving the aisle. Review earliest frames (#1-#3 at shelf) vs latest frames (#6-#8 departing) to see if an item taken from the shelf disappeared into a pocket, coat, waistband, or personal bag.{traj_hint}"
                 elif trigger == "shelf_delta_conceal":
-                    extra = " | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing with empty hands. Check left 'RAF' panel + right 'HD YAKIN' close-up to confirm if a store item was concealed into pocket, coat, or bag."
+                    extra = f" | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing with empty hands. Check left 'RAF' panel + right 'HD YAKIN' close-up to confirm if a store item was concealed into pocket, coat, or bag.{traj_hint}"
                 elif distant_cctv:
-                    extra = " | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK)."
+                    extra = f" | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK).{traj_hint}"
 
                 context_note = f"trigger={trigger}, camera={cam}, frames={len(frames)}{extra}"
                 out = ctx.vlm_caller(frames, context_note, esc_border, distant_cctv)

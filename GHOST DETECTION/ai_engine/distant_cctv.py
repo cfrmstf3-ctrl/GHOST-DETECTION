@@ -22,6 +22,11 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import json
+import os
+import re
+import threading
+import time
 from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import cv2
@@ -164,11 +169,15 @@ class MotionAdaptiveZoomer:
                         continue
                     # Prioritize smaller people with weak wrist visibility
                     prio = (1.0 - wrist_c) * 1.4 + (small_height_frac - bh_f) * 2.0
+                    # Tighter native-HD crop on tiny (<14% height) shoppers -> +1.4x effective optical zoom!
+                    tight = bh_f < 0.14
                     crop_r = _clamp_norm_crop(
                         0.5 * (nr[0] + nr[2]),
                         0.5 * (nr[1] + nr[3]),
-                        max(bw_f * 3.2, bh_f * 1.7),
-                        max(bh_f * 2.4, 0.24),
+                        max(bw_f * (2.6 if tight else 3.2), bh_f * (1.4 if tight else 1.7)),
+                        max(bh_f * (2.1 if tight else 2.4), 0.18 if tight else 0.24),
+                        min_w=0.13 if tight else 0.18,
+                        min_h=0.18 if tight else 0.24,
                     )
                     small_people.append((prio, crop_r))
 
@@ -204,11 +213,14 @@ class MotionAdaptiveZoomer:
             # Prefer mid/upper aisle movers (distant background CCTV region)
             cy = 0.5 * (nr[1] + nr[3])
             depth_bonus = 1.25 if cy < 0.72 else 0.85
+            tiny_blob = (nr[3] - nr[1]) < 0.14
             crop_r = _clamp_norm_crop(
                 0.5 * (nr[0] + nr[2]),
                 cy,
-                max((nr[2] - nr[0]) * 3.0, 0.22),
-                max((nr[3] - nr[1]) * 2.8, 0.28),
+                max((nr[2] - nr[0]) * 2.6, 0.15 if tiny_blob else 0.22),
+                max((nr[3] - nr[1]) * 2.4, 0.20 if tiny_blob else 0.28),
+                min_w=0.13 if tiny_blob else 0.18,
+                min_h=0.18 if tiny_blob else 0.24,
             )
             motion_candidates.append((depth_bonus * (1.0 + area_frac * 20.0), crop_r))
 
@@ -736,3 +748,166 @@ class ShelfDeltaDetector:
         stale = [k for k, v in self._visits.items() if (now - v.last_inside_ts) > ttl_sec]
         for k in stale:
             self._visits.pop(k, None)
+
+
+def should_trigger_departure_check(
+    *,
+    bbox: BBox,
+    frame_shape: Tuple[int, int],
+    now: float,
+    first_seen: float,
+    last_vlm_rescue_ts: float,
+    had_shelf_interaction: bool,
+    departure_vlm_checked: bool,
+    vlm_tube_len: int,
+    shelf_reach_ts: float,
+    path: Optional[Sequence[Any]] = None,
+) -> bool:
+    """Upgrade #2: End-of-Dwell / Departure Final VLM Check for distant shoppers.
+
+    Catches thefts where an early check happened while the shopper still held the item openly,
+    and they pocketed/concealed it 3-6 seconds later right before walking out of the aisle.
+    """
+    if not had_shelf_interaction or departure_vlm_checked or vlm_tube_len < 6:
+        return False
+    if (now - first_seen) < 2.6:
+        return False
+    if last_vlm_rescue_ts > 0.0 and (now - last_vlm_rescue_ts) < 3.4:
+        return False
+    fh, fw = max(1, int(frame_shape[0])), max(1, int(frame_shape[1]))
+    x1, y1, x2, y2 = bbox
+    bw = float(max(1, x2 - x1))
+    near_border = (x1 < 0.08 * fw) or (x2 > 0.92 * fw) or (y2 > 0.93 * fh) or (y1 < 0.04 * fh)
+    if near_border and (now - max(first_seen, shelf_reach_ts if shelf_reach_ts > 0 else first_seen)) >= 2.2:
+        return True
+    if path and len(path) >= 4:
+        t0, b0 = path[0]
+        cx0 = 0.5 * (float(b0[0]) + float(b0[2])) * fw
+        cy0 = 0.5 * (float(b0[1]) + float(b0[3])) * fh
+        cx1 = 0.5 * (x1 + x2)
+        cy1 = 0.5 * (y1 + y2)
+        if (now - float(t0)) >= 3.2 and float(np.hypot(cx1 - cx0, cy1 - cy0)) >= max(1.35 * bw, 0.09 * fw):
+            return True
+    return False
+
+
+# Upgrade #3: Dual RTSP Stream Support (Sub-Stream Live Tracking -> On-Demand 1080p/4K Main-Stream HD Frame)
+
+def infer_rtsp_mainstream_url(source: str) -> Optional[str]:
+    """Infer the 1080p/4K Main-Stream RTSP URL from a known NVR Sub-Stream URL (Hikvision, Dahua, Tapo, Uniview, XMeye)."""
+    src = str(source or "").strip()
+    if not src.lower().startswith("rtsp://"):
+        return None
+
+    raw_map = os.environ.get("GHOST_MAINSTREAM_MAP", "").strip()
+    if raw_map:
+        try:
+            mp = json.loads(raw_map)
+            if isinstance(mp, dict) and src in mp and str(mp[src]).lower().startswith("rtsp://"):
+                return str(mp[src]).strip()
+        except Exception:
+            pass
+
+    # Hikvision: /Streaming/Channels/102 -> /Streaming/Channels/101
+    m_hik = re.sub(r"(/Streaming/Channels/\d+)02(\b|\?|$)", r"\g<1>01\2", src, flags=re.IGNORECASE)
+    if m_hik != src:
+        return m_hik
+    # Dahua / Amcrest: subtype=1 -> subtype=0
+    m_dah = re.sub(r"([?&]subtype=)1(\b|&|$)", r"\g<1>0\2", src, flags=re.IGNORECASE)
+    if m_dah != src:
+        return m_dah
+    # TP-Link Tapo / Vigi / Reolink: /stream2 -> /stream1 or h264Preview_01_sub -> _main
+    m_tapo = re.sub(r"/stream2(\b|\?|$)", r"/stream1\1", src, flags=re.IGNORECASE)
+    if m_tapo != src:
+        return m_tapo
+    m_reo = re.sub(r"_sub(\b|\.)", r"_main\1", src, flags=re.IGNORECASE)
+    if m_reo != src:
+        return m_reo
+    # Generic: stream=1 -> stream=0 or /sub -> /main
+    m_gen = re.sub(r"([?&]stream=)1(\b|&|$)", r"\g<1>0\2", src, flags=re.IGNORECASE)
+    if m_gen != src:
+        return m_gen
+    m_sub = re.sub(r"/sub(\b|\?|$)", r"/main\1", src, flags=re.IGNORECASE)
+    if m_sub != src:
+        return m_sub
+    return None
+
+
+class MainStreamHDGrabber:
+    """On-demand 1080p/4K RTSP Main-Stream snapshot grabber for distant VLM confirmations."""
+
+    def __init__(self, cache_ttl_sec: float = 2.5, timeout_ms: int = 1800) -> None:
+        self.cache_ttl_sec = float(cache_ttl_sec)
+        self.timeout_ms = int(timeout_ms)
+        self._lock = threading.Lock()
+        self._cache: Dict[str, Tuple[float, np.ndarray]] = {}
+
+    def grab_frame(self, sub_source: str) -> Optional[np.ndarray]:
+        main_url = infer_rtsp_mainstream_url(sub_source)
+        if not main_url:
+            return None
+        now = time.time()
+        with self._lock:
+            hit = self._cache.get(main_url)
+            if hit is not None and (now - hit[0]) <= self.cache_ttl_sec:
+                return hit[1].copy()
+
+        params: List[int] = []
+        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), self.timeout_ms]
+        if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), self.timeout_ms]
+        cap = None
+        frame = None
+        try:
+            ffmpeg_api = getattr(cv2, "CAP_FFMPEG", 1900)
+            cap = cv2.VideoCapture(main_url, ffmpeg_api, params) if params else cv2.VideoCapture(main_url, ffmpeg_api)
+            if cap and cap.isOpened():
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                for _ in range(3):
+                    ok, img = cap.read()
+                    if ok and img is not None and img.size > 0:
+                        frame = img
+                        break
+        except Exception:
+            frame = None
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+        if frame is not None and frame.size > 0:
+            with self._lock:
+                self._cache[main_url] = (time.time(), frame)
+            return frame.copy()
+        return None
+
+    def grab_hd_person_and_context(
+        self,
+        sub_source: str,
+        norm_bbox: NormRect,
+        *,
+        blur_face: bool = True,
+    ) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+        """Grab a crisp 1080p/4K main-stream frame and slice both person crop + wide shelf context."""
+        hd = self.grab_frame(sub_source)
+        if hd is None or hd.size == 0:
+            return None
+        rh, rw = hd.shape[:2]
+        x1 = max(0, int(norm_bbox[0] * rw))
+        y1 = max(0, int(norm_bbox[1] * rh))
+        x2 = min(rw, int(norm_bbox[2] * rw))
+        y2 = min(rh, int(norm_bbox[3] * rh))
+        if (x2 - x1) < 16 or (y2 - y1) < 16:
+            return None
+        bw, bh = x2 - x1, y2 - y1
+        ex1, ey1 = max(0, x1 - bw // 2), max(0, y1 - bh // 3)
+        ex2, ey2 = min(rw, x2 + bw // 2), min(rh, y2 + bh // 3)
+        pcrop = hd[ey1:ey2, ex1:ex2].copy()
+        if max(pcrop.shape[:2]) > 512:
+            sc = 512.0 / float(max(pcrop.shape[:2]))
+            pcrop = cv2.resize(pcrop, (max(16, int(pcrop.shape[1] * sc)), max(16, int(pcrop.shape[0] * sc))), interpolation=cv2.INTER_AREA)
+        ctx = build_distant_context_crop(hd, (x1, y1, x2, y2), blur_face=blur_face, max_side=400)
+        return pcrop, ctx

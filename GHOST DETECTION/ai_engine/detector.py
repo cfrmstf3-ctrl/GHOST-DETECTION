@@ -264,7 +264,7 @@ class ShopliftingDetector:
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
-        from distant_cctv import MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
+        from distant_cctv import MainStreamHDGrabber, MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
         from enterprise_scale import PriorityCameraScheduler
         from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
@@ -277,6 +277,7 @@ class ShopliftingDetector:
         self.motion_zoomer = MotionAdaptiveZoomer()
         self.overhead_monitor = OverheadBehaviorMonitor()
         self.shelf_delta = ShelfDeltaDetector()
+        self.mainstream_grabber = MainStreamHDGrabber()
         self.cam_scheduler = PriorityCameraScheduler()
         self._visitors_day_key: str = ""
         self._seen_visitors_today: set[Tuple[str, int]] = set()
@@ -3431,8 +3432,8 @@ class ShopliftingDetector:
                                 fy2 = min(1.0, max(pts_y) + pad_r)
                                 if (fx2 - fx1) >= 0.18 and (fy2 - fy1) >= 0.18:
                                     focus_rel = (fx1, fy1, fx2, fy2)
-                            # Upgrade #3: For distant shoppers (<28% height), also attach a wide KVKK-safe
-                            # aisle/shelf context crop so Cloud VLM sees shelf + shopper side-by-side.
+                            # Upgrade #1 + #3: For distant shoppers (<28% height), attach wide KVKK-safe
+                            # aisle/shelf context crop + Set-of-Mark wrist motion trajectory trails.
                             is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.28
                             if is_distant_vlm:
                                 from distant_cctv import build_distant_context_crop
@@ -3449,7 +3450,25 @@ class ShopliftingDetector:
                                     blur_face=bool(getattr(self.config, "kvkk_blur_faces", True)),
                                     max_side=384,
                                 )
-                                state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop))
+                                tl = getattr(state, "vlm_hand_trail_l", None)
+                                tr = getattr(state, "vlm_hand_trail_r", None)
+                                if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                                    if tl is not None and float(kcf_f[KP_L_WRIST]) >= 0.24:
+                                        lx_r = (float(kps_f[KP_L_WRIST][0]) * sx_hi - hx1) / cw_hi
+                                        ly_r = (float(kps_f[KP_L_WRIST][1]) * sy_hi - hy1) / ch_hi
+                                        if 0.0 <= lx_r <= 1.0 and 0.24 <= ly_r <= 1.0:
+                                            tl.append((round(lx_r, 3), round(ly_r, 3)))
+                                    if tr is not None and float(kcf_f[KP_R_WRIST]) >= 0.24:
+                                        rx_r = (float(kps_f[KP_R_WRIST][0]) * sx_hi - hx1) / cw_hi
+                                        ry_r = (float(kps_f[KP_R_WRIST][1]) * sy_hi - hy1) / ch_hi
+                                        if 0.0 <= rx_r <= 1.0 and 0.24 <= ry_r <= 1.0:
+                                            tr.append((round(rx_r, 3), round(ry_r, 3)))
+                                trail_snap: Optional[Dict[str, List[Tuple[float, float]]]] = None
+                                l_pts = list(tl)[-6:] if tl is not None else []
+                                r_pts = list(tr)[-6:] if tr is not None else []
+                                if len(l_pts) >= 2 or len(r_pts) >= 2:
+                                    trail_snap = {"L": l_pts, "R": r_pts}
+                                state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap))
                             else:
                                 state.vlm_tube.append((float(now), vcrop, focus_rel))
                             state.last_vlm_sample_ts = now
@@ -4131,6 +4150,41 @@ class ShopliftingDetector:
                     shelf_delta_triggered = True
                     alert_feats["shelf_delta_frac"] = float(sd_frac)
 
+            # Mark shelf/aisle interaction so Departure Final VLM Check can catch delayed concealments
+            if (
+                not in_cashier_roi
+                and not on_phone
+                and (
+                    out.get("state") == "DISARDAN"
+                    or wrist_in_shelf
+                    or near_shelf_roi
+                    or overhead_triggered
+                    or shelf_delta_triggered
+                    or float(s_score) >= 0.36
+                )
+            ):
+                state.had_shelf_interaction = True
+
+            # Upgrade #2: End-of-Dwell / Departure Final VLM Rescue for distant shoppers
+            departure_triggered = False
+            if is_distant_person and self.config.vlm_check_enabled and not is_alert and not chest_only and not in_cashier_roi:
+                from distant_cctv import should_trigger_departure_check
+
+                if should_trigger_departure_check(
+                    bbox=bbox,
+                    frame_shape=(fh, fw),
+                    now=now,
+                    first_seen=float(state.first_seen),
+                    last_vlm_rescue_ts=float(state.last_vlm_rescue_ts),
+                    had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
+                    departure_vlm_checked=bool(getattr(state, "departure_vlm_checked", False)),
+                    vlm_tube_len=len(state.vlm_tube),
+                    shelf_reach_ts=float(state.shelf_reach_ts),
+                    path=state.path,
+                ):
+                    departure_triggered = True
+                    state.departure_vlm_checked = True
+
             # Pin the earliest shelf-grab frame (up to 14s) so Gemini always sees BEFORE (grab) + AFTER (conceal)
             if (
                 self.config.vlm_check_enabled
@@ -4267,7 +4321,8 @@ class ShopliftingDetector:
                 and not placing_block(dec_in)
                 and len(state.vlm_tube) >= (4 if (overhead_triggered or shelf_delta_triggered) else (5 if shelf_reach_conceal else 6))
                 and (
-                    overhead_triggered
+                    departure_triggered
+                    or overhead_triggered
                     or shelf_delta_triggered
                     or shelf_reach_conceal
                     or state.persistent.doubt
@@ -4280,16 +4335,21 @@ class ShopliftingDetector:
                 )
             ):
                 rescue_trig = (
-                    "shelf_delta_conceal"
-                    if shelf_delta_triggered
+                    "departure_final_check"
+                    if departure_triggered
                     else (
-                        "overhead_conceal"
-                        if overhead_triggered
-                        else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                        "shelf_delta_conceal"
+                        if shelf_delta_triggered
+                        else (
+                            "overhead_conceal"
+                            if overhead_triggered
+                            else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                        )
                     )
                 )
                 high_prio = bool(
-                    shelf_delta_triggered
+                    departure_triggered
+                    or shelf_delta_triggered
                     or overhead_triggered
                     or shelf_reach_conceal
                     or inserted_now
@@ -4317,7 +4377,8 @@ class ShopliftingDetector:
                     camera_name=self._active_camera_name or self.config.camera_name,
                     trigger_kind=rescue_trig,
                     escalate_borderline=high_prio,
-                    distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered),
+                    distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
+                    min_gap_sec=(3.4 if departure_triggered else 5.0),
                 )
 
         # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---
@@ -4797,8 +4858,9 @@ class ShopliftingDetector:
         escalate_borderline: bool = False,
         custom_prefix: str = "",
         distant_cctv: bool = False,
+        min_gap_sec: float = 5.0,
     ) -> None:
-        """Silently asks Cloud VLM (Gemini 3.5 Flash-Lite -> Flash) about mid-confidence local cues.
+        """Silently asks Cloud VLM (2-stage Gemini with Pro reasoning) about mid-confidence local cues.
 
         Parallel per-track lock allows up to 4 simultaneous shoppers on the same camera to be
         verified concurrently without blocking Thief #2 behind Thief #1.
@@ -4806,7 +4868,7 @@ class ShopliftingDetector:
         tid = int(state.track_id)
         if now < state.last_vlm_rescue_ts:
             state.last_vlm_rescue_ts = -1e9
-        if now - state.last_vlm_rescue_ts < 5.0:
+        if now - state.last_vlm_rescue_ts < float(min_gap_sec):
             return
         if now - max(state.last_alert_time, state.last_alarm_time) < max(15.0, float(self.config.cooldown_seconds)):
             return
@@ -4841,8 +4903,31 @@ class ShopliftingDetector:
 
         def _worker() -> None:
             try:
+                eff_frames = list(vlm_frames)
+                # Upgrade #3: On low-res RTSP Sub-Stream cameras, grab 1 crisp 1080p/4K Main-Stream HD keyframe on demand
+                ms_grab = getattr(self, "mainstream_grabber", None)
+                cam_src = str(getattr(cam_ref, "source", "") or "")
+                if (
+                    distant_cctv
+                    and ms_grab is not None
+                    and cam_src.lower().startswith("rtsp://")
+                    and frame_copy.shape[1] <= 720
+                ):
+                    fh_f, fw_f = max(1, frame_copy.shape[0]), max(1, frame_copy.shape[1])
+                    nb = (
+                        bbox[0] / float(fw_f),
+                        bbox[1] / float(fh_f),
+                        bbox[2] / float(fw_f),
+                        bbox[3] / float(fh_f),
+                    )
+                    hd_pair = ms_grab.grab_hd_person_and_context(
+                        cam_src, nb, blur_face=bool(getattr(self.config, "kvkk_blur_faces", True))
+                    )
+                    if hd_pair is not None:
+                        eff_frames.append((float(now) + 0.15, hd_pair[0], None, hd_pair[1], None))
+
                 res = self.vlm_verifier.verify(
-                    vlm_frames,
+                    eff_frames,
                     trigger=trigger_kind,
                     camera_name=camera_name,
                     blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),

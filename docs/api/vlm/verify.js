@@ -210,7 +210,7 @@ async function callGeminiModel(framesB64, contextNote, model, extraInstruction =
     data.candidates[0] &&
     data.candidates[0].content &&
     data.candidates[0].content.parts &&
-    data.candidates[0].content.parts.map((p) => p.text || "").join("");
+    data.candidates[0].content.parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
   const parsed = parseJsonLoose(text);
   if (!parsed) return { ok: false, error: "gemini_parse_failed", transient: false };
   return {
@@ -229,15 +229,15 @@ function shouldEscalateToPro(stage1, escalateBorderline, distantCctv = false) {
   if (v === "uncertain") return true;
   if (v === "theft" && c < (distantCctv ? 0.85 : 0.80)) return true;
   if (v === "normal" && c < (distantCctv ? 0.88 : 0.82)) return true;
-  if (escalateBorderline && v === "normal" && c < (distantCctv ? 0.90 : 0.85)) return true;
+  if (escalateBorderline && v === "normal" && c < (distantCctv ? 0.91 : 0.85)) return true;
   return false;
 }
 
 async function callGemini(framesB64, contextNote, escalateBorderline = false, distantCctv = false) {
   const liteModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-  const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3.5-flash").trim();
+  const proModel = String(process.env.GEMINI_PRO_MODEL || "gemini-3-flash-preview").trim();
 
-  const stage1Chain = Array.from(new Set([liteModel, "gemini-2.5-flash-lite", "gemini-2.5-flash"].filter(Boolean)));
+  const stage1Chain = Array.from(new Set([liteModel, "gemini-3.1-flash-lite", "gemini-3-flash-preview"].filter(Boolean)));
   let stage1 = { ok: false, error: "no_models" };
   for (const m of stage1Chain) {
     stage1 = await callGeminiModel(framesB64, contextNote, m, "", 5500, null);
@@ -247,22 +247,24 @@ async function callGemini(framesB64, contextNote, escalateBorderline = false, di
 
   if (shouldEscalateToPro(stage1, escalateBorderline, distantCctv)) {
     const stage2Note = distantCctv
-      ? "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it); otherwise choose 'normal', 'placing_back', 'own_item', or 'uncertain'."
+      ? "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up (including any thin cyan->yellow hand trajectory arrows) across timestamps. Confirm 'theft' ONLY if you see the tracked shopper (green box) take a store product from a shelf/rack and conceal it inside a pocket, jacket, coat, waistband, or personal bag (or consume it); otherwise choose 'normal', 'placing_back', 'own_item', or 'uncertain'."
       : "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for fast sleight-of-hand pocket, coat, waistband, or bag concealment vs normal shopping.";
-    const stage2Chain = Array.from(new Set([proModel, "gemini-2.5-flash"].filter((m) => m && m !== stage1.provider)));
-    for (const m of stage2Chain) {
+    const stage2Specs = [];
+    if (proModel && proModel !== stage1.provider) stage2Specs.push([proModel, null]);
+    if ("gemini-3-flash-preview" !== proModel && "gemini-3-flash-preview" !== stage1.provider) stage2Specs.push(["gemini-3-flash-preview", null]);
+    stage2Specs.push([liteModel, 512]);
+    for (const [m, tb] of stage2Specs) {
       try {
-        const stage2 = await callGeminiModel(framesB64, contextNote, m, stage2Note, 5000, 0);
+        const stage2 = await callGeminiModel(framesB64, contextNote, m, stage2Note, 5500, tb);
         if (stage2.ok) {
           return {
             ...stage2,
-            provider: `${stage1.provider}->${m}`,
+            provider: `${stage1.provider}->${tb ? `${m}[think]` : m}`,
             escalated: true,
             stage1_verdict: stage1.verdict,
             stage1_confidence: stage1.confidence,
           };
         }
-        if (!stage2.transient) break;
       } catch {
         // Try next fallback model
       }
@@ -407,7 +409,8 @@ module.exports = async function handler(req, res) {
   const trigger = String(body.trigger || "unknown").slice(0, 48);
   const cam = String(body.camera_name || "Kamera").slice(0, 48);
   const escalateBorderline = Boolean(body.escalate_borderline);
-  const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal");
+  const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal" || trigger === "departure_final_check");
+  const trajHint = body.has_trajectory ? " Thin cyan->yellow arrows on 'HD YAKIN' trace the shopper's wrist/hand movement path over the previous 2 seconds." : "";
   let extraScene = "";
   if (trigger === "team_handoff") {
     extraScene = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag.";
@@ -415,10 +418,12 @@ module.exports = async function handler(req, res) {
     extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
   } else if (trigger === "shelf_sweep") {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  } else if (trigger === "departure_final_check") {
+    extraScene = ` | FULL-ARC DEPARTURE CHECK: This distant shopper interacted with a shelf and is now leaving the aisle. Review earliest frames (#1-#3 at shelf) vs latest frames (#6-#8 departing) to confirm if an item taken from the shelf disappeared into a pocket, coat, waistband, or personal bag.${trajHint}`;
   } else if (trigger === "shelf_delta_conceal") {
-    extraScene = " | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing. Compare left 'RAF' wide panel and right 'HD YAKIN' close-up to confirm if a store item was concealed into a pocket, coat, or personal bag.";
+    extraScene = ` | SHELF-DELTA + DISTANT CCTV CHECK: Shelf pixels visibly changed where this shopper paused before departing. Compare left 'RAF' wide panel and right 'HD YAKIN' close-up to confirm if a store item was concealed into a pocket, coat, or personal bag.${trajHint}`;
   } else if (distantCctv) {
-    extraScene = " | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.";
+    extraScene = ` | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK). Stay conservative on ordinary browsing/walking, and confirm 'theft' only when the shopper clearly takes a store item from the shelf and tucks/conceals it into a pocket, coat, waistband, or personal bag.${trajHint}`;
   }
   const contextNote = `trigger=${trigger}, camera=${cam}, frames=${frames.length}${extraScene}`;
 

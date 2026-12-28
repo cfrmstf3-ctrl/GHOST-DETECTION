@@ -14,13 +14,23 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from distant_cctv import (
+    MainStreamHDGrabber,
     MotionAdaptiveZoomer,
     OverheadBehaviorMonitor,
     ShelfDeltaDetector,
     build_distant_context_crop,
     find_distant_track_bridge,
+    infer_rtsp_mainstream_url,
+    should_trigger_departure_check,
 )
-from vlm_verifier import _compose_vlm_frame, _enhance_distant_crop, _sample_chronological, _sharpness_score
+from vlm_verifier import (
+    _compose_vlm_frame,
+    _draw_trajectory_overlay,
+    _enhance_distant_crop,
+    _sample_chronological,
+    _sharpness_score,
+    _upscale_detail_sr_2x,
+)
 from zone_zoom import AUTO_DISTANT_TILES, has_distant_people
 
 
@@ -256,6 +266,63 @@ class DistantCCTVUpgradesTests(unittest.TestCase):
         hit, frac = sd.check_shopper("Cam1", 7, 13.0, g_after, shopper_departed, ws)
         self.assertTrue(hit)
         self.assertGreater(frac, 0.022)
+
+    def test_super_upgrade_1_4_trajectory_overlay_and_detail_sr_2x(self) -> None:
+        tiny = np.full((90, 54, 3), 42, dtype=np.uint8)
+        cv2.rectangle(tiny, (12, 30), (42, 75), (85, 75, 70), -1)
+        up = _upscale_detail_sr_2x(tiny, 144, 240)
+        self.assertEqual(up.shape[:2], (240, 144))
+        self.assertGreater(float(np.mean(up)), float(np.mean(tiny)))
+
+        # Trajectory arrow drawn below head band must modify lower pixels and leave top head untouched
+        trails = {"L": [(0.15, 0.38), (0.35, 0.48), (0.52, 0.62)]}
+        over = _draw_trajectory_overlay(up, trails)
+        self.assertTrue(np.array_equal(over[:60, :], up[:60, :]))  # KVKK blurred head band untouched
+        self.assertGreater(int(np.count_nonzero(cv2.absdiff(over[65:, :], up[65:, :]))), 40)
+
+    def test_super_upgrade_2_departure_check_and_3_rtsp_mainstream_inference(self) -> None:
+        # Departure triggers when distant shopper who interacted with shelf nears frame border
+        ok_dep = should_trigger_departure_check(
+            bbox=(12, 90, 56, 175),
+            frame_shape=(360, 640),
+            now=16.0,
+            first_seen=10.0,
+            last_vlm_rescue_ts=12.0,
+            had_shelf_interaction=True,
+            departure_vlm_checked=False,
+            vlm_tube_len=8,
+            shelf_reach_ts=11.0,
+        )
+        self.assertTrue(ok_dep)
+        # Never fires twice or without shelf interaction
+        self.assertFalse(
+            should_trigger_departure_check(
+                bbox=(12, 90, 56, 175),
+                frame_shape=(360, 640),
+                now=16.0,
+                first_seen=10.0,
+                last_vlm_rescue_ts=12.0,
+                had_shelf_interaction=False,
+                departure_vlm_checked=False,
+                vlm_tube_len=8,
+                shelf_reach_ts=-1e9,
+            )
+        )
+
+        # Dual RTSP Main-Stream URL inference across major NVR brands
+        self.assertEqual(
+            infer_rtsp_mainstream_url("rtsp://admin:123@192.168.1.10:554/Streaming/Channels/102"),
+            "rtsp://admin:123@192.168.1.10:554/Streaming/Channels/101",
+        )
+        self.assertEqual(
+            infer_rtsp_mainstream_url("rtsp://admin:123@192.168.1.11:554/cam/realmonitor?channel=2&subtype=1"),
+            "rtsp://admin:123@192.168.1.11:554/cam/realmonitor?channel=2&subtype=0",
+        )
+        self.assertEqual(
+            infer_rtsp_mainstream_url("rtsp://user:pw@192.168.1.12:554/stream2"),
+            "rtsp://user:pw@192.168.1.12:554/stream1",
+        )
+        self.assertIsNone(infer_rtsp_mainstream_url("0"))
 
 
 if __name__ == "__main__":
