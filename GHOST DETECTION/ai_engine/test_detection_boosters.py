@@ -229,9 +229,121 @@ def test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm() -> None:
     print("OK test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm")
 
 
+def test_5_garment_and_bag_bulge_detector_with_baseline() -> None:
+    from detection_boosters import GarmentBulgeDetector
+
+    gb = GarmentBulgeDetector(coat_ratio_thr=1.24, bag_ratio_thr=1.28, sustain_frames=3)
+    entry_vf = (1.0, np.zeros((64, 48, 3), dtype=np.uint8), None)
+    # Phase 1: Entry baseline (flat coat: width=100, height=300 -> ratio=0.333)
+    for i in range(4):
+        assert gb.update("Kamera 1", 10, 1.0 + i * 0.4, (100, 40, 200, 340), had_shelf_interaction=False, latest_vlm_frame=entry_vf) is None
+
+    # Normal unchanged shopper after shelf -> NO bulge alert!
+    for i in range(4):
+        assert gb.update("Kamera 1", 10, 4.0 + i * 0.4, (100, 40, 204, 340), had_shelf_interaction=True) is None
+
+    # Bulging coat after shelf (width=130, height=300 -> ratio=0.433 = 1.30x baseline!) sustained 3 frames
+    ev = None
+    for i in range(4):
+        res = gb.update("Kamera 1", 10, 7.0 + i * 0.4, (85, 40, 215, 340), had_shelf_interaction=True)
+        if res is not None:
+            ev = res
+    assert ev is not None and ev.kind == "coat_bulge" and ev.ratio >= 1.24
+    assert ev.baseline_frame is entry_vf, "Expected clean pre-shelf entry frame pinned for Gemini Before/After!"
+
+    # Bag bulge test (backpack expands by +45% after shelf)
+    gb2 = GarmentBulgeDetector(sustain_frames=3)
+    for i in range(3):
+        gb2.update("Kamera 1", 11, 1.0 + i * 0.4, (100, 40, 200, 340), bag_box=(180, 150, 230, 220), had_shelf_interaction=False, latest_vlm_frame=entry_vf)
+    bag_ev = None
+    for i in range(4):
+        res = gb2.update("Kamera 1", 11, 5.0 + i * 0.4, (100, 40, 200, 340), bag_box=(175, 145, 240, 230), had_shelf_interaction=True)
+        if res is not None:
+            bag_ev = res
+    assert bag_ev is not None and bag_ev.kind == "bag_bulge" and bag_ev.ratio >= 1.28
+    print("OK test_5_garment_and_bag_bulge_detector_with_baseline")
+
+
+def test_6_head_scan_counter_surveillance() -> None:
+    from detection_boosters import HeadScanDetector
+
+    hs = HeadScanDetector()
+
+    def _kps_yaw(nose_x: float) -> tuple[np.ndarray, np.ndarray]:
+        k = np.zeros((17, 2), dtype=np.float32)
+        c = np.zeros((17,), dtype=np.float32)
+        k[3], c[3] = (200.0, 100.0), 0.9  # L ear
+        k[4], c[4] = (240.0, 100.0), 0.9  # R ear (mid=220, half=20)
+        k[0], c[0] = (nose_x, 100.0), 0.9  # nose
+        return k, c
+
+    # Looking steadily straight ahead -> NOT scanning
+    for i in range(5):
+        k, c = _kps_yaw(220.0 + (i % 2) * 2.0)
+        scanning, _ = hs.update("Kamera 1", 20, 10.0 + i * 0.3, k, c)
+        assert not scanning
+
+    # Rapid L -> R -> L counter-surveillance scan
+    hit = False
+    for i, nx in enumerate((205.0, 234.0, 206.0, 233.0)):
+        k, c = _kps_yaw(nx)
+        scanning, sweeps = hs.update("Kamera 1", 21, 20.0 + i * 0.5, k, c)
+        if scanning:
+            hit = True
+            assert sweeps >= 2
+    assert hit, "Expected rapid L->R->L head sweeps to trigger HeadScanDetector"
+    print("OK test_6_head_scan_counter_surveillance")
+
+
+def test_7_walkout_detector_and_cashier_clearance() -> None:
+    from detection_boosters import WalkoutAndCheckoutMonitor
+
+    wm = WalkoutAndCheckoutMonitor(cashier_clear_sec=4.0, min_hold_sec=1.2)
+    # A) Bold walk-out thief: holds item 2.0s after shelf dwell & walks to exit edge WITHOUT cashier -> WalkoutEvent!
+    ev, cleared = wm.update(
+        "Kamera 1", 30, 10.0, (520, 80, 635, 390), (400, 640),
+        in_cashier=False, in_exit_zone=False, holding_item=True, hold_sec=2.0, had_shelf_interaction=True,
+    )
+    assert ev is not None and not cleared and ev.exit_edge == "frame_border"
+
+    # B) Paying customer: spends 4.5s at cashier -> checkout_cleared=True -> walking out with item triggers ZERO alert!
+    for i in range(6):
+        _, cleared = wm.update(
+            "Kamera 1", 31, 20.0 + i * 1.0, (250, 80, 360, 360), (400, 640),
+            in_cashier=True, holding_item=True, hold_sec=3.0, had_shelf_interaction=True,
+        )
+    assert cleared is True
+    ev_paid, cleared2 = wm.update(
+        "Kamera 1", 31, 27.0, (530, 80, 638, 395), (400, 640),
+        in_cashier=False, in_exit_zone=True, holding_item=True, hold_sec=6.0, had_shelf_interaction=True,
+    )
+    assert ev_paid is None and cleared2 is True
+    print("OK test_7_walkout_detector_and_cashier_clearance")
+
+
+def test_8_multi_cue_risk_aggregator() -> None:
+    from detection_boosters import ShopliftingRiskAggregator
+
+    ra = ShopliftingRiskAggregator(window_sec=10.0, trigger_risk=0.60, min_distinct_cues=2)
+    # Single noisy cue repeated 5 times NEVER self-triggers!
+    for i in range(5):
+        assert ra.record_and_evaluate("Kamera 1", 40, 10.0 + i * 0.5, ["visual_mid"]) is None
+
+    # 3 orthogonal micro-cues within 10s (head_scan + visual_mid + item_vanish = 0.78) -> fires CorroboratedRiskEvent!
+    assert ra.record_and_evaluate("Kamera 1", 41, 20.0, ["head_scan"]) is None
+    assert ra.record_and_evaluate("Kamera 1", 41, 21.5, ["visual_mid"]) is None
+    ev = ra.record_and_evaluate("Kamera 1", 41, 23.0, ["item_vanish"])
+    assert ev is not None and ev.total_risk >= 0.70 and set(ev.cues) == {"head_scan", "visual_mid", "item_vanish"}
+    print("OK test_8_multi_cue_risk_aggregator")
+
+
 if __name__ == "__main__":
     test_1_post_trigger_frame_merging_and_async_collection()
     test_2_class_agnostic_item_vanish_positive_and_negatives()
     test_3_store_vlm_context_memory_persistence_and_sanitization()
     test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm()
+    test_5_garment_and_bag_bulge_detector_with_baseline()
+    test_6_head_scan_counter_surveillance()
+    test_7_walkout_detector_and_cashier_clearance()
+    test_8_multi_cue_risk_aggregator()
     print("ALL_DETECTION_BOOSTERS_TESTS_PASSED")

@@ -887,6 +887,10 @@ class DetectorPosePipelineMixin:
                 obj_tr = getattr(self, "object_tracker", None)
                 if obj_tr is not None:
                     obj_tr.reset_track(cam_ep_name, tid)
+                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator"):
+                    _rst_obj = getattr(self, _rst_attr, None)
+                    if _rst_obj is not None:
+                        _rst_obj.reset_track(cam_ep_name, tid)
                 state.departure_vlm_checked = False
                 state.pinned_shelf_vlm_frame = None
             alert_trigger = select_trigger(dec_in, state.shop_crop)
@@ -1173,8 +1177,10 @@ class DetectorPosePipelineMixin:
             h_in_l = bool(state.intake.left.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.left.state != "BOS"))
             h_in_r = bool(state.intake.right.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.right.state != "BOS"))
 
-            # --- Persistent Object-in-Hand Tracker (locks onto & follows the ACTUAL item + trajectory) ---
+            # --- Persistent Object-in-Hand Tracker v2.0 (multi-scale, motion-guided, velocity, floor-drop veto) ---
             object_conceal_triggered = False
+            obj_holding_now = False
+            obj_hold_sec = 0.0
             obj_tr = getattr(self, "object_tracker", None)
             if obj_tr is not None and kps_f is not None and kcf_f is not None and not chest_only:
                 from object_tracker import draw_tracked_items
@@ -1195,10 +1201,14 @@ class DetectorPosePipelineMixin:
                     shelf_polys=shelf_polys,
                     eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
                 )
+                obj_holding_now = bool(obj_upd.holding_item)
+                obj_hold_sec = float(obj_upd.max_hold_sec)
                 if obj_upd.holding_item:
                     state.item_state.has_item = True
                 if obj_upd.placed_back:
                     alert_feats["obj_placed_back"] = 1.0
+                if obj_upd.dropped_floor:
+                    alert_feats["obj_dropped_floor"] = 1.0
                 if obj_upd.concealment is not None:
                     object_conceal_triggered = True
                     alert_feats["obj_tracked_conceal"] = 1.0
@@ -1206,6 +1216,58 @@ class DetectorPosePipelineMixin:
                     alert_feats["obj_frames_tracked"] = float(obj_upd.concealment.frames_tracked)
                 if obj_upd.active_items or obj_upd.concealment is not None:
                     draw_tracked_items(annotated, obj_upd.active_items, obj_upd.concealment)
+
+            # --- Counter-Surveillance Head-Scan ("Etrafi Kolacan Etme") ---
+            head_scanning = False
+            hs_mon = getattr(self, "head_scan", None)
+            if hs_mon is not None and kps_f is not None and kcf_f is not None and not in_cashier_roi:
+                head_scanning, hs_sweeps = hs_mon.update(cam_active_name, tid, now, kps_f, kcf_f)
+                if head_scanning:
+                    alert_feats["head_scan_sweeps"] = float(hs_sweeps)
+
+            # --- Garment & Bag Bulge / Volume Delta Detector (Winter Coats & Backpacks) ---
+            bulge_triggered = False
+            bulge_baseline_frame = None
+            gb_mon = getattr(self, "garment_bulge", None)
+            if gb_mon is not None and self.config.vlm_check_enabled and not chest_only:
+                latest_vf = state.vlm_tube[-1] if len(state.vlm_tube) > 0 else None
+                bulge_ev = gb_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    bag_box=state.intake.candidate_bag_box,
+                    had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
+                    latest_vlm_frame=latest_vf,
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
+                )
+                if bulge_ev is not None:
+                    bulge_triggered = True
+                    bulge_baseline_frame = bulge_ev.baseline_frame
+                    alert_feats["bulge_ratio"] = float(bulge_ev.ratio)
+
+            # --- Open-Carry Walk-Out Detector & Cashier Payment Clearance ---
+            walkout_triggered = False
+            checkout_cleared = False
+            wo_mon = getattr(self, "walkout_monitor", None)
+            if wo_mon is not None and not chest_only:
+                wo_ev, checkout_cleared = wo_mon.update(
+                    cam_active_name,
+                    tid,
+                    now,
+                    bbox,
+                    (fh, fw),
+                    in_cashier=bool(in_cashier_roi),
+                    in_exit_zone=bool(in_exit_roi),
+                    holding_item=obj_holding_now,
+                    hold_sec=obj_hold_sec,
+                    had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
+                )
+                if checkout_cleared and hasattr(self, "cross_camera"):
+                    self.cross_camera.mark_paid(cam_active_name, tid)
+                if wo_ev is not None and self.config.vlm_check_enabled:
+                    walkout_triggered = True
+                    alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 
             # --- Booster #2: Class-Agnostic Item-in-Hand Vanish Detector (catches non-COCO retail SKUs!) ---
             item_vanish_triggered = False
@@ -1430,6 +1492,38 @@ class DetectorPosePipelineMixin:
                 )
             )
 
+            # --- Multi-Cue Behavioral Risk Aggregator (>= 2 orthogonal micro-cues in 10s -> Priority-0 VLM) ---
+            multi_cue_ev = None
+            ra_mon = getattr(self, "risk_aggregator", None)
+            if ra_mon is not None and self.config.vlm_check_enabled and not chest_only and not checkout_cleared:
+                micro_cues: List[str] = []
+                if object_conceal_triggered:
+                    micro_cues.append("object_conceal")
+                if item_vanish_triggered:
+                    micro_cues.append("item_vanish")
+                if bulge_triggered:
+                    micro_cues.append("garment_bulge")
+                if shelf_delta_triggered:
+                    micro_cues.append("shelf_delta")
+                if shelf_reach_conceal:
+                    micro_cues.append("shelf_reach_pocket")
+                if overhead_triggered:
+                    micro_cues.append("overhead_tuck")
+                if head_scanning:
+                    micro_cues.append("head_scan")
+                if float(s_score) >= 0.40 or float(t_shop) >= 0.38:
+                    micro_cues.append("visual_mid")
+                if micro_cues:
+                    multi_cue_ev = ra_mon.record_and_evaluate(
+                        cam_active_name,
+                        tid,
+                        now,
+                        micro_cues,
+                        eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
+                    )
+                    if multi_cue_ev is not None:
+                        alert_feats["multi_cue_risk"] = float(multi_cue_ev.total_risk)
+
             if held is not None:
                 state.last_look.clear()  # the video models are sure: no need to look at the hands
                 self._examine(state, held, now)
@@ -1449,14 +1543,18 @@ class DetectorPosePipelineMixin:
                 self.config.vlm_check_enabled
                 and not is_alert
                 and not chest_only
+                and not checkout_cleared
                 and not dec_in.in_cashier
                 and dec_in.own_ok
                 and dec_in.phone_ok
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
-                and len(state.vlm_tube) >= (4 if (object_conceal_triggered or overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
+                and len(state.vlm_tube) >= (4 if (multi_cue_ev is not None or object_conceal_triggered or bulge_triggered or walkout_triggered or overhead_triggered or shelf_delta_triggered or item_vanish_triggered) else (5 if shelf_reach_conceal else 6))
                 and (
-                    object_conceal_triggered
+                    multi_cue_ev is not None
+                    or object_conceal_triggered
+                    or bulge_triggered
+                    or walkout_triggered
                     or item_vanish_triggered
                     or departure_triggered
                     or overhead_triggered
@@ -1472,28 +1570,43 @@ class DetectorPosePipelineMixin:
                 )
             ):
                 rescue_trig = (
-                    "object_tracked_conceal"
-                    if object_conceal_triggered
+                    "multi_cue_corroborated"
+                    if multi_cue_ev is not None
                     else (
-                        "item_vanish_conceal"
-                        if item_vanish_triggered
+                        "object_tracked_conceal"
+                        if object_conceal_triggered
                         else (
-                            "departure_final_check"
-                            if departure_triggered
+                            "bulge_conceal"
+                            if bulge_triggered
                             else (
-                                "shelf_delta_conceal"
-                                if shelf_delta_triggered
+                                "walkout_unpaid_exit"
+                                if walkout_triggered
                                 else (
-                                    "overhead_conceal"
-                                    if overhead_triggered
-                                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                    "item_vanish_conceal"
+                                    if item_vanish_triggered
+                                    else (
+                                        "departure_final_check"
+                                        if departure_triggered
+                                        else (
+                                            "shelf_delta_conceal"
+                                            if shelf_delta_triggered
+                                            else (
+                                                "overhead_conceal"
+                                                if overhead_triggered
+                                                else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
+                                            )
+                                        )
+                                    )
                                 )
                             )
                         )
                     )
                 )
                 high_prio = bool(
-                    object_conceal_triggered
+                    multi_cue_ev is not None
+                    or object_conceal_triggered
+                    or bulge_triggered
+                    or walkout_triggered
                     or item_vanish_triggered
                     or departure_triggered
                     or shelf_delta_triggered
@@ -1503,6 +1616,11 @@ class DetectorPosePipelineMixin:
                     or dec_in.bag_alert
                     or float(s_score) >= 0.55
                     or float(t_shop) >= 0.48
+                )
+                cue_note = (
+                    f"Corroborated cues ({int(multi_cue_ev.total_risk * 100)}%): {', '.join(multi_cue_ev.cues)}"
+                    if multi_cue_ev is not None
+                    else ("Shopper scanned left/right around aisle before concealment" if head_scanning else "")
                 )
                 self._maybe_cloud_vlm_rescue(
                     state=state,
@@ -1526,6 +1644,8 @@ class DetectorPosePipelineMixin:
                     escalate_borderline=high_prio,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
                     min_gap_sec=(3.4 if departure_triggered else 5.0),
+                    extra_baseline_frame=bulge_baseline_frame,
+                    cue_summary=cue_note,
                 )
 
         # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---

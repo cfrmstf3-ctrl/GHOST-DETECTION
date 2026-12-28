@@ -421,6 +421,12 @@ module.exports = async function handler(req, res) {
     extraScene = " | TEAM SHIELDING CHECK: Two overlapping shoppers near a shelf; check if one partially shields the camera while the other conceals a store item into a pocket, coat, or bag.";
   } else if (trigger === "shelf_sweep") {
     extraScene = " | BULK SHELF-SWEEP CHECK: Check if the shopper rapidly sweeps multiple unpaid items from a shelf into a bag, backpack, or coat.";
+  } else if (trigger === "multi_cue_corroborated") {
+    extraScene = " | MULTI-CUE CORROBORATED CHECK: Multiple independent physical signals (e.g. tracked object disappearance, palm vanish, coat/bag bulge, shelf change, counter-surveillance head scan) fired together within 10s. Review all frames carefully for theft concealment.";
+  } else if (trigger === "bulge_conceal") {
+    extraScene = " | COAT / BAG BULGE COMPARISON: Frame #1 shows the shopper BEFORE shelf interaction (flat coat/bag), while later frames show a noticeable coat/hoodie/bag volume expansion after shelf interaction. Compare silhouette before vs after to confirm if unpaid merchandise was stuffed inside.";
+  } else if (trigger === "walkout_unpaid_exit") {
+    extraScene = " | OPEN-CARRY WALK-OUT CHECK: The shopper held an object openly after shelf interaction and walked directly toward the exit without stopping at the cashier. Confirm 'theft' if they are walking out carrying unpaid store merchandise, or 'normal' if empty-handed / own item.";
   } else if (trigger === "object_tracked_conceal") {
     extraScene = " | TRACKED OBJECT CONCEALMENT: The persistent object tracker locked onto a specific item held in the shopper's hand across multiple frames, tracked its trajectory into a pocket/jacket/bag, and verified the item vanished from both hands and was NOT left behind on the shelf or table. Verify concealment carefully.";
   } else if (trigger === "item_vanish_conceal") {

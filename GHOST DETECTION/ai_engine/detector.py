@@ -212,7 +212,14 @@ class ShopliftingDetector(
         self._last_candidate_ms: float = 0.0
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
-        from detection_boosters import ClassAgnosticItemVanishDetector, StoreVLMContextBuilder
+        from detection_boosters import (
+            ClassAgnosticItemVanishDetector,
+            GarmentBulgeDetector,
+            HeadScanDetector,
+            ShopliftingRiskAggregator,
+            StoreVLMContextBuilder,
+            WalkoutAndCheckoutMonitor,
+        )
         from distant_cctv import MainStreamHDGrabber, MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
         from enterprise_scale import PriorityCameraScheduler
         from multi_thief import (
@@ -232,6 +239,10 @@ class ShopliftingDetector(
         )
         self.item_vanish = ClassAgnosticItemVanishDetector()
         self.object_tracker = ObjectInHandTracker()
+        self.garment_bulge = GarmentBulgeDetector()
+        self.head_scan = HeadScanDetector()
+        self.walkout_monitor = WalkoutAndCheckoutMonitor()
+        self.risk_aggregator = ShopliftingRiskAggregator()
         self.vlm_context = StoreVLMContextBuilder(self._data_dirs["config"])
         self.motion_zoomer = MotionAdaptiveZoomer()
         self.overhead_monitor = OverheadBehaviorMonitor()

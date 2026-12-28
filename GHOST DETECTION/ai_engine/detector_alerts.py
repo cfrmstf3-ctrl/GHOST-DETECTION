@@ -666,6 +666,8 @@ class DetectorAlertDispatchMixin:
         custom_prefix: str = "",
         distant_cctv: bool = False,
         min_gap_sec: float = 5.0,
+        extra_baseline_frame: Optional[Any] = None,
+        cue_summary: str = "",
     ) -> None:
         """Silently asks Cloud VLM (2-stage Gemini with Pro reasoning) about mid-confidence local cues.
 
@@ -689,16 +691,16 @@ class DetectorAlertDispatchMixin:
             return
 
         # Slice vlm_tube strictly to the current episode so Episode #2 never sees Episode #1's frames
-        pinned_f = getattr(state, "pinned_shelf_vlm_frame", None)
+        pinned_f = extra_baseline_frame if extra_baseline_frame is not None else getattr(state, "pinned_shelf_vlm_frame", None)
         vlm_frames = state.episode.slice_vlm_frames(list(state.vlm_tube), pinned_f)
         if len(vlm_frames) < 2:
             return
 
         next_ep_idx = int(state.episode.episode_num) + 1
         job_key = (str(camera_name), tid, next_ep_idx)
-        if trigger_kind in ("shelf_sweep", "object_tracked_conceal"):
+        if trigger_kind in ("shelf_sweep", "object_tracked_conceal", "multi_cue_corroborated"):
             prio = 0
-        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule", "item_vanish_conceal"):
+        elif escalate_borderline or trigger_kind in (INSERT_TRIGGER, "bag_rule", "item_vanish_conceal", "bulge_conceal", "walkout_unpaid_exit"):
             prio = 1
         elif distant_cctv:
             prio = 2
@@ -758,6 +760,9 @@ class DetectorAlertDispatchMixin:
                     if hd_pair is not None:
                         eff_frames.append((float(now) + 0.15, hd_pair[0], None, hd_pair[1], None))
 
+                store_ctx_full = self._store_vlm_context(camera_name)
+                if cue_summary:
+                    store_ctx_full = f"{cue_summary} | {store_ctx_full}".strip(" |")[:280]
                 res = self.vlm_verifier.verify(
                     eff_frames,
                     trigger=trigger_kind,
@@ -765,7 +770,7 @@ class DetectorAlertDispatchMixin:
                     blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
                     escalate_borderline=escalate_borderline,
                     distant_cctv=distant_cctv,
-                    store_context=self._store_vlm_context(camera_name),
+                    store_context=store_ctx_full,
                     has_post_trigger=(post_added > 0),
                 )
                 verdict = str(res.get("verdict") or "").lower()

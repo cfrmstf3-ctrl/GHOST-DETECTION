@@ -553,3 +553,414 @@ class StoreVLMContextBuilder:
         with self._lock:
             self._cache[cache_key] = (now, out)
         return out
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #4: Garment & Bag Bulge / Volume Delta Detector (Winter Coats & Bags)
+# ---------------------------------------------------------------------------
+
+KP_NOSE = 0
+KP_L_EYE = 1
+KP_R_EYE = 2
+KP_L_EAR = 3
+KP_R_EAR = 4
+KP_L_SHOULDER = 5
+KP_R_SHOULDER = 6
+KP_L_HIP = 11
+KP_R_HIP = 12
+
+
+@dataclass
+class BulgeAlertEvent:
+    track_id: int
+    kind: str  # "coat_bulge" or "bag_bulge"
+    ratio: float
+    baseline_frame: Optional[Any] = None  # Pinned clean entry frame (flat coat/bag) for Before vs After Gemini!
+
+
+@dataclass
+class _BulgeMem:
+    baseline_torso: List[float] = field(default_factory=list)
+    baseline_bag: List[float] = field(default_factory=list)
+    baseline_vlm_frame: Optional[Any] = None
+    coat_streak: int = 0
+    bag_streak: int = 0
+    last_fired: float = -1e9
+
+
+class GarmentBulgeDetector:
+    """Detects significant torso/coat or bag volume expansion after shelf interaction.
+
+    Captures a scale-normalized baseline during the shopper's initial aisle entry (before
+    shelf dwell) and pins a clean 'BEFORE' VLM frame so Gemini can directly compare
+    flat entry coat/bag (#1) against post-shelf bulging coat/bag (#6-#8).
+    """
+
+    def __init__(
+        self,
+        *,
+        coat_ratio_thr: float = 1.24,
+        bag_ratio_thr: float = 1.28,
+        sustain_frames: int = 3,
+        cooldown_sec: float = 12.0,
+    ) -> None:
+        self.coat_ratio_thr = float(coat_ratio_thr)
+        self.bag_ratio_thr = float(bag_ratio_thr)
+        self.sustain_frames = max(2, int(sustain_frames))
+        self.cooldown_sec = float(cooldown_sec)
+        self._lock = threading.Lock()
+        self._mem: Dict[Tuple[str, int], _BulgeMem] = {}
+
+    def update(
+        self,
+        camera_name: str,
+        track_id: int,
+        now: float,
+        bbox: Tuple[int, int, int, int],
+        *,
+        bag_box: Optional[Tuple[int, int, int, int]] = None,
+        had_shelf_interaction: bool = False,
+        latest_vlm_frame: Optional[Any] = None,
+        eligible: bool = True,
+    ) -> Optional[BulgeAlertEvent]:
+        if not eligible:
+            return None
+        x1, y1, x2, y2 = bbox
+        bw, bh = float(max(12, x2 - x1)), float(max(24, y2 - y1))
+        # Aspect ratio width/height is scale-invariant as the shopper walks closer/farther
+        torso_ratio = bw / bh
+        bag_norm = 0.0
+        if bag_box is not None:
+            bx1, by1, bx2, by2 = bag_box
+            bag_area = float(max(1, (bx2 - bx1) * (by2 - by1)))
+            bag_norm = bag_area / max(100.0, bh * bh)
+
+        key = (str(camera_name or "Kamera 1"), int(track_id))
+        with self._lock:
+            m = self._mem.setdefault(key, _BulgeMem())
+            if now < m.last_fired:
+                m = _BulgeMem()
+                self._mem[key] = m
+
+            # Phase 1: Learn clean pre-shelf entry baseline (first 5 samples before shelf interaction)
+            if not had_shelf_interaction:
+                if len(m.baseline_torso) < 5 and 0.18 <= torso_ratio <= 0.72:
+                    m.baseline_torso.append(torso_ratio)
+                    if m.baseline_vlm_frame is None and latest_vlm_frame is not None:
+                        m.baseline_vlm_frame = latest_vlm_frame
+                if bag_norm > 0.008 and len(m.baseline_bag) < 5:
+                    m.baseline_bag.append(bag_norm)
+                m.coat_streak = 0
+                m.bag_streak = 0
+                return None
+
+            # Phase 2: Post-shelf comparison against clean entry baseline
+            ev: Optional[BulgeAlertEvent] = None
+            if len(m.baseline_torso) >= 3:
+                base_t = float(np.median(m.baseline_torso))
+                if base_t > 0.15:
+                    r_t = torso_ratio / base_t
+                    if r_t >= self.coat_ratio_thr:
+                        m.coat_streak += 1
+                    else:
+                        m.coat_streak = max(0, m.coat_streak - 1)
+                    if m.coat_streak >= self.sustain_frames and (now - m.last_fired) >= self.cooldown_sec:
+                        m.last_fired = now
+                        m.coat_streak = 0
+                        ev = BulgeAlertEvent(
+                            track_id=int(track_id),
+                            kind="coat_bulge",
+                            ratio=round(r_t, 3),
+                            baseline_frame=m.baseline_vlm_frame,
+                        )
+
+            if ev is None and bag_norm > 0.008 and len(m.baseline_bag) >= 2:
+                base_b = float(np.median(m.baseline_bag))
+                if base_b > 0.006:
+                    r_b = bag_norm / base_b
+                    if r_b >= self.bag_ratio_thr:
+                        m.bag_streak += 1
+                    else:
+                        m.bag_streak = max(0, m.bag_streak - 1)
+                    if m.bag_streak >= self.sustain_frames and (now - m.last_fired) >= self.cooldown_sec:
+                        m.last_fired = now
+                        m.bag_streak = 0
+                        ev = BulgeAlertEvent(
+                            track_id=int(track_id),
+                            kind="bag_bulge",
+                            ratio=round(r_b, 3),
+                            baseline_frame=m.baseline_vlm_frame,
+                        )
+
+            if len(self._mem) > 180:
+                oldest = next(iter(self._mem))
+                self._mem.pop(oldest, None)
+            return ev
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        with self._lock:
+            self._mem.pop((str(camera_name or "Kamera 1"), int(tid)), None)
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #5: Counter-Surveillance "Looking Around" Head-Scan Detector (< 0.05 ms)
+# ---------------------------------------------------------------------------
+
+class HeadScanDetector:
+    """Detects rapid left <-> right counter-surveillance head sweeps before/during concealment."""
+
+    def __init__(self, *, window_sec: float = 4.5, min_yaw_delta: float = 0.40, required_sweeps: int = 2) -> None:
+        self.window_sec = float(window_sec)
+        self.min_yaw_delta = float(min_yaw_delta)
+        self.required_sweeps = max(2, int(required_sweeps))
+        self._lock = threading.Lock()
+        # (cam, tid) -> deque[(ts, yaw_norm)]
+        self._hist: Dict[Tuple[str, int], List[Tuple[float, float]]] = {}
+
+    @staticmethod
+    def compute_head_yaw(kps: Optional[np.ndarray], confs: Optional[np.ndarray]) -> Optional[float]:
+        """Normalized horizontal head yaw in [-1.0, +1.0] from nose relative to eyes/ears/shoulders."""
+        if kps is None or confs is None or len(confs) <= KP_R_SHOULDER:
+            return None
+        if float(confs[KP_NOSE]) < 0.30:
+            return None
+        nx = float(kps[KP_NOSE][0])
+        for l_i, r_i in ((KP_L_EAR, KP_R_EAR), (KP_L_EYE, KP_R_EYE), (KP_L_SHOULDER, KP_R_SHOULDER)):
+            if float(confs[l_i]) >= 0.28 and float(confs[r_i]) >= 0.28:
+                lx, rx = float(kps[l_i][0]), float(kps[r_i][0])
+                span = abs(rx - lx)
+                if span >= 6.0:
+                    mid = 0.5 * (lx + rx)
+                    return float(np.clip((nx - mid) / (0.5 * span), -1.0, 1.0))
+        return None
+
+    def update(
+        self,
+        camera_name: str,
+        track_id: int,
+        now: float,
+        kps: Optional[np.ndarray],
+        confs: Optional[np.ndarray],
+    ) -> Tuple[bool, int]:
+        """Returns `(is_scanning_nervously, sweep_count)` within `window_sec`."""
+        yaw = self.compute_head_yaw(kps, confs)
+        if yaw is None:
+            return False, 0
+        key = (str(camera_name or "Kamera 1"), int(track_id))
+        with self._lock:
+            h = self._hist.setdefault(key, [])
+            if h and now < h[-1][0]:
+                h.clear()
+            h.append((float(now), yaw))
+            cutoff = float(now) - self.window_sec
+            h[:] = [(t, y) for t, y in h if t >= cutoff][-32:]
+            if len(h) < 3:
+                return False, 0
+
+            # Count significant direction reversals (L -> R -> L or R -> L -> R)
+            sweeps = 0
+            last_extreme = h[0][1]
+            last_dir = 0  # -1 = left, +1 = right
+            for _, y in h[1:]:
+                diff = y - last_extreme
+                if abs(diff) >= self.min_yaw_delta:
+                    cur_dir = 1 if diff > 0 else -1
+                    if last_dir == 0 or cur_dir != last_dir:
+                        sweeps += 1
+                        last_dir = cur_dir
+                    last_extreme = y
+                elif (last_dir > 0 and y > last_extreme) or (last_dir < 0 and y < last_extreme):
+                    last_extreme = y
+            if len(self._hist) > 200:
+                self._hist.pop(next(iter(self._hist)), None)
+            return (sweeps >= self.required_sweeps), sweeps
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        with self._lock:
+            self._hist.pop((str(camera_name or "Kamera 1"), int(tid)), None)
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #6: Open-Carry Walk-Out Detector + Cashier Payment Clearance
+# ---------------------------------------------------------------------------
+
+@dataclass
+class WalkoutEvent:
+    track_id: int
+    hold_sec: float
+    exit_edge: str  # "exit_zone" or "frame_border"
+
+
+@dataclass
+class _CheckoutMem:
+    cashier_dwell_sec: float = 0.0
+    last_cashier_ts: float = -1e9
+    cleared: bool = False
+    walkout_fired_ts: float = -1e9
+
+
+class WalkoutAndCheckoutMonitor:
+    """Detects bold open-carry walk-outs (no concealment!) AND clears customers who paid at cashier."""
+
+    def __init__(self, *, cashier_clear_sec: float = 4.0, min_hold_sec: float = 1.2, cooldown_sec: float = 15.0) -> None:
+        self.cashier_clear_sec = float(cashier_clear_sec)
+        self.min_hold_sec = float(min_hold_sec)
+        self.cooldown_sec = float(cooldown_sec)
+        self._lock = threading.Lock()
+        self._mem: Dict[Tuple[str, int], _CheckoutMem] = {}
+
+    def update(
+        self,
+        camera_name: str,
+        track_id: int,
+        now: float,
+        bbox: Tuple[int, int, int, int],
+        frame_shape: Tuple[int, int],
+        *,
+        in_cashier: bool,
+        in_exit_zone: bool = False,
+        holding_item: bool = False,
+        hold_sec: float = 0.0,
+        had_shelf_interaction: bool = False,
+    ) -> Tuple[Optional[WalkoutEvent], bool]:
+        """Returns `(walkout_event_or_None, is_checkout_cleared)`."""
+        key = (str(camera_name or "Kamera 1"), int(track_id))
+        fh, fw = max(1, frame_shape[0]), max(1, frame_shape[1])
+        x1, y1, x2, y2 = bbox
+        near_border = (
+            x1 <= int(0.05 * fw)
+            or x2 >= int(0.95 * fw)
+            or y2 >= int(0.96 * fh)
+        )
+        with self._lock:
+            m = self._mem.setdefault(key, _CheckoutMem())
+            if now < m.last_cashier_ts:
+                m = _CheckoutMem()
+                self._mem[key] = m
+
+            if in_cashier:
+                if m.last_cashier_ts > 0.0 and 0.0 < (now - m.last_cashier_ts) <= 2.0:
+                    m.cashier_dwell_sec += (now - m.last_cashier_ts)
+                m.last_cashier_ts = now
+                if m.cashier_dwell_sec >= self.cashier_clear_sec:
+                    m.cleared = True
+                return None, m.cleared
+
+            if m.cleared:
+                return None, True
+
+            if (
+                holding_item
+                and had_shelf_interaction
+                and hold_sec >= self.min_hold_sec
+                and (in_exit_zone or near_border)
+                and (now - m.walkout_fired_ts) >= self.cooldown_sec
+            ):
+                m.walkout_fired_ts = now
+                return (
+                    WalkoutEvent(
+                        track_id=int(track_id),
+                        hold_sec=round(float(hold_sec), 2),
+                        exit_edge="exit_zone" if in_exit_zone else "frame_border",
+                    ),
+                    False,
+                )
+            if len(self._mem) > 200:
+                self._mem.pop(next(iter(self._mem)), None)
+            return None, False
+
+    def is_cleared(self, camera_name: str, track_id: int) -> bool:
+        with self._lock:
+            m = self._mem.get((str(camera_name or "Kamera 1"), int(track_id)))
+            return bool(m and m.cleared)
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        with self._lock:
+            self._mem.pop((str(camera_name or "Kamera 1"), int(tid)), None)
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #7: Multi-Cue Behavioral Risk Fusion (`ShopliftingRiskAggregator`)
+# ---------------------------------------------------------------------------
+
+CUE_WEIGHTS: Dict[str, float] = {
+    "object_conceal": 0.46,
+    "item_vanish": 0.34,
+    "garment_bulge": 0.32,
+    "shelf_delta": 0.30,
+    "shelf_reach_pocket": 0.28,
+    "visual_mid": 0.26,
+    "overhead_tuck": 0.28,
+    "head_scan": 0.18,
+}
+
+
+@dataclass
+class CorroboratedRiskEvent:
+    track_id: int
+    total_risk: float
+    cues: List[str]
+
+
+class ShopliftingRiskAggregator:
+    """Combines >= 2 orthogonal micro-cues within a 10 s window so multi-signal thefts never slip through.
+
+    Each individual cue type is counted at most once inside the window (preventing a single
+    noisy signal from ever self-triggering). Always used to trigger silent Cloud VLM verification.
+    """
+
+    def __init__(self, *, window_sec: float = 10.0, trigger_risk: float = 0.60, min_distinct_cues: int = 2, cooldown_sec: float = 5.0) -> None:
+        self.window_sec = float(window_sec)
+        self.trigger_risk = float(trigger_risk)
+        self.min_distinct_cues = max(2, int(min_distinct_cues))
+        self.cooldown_sec = float(cooldown_sec)
+        self._lock = threading.Lock()
+        # (cam, tid) -> {cue_name: (ts, weight)}
+        self._cues: Dict[Tuple[str, int], Dict[str, Tuple[float, float]]] = {}
+        self._last_fired: Dict[Tuple[str, int], float] = {}
+
+    def record_and_evaluate(
+        self,
+        camera_name: str,
+        track_id: int,
+        now: float,
+        active_cues: Sequence[str],
+        *,
+        eligible: bool = True,
+    ) -> Optional[CorroboratedRiskEvent]:
+        key = (str(camera_name or "Kamera 1"), int(track_id))
+        with self._lock:
+            ledger = self._cues.setdefault(key, {})
+            if ledger and any(now < ts for ts, _ in ledger.values()):
+                ledger.clear()
+            cutoff = float(now) - self.window_sec
+            for c_name in list(ledger.keys()):
+                if ledger[c_name][0] < cutoff:
+                    ledger.pop(c_name, None)
+
+            for cue in active_cues:
+                w = CUE_WEIGHTS.get(str(cue), 0.0)
+                if w > 0.0:
+                    ledger[str(cue)] = (float(now), w)
+
+            if not eligible or len(ledger) < self.min_distinct_cues:
+                return None
+
+            total = min(0.99, sum(w for _, w in ledger.values()))
+            if total >= self.trigger_risk:
+                last_f = self._last_fired.get(key, -1e9)
+                if (now - last_f) >= self.cooldown_sec:
+                    self._last_fired[key] = float(now)
+                    names = sorted(ledger.keys())
+                    ledger.clear()
+                    return CorroboratedRiskEvent(track_id=int(track_id), total_risk=round(total, 3), cues=names)
+
+            if len(self._cues) > 200:
+                self._cues.pop(next(iter(self._cues)), None)
+            return None
+
+    def reset_track(self, camera_name: str, tid: int) -> None:
+        with self._lock:
+            self._cues.pop((str(camera_name or "Kamera 1"), int(tid)), None)
+            self._last_fired.pop((str(camera_name or "Kamera 1"), int(tid)), None)
+

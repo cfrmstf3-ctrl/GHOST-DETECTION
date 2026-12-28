@@ -174,10 +174,75 @@ def test_5_yolo_object_lock_bag_concealment_and_hud_render() -> None:
     print("OK test_5_yolo_object_lock_bag_concealment_and_hud_render")
 
 
+def test_6_multiscale_and_rotated_item_tracking() -> None:
+    tr = ObjectInHandTracker()
+    # Acquire vivid rectangular item (width=24, height=34) at (355, 190)
+    for i in range(3):
+        f, pbox, kps, confs = _make_person_frame(r_palm=(355, 190), item_at=(355, 190))
+        upd = tr.update("Kamera 1", 16, 70.0 + i * 0.3, f, pbox, kps, confs)
+    assert upd.holding_item and len(upd.active_items) == 1
+    orig_id = upd.active_items[0].item_id
+
+    # Next frame: item scales up ~18% AND rotates 90 degrees (wider horizontal bar)
+    f_rot, pbox, kps, confs = _make_person_frame(r_palm=(362, 192), item_at=None)
+    ix, iy = 362, 192
+    cv2.rectangle(f_rot, (ix - 19, iy - 13), (ix + 19, iy + 13), (25, 35, 225), -1)
+    cv2.rectangle(f_rot, (ix - 7, iy - 10), (ix + 7, iy + 10), (20, 235, 245), -1)
+    cv2.line(f_rot, (ix, iy - 12), (ix, iy + 12), (15, 15, 15), 2)
+    upd_r = tr.update("Kamera 1", 16, 71.0, f_rot, pbox, kps, confs)
+    assert upd_r.holding_item and upd_r.active_items[0].item_id == orig_id
+    assert upd_r.concealment is None
+    print("OK test_6_multiscale_and_rotated_item_tracking")
+
+
+def test_7_floor_drop_veto_no_false_alarm() -> None:
+    tr = ObjectInHandTracker()
+    # Acquire item in Right hand at (345, 210)
+    for i in range(3):
+        f, pbox, kps, confs = _make_person_frame(r_palm=(345, 210), item_at=(345, 210))
+        upd = tr.update("Kamera 1", 17, 80.0 + i * 0.3, f, pbox, kps, confs)
+    assert upd.holding_item
+
+    # Item falls steeply downward toward floor (y = 245 -> 295 -> 355, near bottom of person_bbox y2=380)
+    dropped = False
+    for idx, iy in enumerate((250, 300, 355)):
+        f_drop, pbox, kps, confs = _make_person_frame(r_palm=(345, min(280, iy)), item_at=(345, iy))
+        upd = tr.update("Kamera 1", 17, 81.0 + idx * 0.2, f_drop, pbox, kps, confs)
+        assert upd.concealment is None, "Accidental floor drop must NEVER trigger theft concealment!"
+        if upd.dropped_floor:
+            dropped = True
+    assert dropped, "Expected floor_drop veto to trigger on steep downward drop to feet"
+    print("OK test_7_floor_drop_veto_no_false_alarm")
+
+
+def test_8_motion_assisted_busy_shelf_lock() -> None:
+    tr = ObjectInHandTracker()
+    # Busy striped shelf background
+    bg = np.full((420, 560, 3), (170, 175, 180), dtype=np.uint8)
+    for y_s in range(0, 420, 28):
+        cv2.line(bg, (300, y_s), (559, y_s), (110, 130, 145), 3)
+    # Prime previous frame with static shelf, then move colorful object across hand
+    f0, pbox, kps, confs = _make_person_frame(r_palm=(340, 190), item_at=None)
+    f0[:, 315:] = bg[:, 315:]
+    tr.update("Kamera 1", 18, 90.0, f0, pbox, kps, confs)
+
+    for i, rx in enumerate((352, 368, 384)):
+        f, pbox, kps, confs = _make_person_frame(r_palm=(rx, 190), item_at=(rx, 190))
+        # Blend busy shelf behind non-item background region
+        shelf_mask = (f[:, 315:, 0] == 185) & (f[:, 315:, 1] == 192)
+        f[:, 315:][shelf_mask] = bg[:, 315:][shelf_mask]
+        upd = tr.update("Kamera 1", 18, 90.2 + i * 0.25, f, pbox, kps, confs)
+    assert upd.holding_item and len(upd.active_items) == 1
+    print("OK test_8_motion_assisted_busy_shelf_lock")
+
+
 if __name__ == "__main__":
     test_1_visual_non_coco_object_lock_track_and_pocket_concealment()
     test_2_hand_to_hand_transfer_keeps_same_item_no_false_alarm()
     test_3_placed_back_on_shelf_vetoes_false_alarm()
     test_4_empty_hand_and_open_carry_never_false_alarm()
     test_5_yolo_object_lock_bag_concealment_and_hud_render()
+    test_6_multiscale_and_rotated_item_tracking()
+    test_7_floor_drop_veto_no_false_alarm()
+    test_8_motion_assisted_busy_shelf_lock()
     print("ALL_OBJECT_TRACKER_TESTS_PASSED")
