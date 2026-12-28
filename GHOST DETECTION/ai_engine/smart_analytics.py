@@ -909,6 +909,7 @@ class CameraHealthGuard:
     DRAWN = 0.9  # so much of a picture in one single tone: drawn ("no signal", camera switched off by its own key), no view
     SCENE_SEC = 8.0  # the place is remembered as an average over so long: a hand on its way to the lens leaves no trace
     OVER_SEC = 5.0  # good pictures for so long end a blackout
+    RECOVER_LUMA = 24.0  # dim night flicker below this does not re-arm a blackout alarm
 
     def __init__(
         self,
@@ -982,10 +983,13 @@ class CameraHealthGuard:
                 st["last_ok_ts"], st["good_since"] = -1e9, None  # the view was gone before it got dark
                 return None
             st["last_ok_ts"] = t
-            if st["good_since"] is None or t < st["good_since"]:
-                st["good_since"] = t
-            if t - st["good_since"] >= self.OVER_SEC:
-                st["told"] = False
+            if mean_luma >= self.RECOVER_LUMA:
+                if st["good_since"] is None or t < st["good_since"]:
+                    st["good_since"] = t
+                if t - st["good_since"] >= self.OVER_SEC:
+                    st["told"] = False
+            else:
+                st["good_since"] = None
             grey = gray.astype(np.float32)
             share = 1.0 - math.exp(-max(0.0, t - st["scene_ts"]) / self.SCENE_SEC)
             st["scene"] = grey if st["scene"] is None else st["scene"] + share * (grey - st["scene"])

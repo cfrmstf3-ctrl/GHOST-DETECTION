@@ -1016,6 +1016,26 @@ class ShopliftingDetector(
                 if self.config.tamper_alert_enabled:
                     tamper_ev = self.camera_guard.update(slot.name, work_frame, now_loop)
                     if tamper_ev is not None:
+                        # Suppress false nighttime lights-off blackout alarms outside store opening hours
+                        is_blackout_night = False
+                        if tamper_ev.get("kind") == "blackout":
+                            try:
+                                open_hm = str(getattr(self.config, "opening_time", "08:00") or "08:00").split(":")
+                                close_hm = str(getattr(self.config, "closing_time", "22:00") or "22:00").split(":")
+                                o_min = int(open_hm[0]) * 60 + int(open_hm[1])
+                                c_min = int(close_hm[0]) * 60 + int(close_hm[1])
+                                lt = time.localtime(now_loop)
+                                cur_min = lt.tm_hour * 60 + lt.tm_min
+                                if o_min < c_min:
+                                    is_blackout_night = (cur_min < o_min or cur_min >= c_min)
+                                elif o_min > c_min:
+                                    is_blackout_night = (c_min <= cur_min < o_min)
+                            except Exception:
+                                is_blackout_night = False
+                        if is_blackout_night:
+                            self._logger.info("Gece kapali saatlerde karanlik goruntu (sabotaj bildirimi bastirildi): %s", slot.name)
+                            tamper_ev = None
+                    if tamper_ev is not None:
                         self._active_camera_name = slot.name
                         self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
                         fh_t, fw_t = work_frame.shape[:2]

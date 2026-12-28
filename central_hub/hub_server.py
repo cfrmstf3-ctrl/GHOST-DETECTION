@@ -37,16 +37,17 @@ from hub_ui import ADMIN_DASHBOARD_HTML
 from license_crypto import can_issue_keys, issue_signed_license, verify_signed_license_key
 
 PROMPT_TEXT = "\n".join([
-    "You are a conservative retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one store shopper.",
-    "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full shopper and shelf context while the right half is a close-up of the shopper's hands, pockets, waist, or bag.",
-    "Be strict and avoid false alarms: ONLY choose 'theft' when you CLEARLY see an unpaid store item taken from a shelf/rack/fridge and visually concealed into a pocket, inside a jacket/clothes, waistband, or bag (or consumed).",
-    "Do NOT guess 'theft' when hands look empty, when a shopper merely browses/reaches/walks, when an item is returned to a shelf, when holding merchandise openly in hand, or when low resolution makes it unclear whether any store item was concealed.",
+    "You are an expert retail loss-prevention security verifier reviewing 4 to 8 chronological frames (oldest to newest, stamped #1 t=0.0s ... #8) of one tracked person.",
+    "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a close-up of the person's hands, pockets, waist, or bag.",
+    "Evaluate the ACTUAL concealment action carefully across the sequence: choose 'theft' whenever the person holds or picks up an object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag (or puts an unpaid item to their mouth to consume it).",
+    "Do NOT require a full supermarket shelf to be visible if you clearly see an object being tucked/hidden inside clothing, pocket, or bag (tight camera angles often crop the shelf out).",
+    "Still avoid false alarms: do NOT choose 'theft' when hands are clearly empty, when merely walking/browsing/adjusting clothes without hiding any object, when returning an item back onto a shelf/table ('placing_back'), when pulling out their own phone/wallet/keys from their own pocket and putting it back ('own_item'), or when carrying an item openly in hand without hiding it.",
     "Classify into ONE verdict:",
-    '- "theft": Clearly takes an unpaid store item and conceals it into a pocket, jacket, under clothes, waistband, or personal bag (or consumes it).',
-    '- "own_item": Takes their own phone, wallet, or keys from their own pocket/bag and returns it to their own pocket/bag.',
-    '- "placing_back": Picks up a store item and returns it onto a shelf, rack, or counter.',
-    '- "normal": Empty hands, walking, browsing, adjusting clothes, touching own pocket without hiding a store item, or carrying merchandise openly.',
-    '- "uncertain": Too blurry, too dark, occluded, or ambiguous to confirm concealment.',
+    '- "theft": Clearly conceals/stuffs an item into a pocket, jacket, hoodie, under clothes, waistband, or bag (or consumes an unpaid item).',
+    '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
+    '- "placing_back": Picks up an item and puts it back down onto a shelf, rack, table, or counter.',
+    '- "normal": Empty hands, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
+    '- "uncertain": Too blurry, too dark, occluded, or genuinely ambiguous.',
     'Return ONLY valid JSON: {"verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ])
 
@@ -223,8 +224,8 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
     should_esc = (
         v == "uncertain"
         or (v == "theft" and c < (0.85 if distant_cctv else 0.80))
-        or (v == "normal" and c < (0.88 if distant_cctv else 0.82))
-        or (escalate_borderline and v == "normal" and c < (0.91 if distant_cctv else 0.85))
+        or (v == "normal" and c < (0.90 if distant_cctv else 0.85))
+        or (escalate_borderline and v in ("normal", "own_item") and c < 0.94)
     )
     if should_esc:
         s2_note = (
@@ -774,6 +775,12 @@ def make_handler(ctx: HubContext):
                     return
 
                 ctx.db.record_vlm_outcome(auth["subject"], out["verdict"], escalated=bool(out.get("escalated")), day_utc=day)
+                print(
+                    f"[VLM] subj={auth['subject']} trig={trigger} cam={cam} frames={len(frames)} "
+                    f"verdict={out['verdict']} conf={out['confidence']:.2f} esc={bool(out.get('escalated'))} "
+                    f"prov={out['provider']} reason={out['reason_tr']!r}",
+                    flush=True,
+                )
                 self._send_json(200, {
                     "ok": True,
                     "available": True,

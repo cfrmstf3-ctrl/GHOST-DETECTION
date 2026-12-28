@@ -338,7 +338,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
-    "notify_suspects": True,  # Telegram gets every catch; False = only the alarms, the rest stays on the panel
+    "notify_suspects": False,  # Telegram gets verified red alarms only by default; unconfirmed yellow notes stay on the panel
     "ads_enabled": True,                # the advertisement bar of the panel: every installation, also with a paid licence
     "ad_feed_url": "",
     "ad_iframe_url": "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html",
@@ -620,8 +620,11 @@ def send_telegram_alert_async(
                 logger.warning("Telegram bildirimi gonderilemedi: %s", exc)
             return
         if video_path is not None and video_path.is_file() and _delivered(_send_video, requests):
+            if logger is not None:
+                logger.info("Telegram video bildirimi gonderildi: id=%s lvl=%s", event.get("id", ""), event.get("level", ""))
             return
-        _delivered(_send_text, requests)
+        if _delivered(_send_text, requests) and logger is not None:
+            logger.info("Telegram metin bildirimi gonderildi: id=%s lvl=%s", event.get("id", ""), event.get("level", ""))
 
     th = threading.Thread(target=_worker, daemon=True)
     th.start()

@@ -949,6 +949,26 @@ class DetectorPosePipelineMixin:
             if doubt:
                 alert_trigger = lasting = DOUBT_TRIGGER
                 det_conf = max(0.60, min(0.75, self.calibrator.adjust_score(max(float(s_peak), float(mm_p or 0.0)), alert_feats)))
+            # Guarantee the exact trigger/concealment moment frame is present in vlm_tube for Gemini
+            if (is_alert or doubt) and self.config.vlm_check_enabled and (now - state.last_vlm_sample_ts) >= 0.10:
+                try:
+                    ex1_t, ey1_t, ex2_t, ey2_t = expand_box_2x(bbox, fw, fh)
+                    hx1_t = max(0, min(rw - 1, int(ex1_t * sx_hi)))
+                    hy1_t = max(0, min(rh - 1, int(ey1_t * sy_hi)))
+                    hx2_t = max(hx1_t + 1, min(rw, int(ex2_t * sx_hi)))
+                    hy2_t = max(hy1_t + 1, min(rh, int(ey2_t * sy_hi)))
+                    tcrop = hi_frame[hy1_t:hy2_t, hx1_t:hx2_t]
+                    if tcrop.size > 0:
+                        th_t, tw_t = tcrop.shape[:2]
+                        if max(th_t, tw_t) > 512:
+                            sc_t = 512.0 / float(max(th_t, tw_t))
+                            tcrop = cv2.resize(tcrop, (max(16, int(tw_t * sc_t)), max(16, int(th_t * sc_t))), interpolation=cv2.INTER_AREA)
+                        else:
+                            tcrop = tcrop.copy()
+                        state.vlm_tube.append((float(now), tcrop, None))
+                        state.last_vlm_sample_ts = now
+                except Exception:
+                    pass
             now_seen = {  # of the alert, if there is one
                 "frame": frame, "bbox": bbox, "kps": kps_f, "confs": kcf_f, "bag_box": state.intake.candidate_bag_box,
                 "at": time.time(), "tube": list(state.crop_tube),

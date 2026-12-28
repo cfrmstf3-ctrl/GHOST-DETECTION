@@ -336,7 +336,7 @@ def apply_vlm_verdict(
         if (current_level != "alarm" and conf >= 0.80) or (current_level == "alarm" and conf >= 0.92):
             return None, reason_tr or verdict
     if verdict == "normal":
-        if (current_level != "alarm" and conf >= 0.84) or (current_level == "alarm" and conf >= 0.95):
+        if (current_level != "alarm" and conf >= 0.88) or (current_level == "alarm" and conf >= 0.95):
             return None, reason_tr or verdict
 
     return current_level, current_reason

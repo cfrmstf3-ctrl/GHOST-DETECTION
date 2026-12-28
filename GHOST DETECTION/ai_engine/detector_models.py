@@ -108,7 +108,7 @@ class DetectorConfig:
     auto_low_light: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    notify_suspects: bool = True  # Telegram gets every catch, also the ones marked as not certain
+    notify_suspects: bool = False  # Telegram gets verified red alarms only by default (yellow notes stay in panel)
     ad_telegram_footer: str = ""
     extra_cameras: str = ""
     mirror_cameras: str = ""  # camera names shown flipped left-right, one per line

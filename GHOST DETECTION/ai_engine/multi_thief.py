@@ -180,13 +180,6 @@ class ActiveThiefTracker:
             return f"[AYNI ANDA {len(ids)} SUPHELI: {id_str}] {reason}"
         return reason
 
-    def reset_track(self, camera_name: str, tid: int) -> None:
-        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
-        key = (str(camera_name), int(tid))
-        with self._lock:
-            self._cycles.pop(key, None)
-            self._last_fired.pop(key, None)
-
     def clear(self) -> None:
         with self._lock:
             self._active.clear()
@@ -200,6 +193,7 @@ class ShelfSweepTracker:
         self.min_cycle_gap_sec = float(min_cycle_gap_sec)
         self.required_cycles = int(required_cycles)
         self.cooldown_sec = float(cooldown_sec)
+        self._lock = threading.Lock()
         self._cycles: Dict[Tuple[str, int], Deque[float]] = {}
         self._armed_reach: Dict[Tuple[str, int], float] = {}
         self._last_fired: Dict[Tuple[str, int], float] = {}
@@ -215,48 +209,51 @@ class ShelfSweepTracker:
         eligible: bool,
     ) -> Optional[ShelfSweepEvent]:
         key = (str(camera_name), int(track_id))
-        q = self._cycles.setdefault(key, collections.deque(maxlen=12))
-        if q and now < q[-1]:
-            q.clear()
-            self._armed_reach.pop(key, None)
-            self._last_fired.pop(key, None)
-
-        if not eligible:
-            return None
-
-        if shelf_reach_active:
-            self._armed_reach[key] = now
-
-        armed_at = self._armed_reach.get(key, -1e9)
-        if conceal_touch and (0.12 <= (now - armed_at) <= 3.5):
-            if not q or (now - q[-1]) >= self.min_cycle_gap_sec:
-                q.append(now)
-                self._armed_reach.pop(key, None)
-
-        while q and (now - q[0]) > self.window_sec:
-            q.popleft()
-
-        if len(q) >= self.required_cycles:
-            last_f = self._last_fired.get(key, -1e9)
-            if (now - last_f) >= self.cooldown_sec:
-                self._last_fired[key] = now
-                span = float(q[-1] - q[0])
-                cnt = len(q)
+        with self._lock:
+            q = self._cycles.setdefault(key, collections.deque(maxlen=12))
+            if q and now < q[-1]:
                 q.clear()
-                return ShelfSweepEvent(track_id=int(track_id), cycles=cnt, span_sec=round(span, 2))
-        return None
+                self._armed_reach.pop(key, None)
+                self._last_fired.pop(key, None)
+
+            if not eligible:
+                return None
+
+            if shelf_reach_active:
+                self._armed_reach[key] = now
+
+            armed_at = self._armed_reach.get(key, -1e9)
+            if conceal_touch and (0.12 <= (now - armed_at) <= 3.5):
+                if not q or (now - q[-1]) >= self.min_cycle_gap_sec:
+                    q.append(now)
+                    self._armed_reach.pop(key, None)
+
+            while q and (now - q[0]) > self.window_sec:
+                q.popleft()
+
+            if len(q) >= self.required_cycles:
+                last_f = self._last_fired.get(key, -1e9)
+                if (now - last_f) >= self.cooldown_sec:
+                    self._last_fired[key] = now
+                    span = float(q[-1] - q[0])
+                    cnt = len(q)
+                    q.clear()
+                    return ShelfSweepEvent(track_id=int(track_id), cycles=cnt, span_sec=round(span, 2))
+            return None
 
     def reset_track(self, camera_name: str, tid: int) -> None:
         """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
         key = (str(camera_name), int(tid))
         with self._lock:
             self._cycles.pop(key, None)
+            self._armed_reach.pop(key, None)
             self._last_fired.pop(key, None)
 
     def clear(self) -> None:
-        self._cycles.clear()
-        self._armed_reach.clear()
-        self._last_fired.clear()
+        with self._lock:
+            self._cycles.clear()
+            self._armed_reach.clear()
+            self._last_fired.clear()
 
 
 class TeamBehaviorDetector:
