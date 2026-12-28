@@ -47,9 +47,16 @@ from detector_models import (
     TEMPORAL_EVAL_EVERY,
     PersonTrackState,
 )
+from distant_cctv import (
+    build_distant_context_crop,
+    find_distant_track_bridge,
+    should_trigger_departure_check,
+)
 from evidence_pipeline import shelf_polygons_pixels
 from exit_trajectory import EXIT_ALERT_MESSAGE
 from last_look import Held
+from multi_thief import FramePersonSnapshot, draw_multi_focus_hud
+from object_tracker import draw_tracked_items
 from overlay_renderer import draw_crowd_person, draw_person_overlay
 from smart_analytics import (
     FALL_ALERT_MESSAGE,
@@ -145,8 +152,6 @@ class DetectorPosePipelineMixin:
         # Upgrade #5: Distant-CCTV Velocity + HSV Clothing Bridge across 3.8s shelf/shopper occlusions
         bridged_distant = False
         if best_lost_id is None and new_hist is not None:
-            from distant_cctv import find_distant_track_bridge
-
             bridge_id = find_distant_track_bridge(
                 bbox=bbox,
                 frame_shape=frame.shape[:2],
@@ -276,7 +281,6 @@ class DetectorPosePipelineMixin:
         zone_people: List[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray]]] = []
         focus_candidate: Optional[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[int, int, int, int]], str]] = None
         multi_focus_items: List[Tuple[int, Tuple[int, int, int, int], str]] = []
-        from multi_thief import FramePersonSnapshot, draw_multi_focus_hud
         frame_snapshots: List[FramePersonSnapshot] = []
         outside_min_sec = 0.35
         if self.config.sensitivity <= 0.55:
@@ -463,8 +467,6 @@ class DetectorPosePipelineMixin:
                             is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.28
                             ctx_crop: Optional[np.ndarray] = None
                             if is_distant_vlm:
-                                from distant_cctv import build_distant_context_crop
-
                                 hi_pbox = (
                                     max(0, int(x1 * sx_hi)),
                                     max(0, int(y1 * sy_hi)),
@@ -1182,8 +1184,6 @@ class DetectorPosePipelineMixin:
             obj_hold_sec = 0.0
             obj_tr = getattr(self, "object_tracker", None)
             if obj_tr is not None and kps_f is not None and kcf_f is not None and not chest_only:
-                from object_tracker import draw_tracked_items
-
                 obj_upd = obj_tr.update(
                     cam_active_name,
                     tid,
@@ -1464,8 +1464,6 @@ class DetectorPosePipelineMixin:
             # Upgrade #2: End-of-Dwell / Departure Final VLM Rescue for distant shoppers
             departure_triggered = False
             if is_distant_person and self.config.vlm_check_enabled and not is_alert and not chest_only and not in_cashier_roi:
-                from distant_cctv import should_trigger_departure_check
-
                 if should_trigger_departure_check(
                     bbox=bbox,
                     frame_shape=(fh, fw),

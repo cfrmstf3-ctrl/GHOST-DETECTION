@@ -40,6 +40,7 @@ class CentralHubTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.srv.shutdown()
         self.srv.server_close()
+        self.db.close()
 
     def _req(self, path: str, method: str = "GET", body=None, headers=None):
         hdrs = dict(headers or {})

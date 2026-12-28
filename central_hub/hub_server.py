@@ -15,14 +15,17 @@ Runs on Python 3 stdlib + python3-cryptography (~20 MB RAM on Ubuntu 25.04 VDS).
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
+import http.client
 import http.cookies
 import json
 import os
 import re
 import secrets
 import shutil
+import ssl
 import threading
 import time
 import urllib.error
@@ -140,6 +143,82 @@ def _is_transient_gemini_error(err: str, status_code: int = 0) -> bool:
     return any(tok in low for tok in ("high demand", "overloaded", "temporarily", "unavailable", "timed out", "timeout", "503", "429"))
 
 
+class _GeminiHTTPSPool:
+    """Thread-safe keep-alive HTTPS pool for generativelanguage.googleapis.com.
+
+    Eliminates redundant 150-350 ms TCP+TLS handshakes across Stage-1 -> Stage-2
+    Gemini escalations and concurrent multi-store VLM verifications.
+    """
+
+    def __init__(self, host: str = "generativelanguage.googleapis.com", max_idle: int = 8, idle_ttl: float = 50.0) -> None:
+        self.host = host
+        self.max_idle = max(2, int(max_idle))
+        self.idle_ttl = float(idle_ttl)
+        self._lock = threading.Lock()
+        self._idle: List[Tuple[float, http.client.HTTPSConnection]] = []
+        self._ssl_ctx = ssl.create_default_context()
+
+    def _acquire(self, timeout_sec: float) -> http.client.HTTPSConnection:
+        now = time.monotonic()
+        with self._lock:
+            while self._idle:
+                ts, conn = self._idle.pop()
+                if (now - ts) <= self.idle_ttl and conn.sock is not None:
+                    conn.timeout = float(timeout_sec)
+                    try:
+                        conn.sock.settimeout(float(timeout_sec))
+                    except Exception:
+                        pass
+                    return conn
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return http.client.HTTPSConnection(self.host, 443, timeout=float(timeout_sec), context=self._ssl_ctx)
+
+    def _release(self, conn: http.client.HTTPSConnection) -> None:
+        with self._lock:
+            if len(self._idle) < self.max_idle and conn.sock is not None:
+                self._idle.append((time.monotonic(), conn))
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def post_json(self, path_and_query: str, body: bytes, timeout_sec: float = 11.0) -> Tuple[int, bytes]:
+        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
+        last_exc: Optional[BaseException] = None
+        for attempt in range(2):
+            conn = self._acquire(timeout_sec)
+            reused = conn.sock is not None
+            try:
+                conn.request("POST", path_and_query, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = int(resp.status)
+                if resp.will_close:
+                    conn.close()
+                else:
+                    self._release(conn)
+                return status, raw
+            except (http.client.HTTPException, OSError, BrokenPipeError, ConnectionResetError) as exc:
+                last_exc = exc
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                # Retry immediately once if a kept-alive idle socket was closed by Google's edge
+                if reused and attempt == 0:
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+
+_GEMINI_POOL = _GeminiHTTPSPool()
+
+
 def _call_gemini_model(
     frames_b64: List[str],
     context_note: str,
@@ -152,7 +231,7 @@ def _call_gemini_model(
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return {"ok": False, "error": "missing_gemini_api_key", "transient": False}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+    path_q = f"/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
     prompt = f"{PROMPT_TEXT}\n{extra_instruction}\nContext: {context_note}" if extra_instruction else f"{PROMPT_TEXT}\nContext: {context_note}"
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     for b64 in frames_b64:
@@ -166,17 +245,12 @@ def _call_gemini_model(
         gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
 
     body = json.dumps({"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            data = json.loads(resp.read().decode("utf-8", "ignore"))
-    except urllib.error.HTTPError as exc:
-        try:
-            err_j = json.loads(exc.read().decode("utf-8", "ignore"))
-            msg = (err_j.get("error") or {}).get("message") or f"gemini_http_{exc.code}"
-        except Exception:
-            msg = f"gemini_http_{exc.code}"
-        return {"ok": False, "error": str(msg)[:160], "transient": _is_transient_gemini_error(msg, exc.code)}
+        status, raw = _GEMINI_POOL.post_json(path_q, body, timeout_sec=timeout_sec)
+        data = json.loads(raw.decode("utf-8", "ignore")) if raw else {}
+        if status < 200 or status >= 300:
+            msg = ((data.get("error") or {}).get("message") if isinstance(data, dict) else None) or f"gemini_http_{status}"
+            return {"ok": False, "error": str(msg)[:160], "transient": _is_transient_gemini_error(msg, status)}
     except Exception as exc:
         msg = str(exc)[:140]
         return {"ok": False, "error": msg, "transient": _is_transient_gemini_error(msg, 0)}
@@ -365,6 +439,14 @@ class HubContext:
 def make_handler(ctx: HubContext):
     class GhostHubHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 25.0
+
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.settimeout(self.timeout)
+            except Exception:
+                pass
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return
@@ -382,15 +464,25 @@ def make_handler(ctx: HubContext):
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ghost-License, X-Ghost-License-Key, X-Ghost-HWID")
 
         def _send_bytes(self, code: int, body: bytes, content_type: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
+            use_gzip = (
+                len(body) >= 2048
+                and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+                and any(t in content_type for t in ("application/json", "text/html", "text/plain", "javascript", "text/css"))
+            )
+            payload = gzip.compress(body, compresslevel=5) if use_gzip else body
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(payload)))
             self._security_headers()
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if payload:
+                self.wfile.write(payload)
 
         def _send_file_range(self, file_path: Path, content_type: str) -> None:
             if not file_path.is_file():
@@ -975,6 +1067,14 @@ def _start_offline_watchdog(db: HubDatabase, stop_ev: threading.Event) -> None:
     threading.Thread(target=_loop, name="hub-offline-watchdog", daemon=True).start()
 
 
+class _ProductionHubServer(ThreadingHTTPServer):
+    """High-concurrency ThreadingHTTPServer with 128-slot TCP backlog and daemon threads."""
+
+    request_queue_size = 128
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def main() -> None:
     base_dir = Path(__file__).resolve().parent
     load_dotenv(base_dir / ".env")
@@ -989,8 +1089,8 @@ def main() -> None:
     stop_ev = threading.Event()
     _start_offline_watchdog(db, stop_ev)
 
-    server = ThreadingHTTPServer((host, port), make_handler(ctx))
-    print(f"Ghost Central Hub v2.0 listening on http://{host}:{port} (db={db_path})", flush=True)
+    server = _ProductionHubServer((host, port), make_handler(ctx))
+    print(f"Ghost Central Hub v2.0 listening on http://{host}:{port} (db={db_path}, backlog=128)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -998,6 +1098,7 @@ def main() -> None:
     finally:
         stop_ev.set()
         server.server_close()
+        db.close()
 
 
 if __name__ == "__main__":

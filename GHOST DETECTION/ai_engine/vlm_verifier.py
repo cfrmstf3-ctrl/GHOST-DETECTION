@@ -13,14 +13,117 @@ Offline-first guarantee: any network error, timeout, or unconfigured backend ret
 from __future__ import annotations
 
 import base64
+import gzip
+import http.client
 import json
 import os
+import ssl
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
+
+_TL_STATE = threading.local()
+
+
+def _get_thread_clahe() -> Any:
+    clahe = getattr(_TL_STATE, "clahe", None)
+    if clahe is None:
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4))
+        _TL_STATE.clahe = clahe
+    return clahe
+
+
+class _KeepAliveHTTPPool:
+    """Thread-safe HTTP/HTTPS keep-alive pool for low-latency Cloud VLM verification."""
+
+    def __init__(self, max_idle_per_host: int = 6, idle_ttl: float = 45.0) -> None:
+        self.max_idle_per_host = max(2, int(max_idle_per_host))
+        self.idle_ttl = float(idle_ttl)
+        self._lock = threading.Lock()
+        self._idle: Dict[Tuple[str, str, int], List[Tuple[float, http.client.HTTPConnection]]] = {}
+        self._ssl_ctx = ssl.create_default_context()
+
+    def _acquire(self, scheme: str, host: str, port: int, timeout_sec: float) -> Tuple[http.client.HTTPConnection, bool]:
+        key = (scheme, host, port)
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.get(key)
+            while bucket:
+                ts, conn = bucket.pop()
+                if (now - ts) <= self.idle_ttl and conn.sock is not None:
+                    conn.timeout = float(timeout_sec)
+                    try:
+                        conn.sock.settimeout(float(timeout_sec))
+                    except Exception:
+                        pass
+                    return conn, True
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=float(timeout_sec), context=self._ssl_ctx), False
+        return http.client.HTTPConnection(host, port, timeout=float(timeout_sec)), False
+
+    def _release(self, key: Tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < self.max_idle_per_host and conn.sock is not None:
+                bucket.append((time.monotonic(), conn))
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def post(self, url: str, body: bytes, headers: Dict[str, str], timeout_sec: float) -> Tuple[int, str, bytes]:
+        parsed = urllib.parse.urlsplit(url)
+        scheme = (parsed.scheme or "http").lower()
+        host = parsed.hostname or ""
+        port = int(parsed.port or (443 if scheme == "https" else 80))
+        path_q = parsed.path or "/"
+        if parsed.query:
+            path_q = f"{path_q}?{parsed.query}"
+        key = (scheme, host, port)
+        req_headers = {**headers, "Connection": "keep-alive", "Accept-Encoding": "gzip"}
+
+        last_exc: Optional[BaseException] = None
+        for attempt in range(2):
+            conn, reused = self._acquire(scheme, host, port, timeout_sec)
+            try:
+                conn.request("POST", path_q, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = int(resp.status)
+                reason = str(resp.reason or "")
+                enc = str(resp.getheader("Content-Encoding") or "").lower()
+                if resp.will_close:
+                    conn.close()
+                else:
+                    self._release(key, conn)
+                if "gzip" in enc and raw:
+                    raw = gzip.decompress(raw)
+                return status, reason, raw
+            except (http.client.HTTPException, OSError, BrokenPipeError, ConnectionResetError) as exc:
+                last_exc = exc
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+
+_VLM_HTTP_POOL = _KeepAliveHTTPPool()
 
 DEFAULT_CLOUD_VLM_URL = "http://93.177.102.28/api/vlm/verify"
 FALLBACK_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
@@ -90,8 +193,7 @@ def _enhance_distant_crop(img: np.ndarray) -> np.ndarray:
     mean_l = float(np.mean(l_ch))
     std_l = float(np.std(l_ch))
     if mean_l < 112.0 or std_l < 46.0:
-        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4))
-        l_ch = clahe.apply(l_ch)
+        l_ch = _get_thread_clahe().apply(l_ch)
         out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
     blur = cv2.GaussianBlur(out, (0, 0), 1.0)
     return cv2.addWeighted(out, 1.35, blur, -0.35, 0)
@@ -520,17 +622,31 @@ class CloudVLMVerifier:
         if self.url == DEFAULT_CLOUD_VLM_URL and FALLBACK_CLOUD_VLM_URL != self.url:
             urls_to_try.append(FALLBACK_CLOUD_VLM_URL)
 
+        use_proxy = bool(os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY") or os.environ.get("http_proxy") or os.environ.get("https_proxy"))
         last_err = "vlm_unreachable"
         for target_url in urls_to_try:
             try:
-                req = urllib.request.Request(
-                    target_url,
-                    data=payload,
-                    headers=headers,
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-                    data = json.loads(resp.read().decode("utf-8", "ignore"))
+                if use_proxy:
+                    req = urllib.request.Request(
+                        target_url,
+                        data=payload,
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                        status, reason_str, raw_bytes = int(resp.status), "", resp.read()
+                else:
+                    status, reason_str, raw_bytes = _VLM_HTTP_POOL.post(target_url, payload, headers, self.timeout_sec)
+
+                if status in (401, 403, 429):
+                    err_body = raw_bytes.decode("utf-8", "ignore")[:180]
+                    return {"available": False, "verdict": "uncertain", "reason": f"HTTP {status}: {err_body or reason_str}"[:120]}
+                if status < 200 or status >= 300:
+                    err_body = raw_bytes.decode("utf-8", "ignore")[:180]
+                    last_err = f"HTTP {status}: {err_body or reason_str}"[:120]
+                    continue
+
+                data = json.loads(raw_bytes.decode("utf-8", "ignore"))
                 if not isinstance(data, dict):
                     last_err = "bad_response"
                     continue
@@ -549,6 +665,6 @@ class CloudVLMVerifier:
                 if exc.code in (401, 403, 429):
                     return {"available": False, "verdict": "uncertain", "reason": f"HTTP {exc.code}: {err_body or exc.reason}"[:120]}
                 last_err = f"HTTP {exc.code}: {err_body or exc.reason}"[:120]
-            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
                 last_err = str(exc)[:100]
         return {"available": False, "verdict": "uncertain", "reason": last_err}

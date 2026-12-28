@@ -187,6 +187,9 @@ class ShopliftingDetector(
         self._view_jpeg_cache: Dict[Tuple[int, int], Tuple[int, bytes]] = {}  # (camera, max width) -> (frame, JPEG)
         self._latest_raw_frame: Optional[np.ndarray] = None
         self._last_jpeg_ts: float = 0.0
+        self._last_viewer_ts: float = time.monotonic()
+        self._last_headless_render_ts: float = 0.0
+        self._last_stats_refresh_ts: float = 0.0
         self._active_recordings = 0
         self._render_queue: LatestFrameQueue[Tuple[np.ndarray, Optional[np.ndarray], str]] = LatestFrameQueue()
         self._render_thread: Optional[threading.Thread] = None
@@ -623,6 +626,7 @@ class ShopliftingDetector(
 
     def get_latest_jpeg(self, camera_name: Optional[str] = None) -> Optional[bytes]:
         """Combined view, or the full-size view of one camera (encoded only for cameras someone is watching)."""
+        self._last_viewer_ts = time.monotonic()
         cam = (camera_name or "").strip()
         if cam and len(self.slots) > 1:
             index = next((i for i, s in enumerate(self.slots) if s.name == cam), -1)
@@ -634,6 +638,7 @@ class ShopliftingDetector(
 
     def get_clean_jpeg(self, camera_name: Optional[str], max_width: int = 960) -> Optional[bytes]:
         """Newest camera frame without anything drawn into it; privacy masks stay."""
+        self._last_viewer_ts = time.monotonic()
         slot = next((s for s in self.slots if s.name == camera_name), self.slots[0] if self.slots and not camera_name else None)
         if slot is None or not slot.camera.connected:
             return None
@@ -653,6 +658,7 @@ class ShopliftingDetector(
 
         `max_width=0` keeps the view's own size.
         """
+        self._last_viewer_ts = time.monotonic()
         slots = list(self.slots)
         if index < 0 or index >= len(slots):
             return None, -1
@@ -922,14 +928,22 @@ class ShopliftingDetector(
         last_view_seq_sum = -1
 
         while self.running:
+            now_mono = time.monotonic()
+            viewer_active = (now_mono - getattr(self, "_last_viewer_ts", now_mono)) <= 5.0
+            stats_due = (now_mono - getattr(self, "_last_stats_refresh_ts", 0.0)) >= 0.50
+
             self.stats["camera_count"] = len(self.slots)
             self.stats["camera_connected"] = any(slot.camera.connected for slot in self.slots)
-            self.stats["camera_statuses"] = self.get_camera_statuses()
-            self.stats["visitors_today"] = len(self._seen_visitors_today)
-            self.stats["vlm_calls_today"] = int(getattr(self.vlm_verifier, "calls_today", 0) or 0)
-            self.stats["recording_clips"] = self.clip_queue.active_count
-            self.stats["clip_queue_pending"] = self.clip_queue.pending_count
-            self.stats["clip_ai"] = self.clip_checks.state
+            if stats_due:
+                self._last_stats_refresh_ts = now_mono
+                self.stats["camera_statuses"] = self.get_camera_statuses()
+                self.stats["visitors_today"] = len(self._seen_visitors_today)
+                self.stats["vlm_calls_today"] = int(getattr(self.vlm_verifier, "calls_today", 0) or 0)
+                self.stats["recording_clips"] = self.clip_queue.active_count
+                self.stats["clip_queue_pending"] = self.clip_queue.pending_count
+                self.stats["clip_ai"] = self.clip_checks.state
+                self.stats["hardware_telemetry"] = self.load_balancer.sample()
+                self.stats["watchdog_reconnects"] = self.watchdog.summary()["total_reconnects"]
             err = next((slot.camera.error for slot in self.slots if slot.camera.error and not slot.camera.connected), None)
             if err and not self.stats["camera_connected"]:
                 self.stats["error"] = err
@@ -961,8 +975,6 @@ class ShopliftingDetector(
                 continue
 
             step = max(1, int(self.config.process_every_n), round(30.0 / self.looks_per_sec))
-            self.stats["hardware_telemetry"] = self.load_balancer.sample()
-            self.stats["watchdog_reconnects"] = self.watchdog.summary()["total_reconnects"]
             now_loop = time.time()
 
             # Fair multi-camera scheduling: pick the connected camera waited on longest (equal rate across all cameras)
@@ -1033,116 +1045,43 @@ class ShopliftingDetector(
                     want_analyze = (chosen_due is None) and is_fair_turn and not self._analysis_busy and due
 
                 if not want_analyze:
-                    self._draw_live_view(slot, frame, preview, now_loop)
+                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                        self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                     preview_counter += 1
                     if not updated_cam_name:
                         updated_cam_name = slot.name
                     continue
 
+                # Single-camera idle fast path: run lightweight motion gate BEFORE copying frame & full-frame CLAHE
+                if not multi_mode and not self._has_motion(preview, slot):
+                    slot.last_analyzed_ts = now_loop
+                    slot.propagator.clear()
+                    slot.person_count = 0
+                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                        self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
+                    preview_counter += 1
+                    updated_cam_name = slot.name
+                    # Still check tamper/angle/fire at 1 Hz in empty rooms so sabotage or fire is never missed
+                    if (now_mono - getattr(slot, "_last_idle_guard_ts", -1e9)) >= 1.0:
+                        setattr(slot, "_last_idle_guard_ts", now_mono)
+                        self._run_frame_guards(slot, preview, now_loop)
+                    continue
+
                 work_frame = preview.copy()
                 slot.propagator.note_frame(preview, now_loop)
-                self._draw_live_view(slot, frame, preview, now_loop)
+                if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                    self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                 preview_counter += 1
-                if self.config.tamper_alert_enabled:
-                    tamper_ev = self.camera_guard.update(slot.name, work_frame, now_loop)
-                    if tamper_ev is not None:
-                        # Suppress false nighttime lights-off blackout alarms outside store opening hours
-                        is_blackout_night = False
-                        if tamper_ev.get("kind") == "blackout":
-                            try:
-                                open_hm = str(getattr(self.config, "opening_time", "08:00") or "08:00").split(":")
-                                close_hm = str(getattr(self.config, "closing_time", "22:00") or "22:00").split(":")
-                                o_min = int(open_hm[0]) * 60 + int(open_hm[1])
-                                c_min = int(close_hm[0]) * 60 + int(close_hm[1])
-                                lt = time.localtime(now_loop)
-                                cur_min = lt.tm_hour * 60 + lt.tm_min
-                                if o_min < c_min:
-                                    is_blackout_night = (cur_min < o_min or cur_min >= c_min)
-                                elif o_min > c_min:
-                                    is_blackout_night = (c_min <= cur_min < o_min)
-                            except Exception:
-                                is_blackout_night = False
-                        if is_blackout_night:
-                            self._logger.info("Gece kapali saatlerde karanlik goruntu (sabotaj bildirimi bastirildi): %s", slot.name)
-                            tamper_ev = None
-                    angle_guard = getattr(self, "camera_angle_guard", None)
-                    if tamper_ev is None and angle_guard is not None:
-                        tamper_ev = angle_guard.update(
-                            slot.name,
-                            work_frame,
-                            now_loop,
-                            person_count=int(getattr(slot, "person_count", 0) or self.stats.get("person_count", 0)),
-                        )
-                    if tamper_ev is not None:
-                        self._active_camera_name = slot.name
-                        self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
-                        fh_t, fw_t = work_frame.shape[:2]
-                        self._emit_alert(
-                            frame=work_frame,
-                            bbox=(0, 0, fw_t, fh_t),
-                            confidence=0.95,
-                            reason=f"KAMERA SABOTAJI: {tamper_ev['reason']}",
-                            track_id=0,
-                            calib_features={"trigger": f"tamper_{tamper_ev['kind']}"},
-                            level="alarm",
-                            event_type="camera_tamper",
-                        )
-                        if self.config.telegram_bot_token and self.config.telegram_chat_id:
-                            send_telegram_tamper_async(
-                                self.config.telegram_bot_token,
-                                self.config.telegram_chat_id,
-                                slot.name,
-                                str(tamper_ev["reason"]),
-                                logger=self._logger,
-                            )
-                    elif (
-                        self.stats["tamper_warning"].startswith(f"{slot.name}: ")
-                        and self.camera_guard.view_is_back(slot.name)
-                        and (angle_guard is None or angle_guard.view_is_back(slot.name))
-                    ):
-                        self.stats["tamper_warning"] = ""
+                self._run_frame_guards(slot, work_frame, now_loop)
                 work_frame, low_light_on, _ = enhance_low_light_if_needed(
                     work_frame, enabled=bool(self.config.auto_low_light)
                 )
                 self.stats["low_light_active"] = bool(low_light_on)
-                if self.config.fire_alert_enabled or self.config.after_hours_alert_enabled:
-                    excl_p = (self.zone_manager.zones.get(slot.name) or {}).get("exclude") or ()
-                    safety_evs = slot.safety.update(
-                        work_frame,
-                        timestamp=now_loop,
-                        opening_time=self.config.opening_time,
-                        closing_time=self.config.closing_time,
-                        after_hours_enabled=bool(self.config.after_hours_alert_enabled),
-                        fire_detection_enabled=bool(self.config.fire_alert_enabled),
-                        excluded_polygons=excl_p,
-                    )
-                    if safety_evs:
-                        self._active_camera_name = slot.name
-                        fh_s, fw_s = work_frame.shape[:2]
-                        for sev in safety_evs:
-                            s_msg = (
-                                "Olasi yangin/alev hareketi! Acil kontrol edin."
-                                if sev == "possible_fire"
-                                else "Mesai disi hareket tespit edildi! Kontrol edin."
-                            )
-                            self._emit_alert(
-                                frame=work_frame,
-                                bbox=(0, 0, fw_s, fh_s),
-                                confidence=0.90,
-                                reason=s_msg,
-                                track_id=0,
-                                calib_features={"trigger": sev},
-                                level="alarm",
-                            )
                 updated_cam_name = slot.name
                 if multi_mode:
                     multi_cam_ready.append((slot.name, (slot, frame, work_frame)))
                 else:
                     slot.last_analyzed_ts = now_loop
-                    if not self._has_motion(work_frame, slot):
-                        slot.propagator.clear()
-                        slot.person_count = 0
-                        continue
                     chosen_due = (slot, frame, work_frame)
 
             oku_ms = round((time.perf_counter() - t_read0) * 1000.0, 1)
@@ -1184,10 +1123,11 @@ class ShopliftingDetector(
                 self._settle_idle()
 
             self.stats["person_count"] = sum(s.person_count for s in self.slots)
-            self.stats["dropped_frames"] = sum(s.camera.dropped_frames for s in self.slots) + self._render_queue.dropped
-            self.stats["ring_buffer_mb"] = round(sum(s.camera.ring_buffer_bytes() for s in self.slots) / (1024.0 * 1024.0), 2)
-            if getattr(self, "cam_scheduler", None) is not None and len(self.slots) > 1:
-                self.stats["enterprise_scheduler"] = self.cam_scheduler.summary()
+            if stats_due:
+                self.stats["dropped_frames"] = sum(s.camera.dropped_frames for s in self.slots) + self._render_queue.dropped
+                self.stats["ring_buffer_mb"] = round(sum(s.camera.ring_buffer_bytes() for s in self.slots) / (1024.0 * 1024.0), 2)
+                if getattr(self, "cam_scheduler", None) is not None and len(self.slots) > 1:
+                    self.stats["enterprise_scheduler"] = self.cam_scheduler.summary()
             self.stats["stage_ms"]["oku"] = oku_ms
 
             now = time.time()
@@ -1226,15 +1166,118 @@ class ShopliftingDetector(
                     self.clip_queue.active_count, self.clip_queue.pending_count,
                 )
 
-            # Encode only when some view actually changed (new camera frame or a finished analysis).
+            # Encode only when some view actually changed; throttle to 1 FPS when headless (no UI viewer)
             view_seq_sum = sum(s.drawn_seq for s in self.slots)
             if view_seq_sum != last_view_seq_sum:
-                last_view_seq_sum = view_seq_sum
-                self._submit_render(self._compose_views(), None, updated_cam_name)
+                if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                    last_view_seq_sum = view_seq_sum
+                    if not viewer_active:
+                        self._last_headless_render_ts = now_mono
+                    self._submit_render(self._compose_views(), None, updated_cam_name)
+                else:
+                    time.sleep(0.002)
             else:
                 time.sleep(0.001)
 
-    def _draw_live_view(self, slot: CameraSlot, frame: np.ndarray, preview: np.ndarray, now: float) -> None:
+    def _run_frame_guards(self, slot: CameraSlot, work_frame: np.ndarray, now_loop: float) -> None:
+        """Run tamper, angle-shift, fire, and after-hours guards without mutating `work_frame`."""
+        if self.config.tamper_alert_enabled:
+            tamper_ev = self.camera_guard.update(slot.name, work_frame, now_loop)
+            if tamper_ev is not None:
+                is_blackout_night = False
+                if tamper_ev.get("kind") == "blackout":
+                    try:
+                        open_hm = str(getattr(self.config, "opening_time", "08:00") or "08:00").split(":")
+                        close_hm = str(getattr(self.config, "closing_time", "22:00") or "22:00").split(":")
+                        o_min = int(open_hm[0]) * 60 + int(open_hm[1])
+                        c_min = int(close_hm[0]) * 60 + int(close_hm[1])
+                        lt = time.localtime(now_loop)
+                        cur_min = lt.tm_hour * 60 + lt.tm_min
+                        if o_min < c_min:
+                            is_blackout_night = (cur_min < o_min or cur_min >= c_min)
+                        elif o_min > c_min:
+                            is_blackout_night = (c_min <= cur_min < o_min)
+                    except Exception:
+                        is_blackout_night = False
+                if is_blackout_night:
+                    self._logger.info("Gece kapali saatlerde karanlik goruntu (sabotaj bildirimi bastirildi): %s", slot.name)
+                    tamper_ev = None
+            angle_guard = getattr(self, "camera_angle_guard", None)
+            if tamper_ev is None and angle_guard is not None:
+                tamper_ev = angle_guard.update(
+                    slot.name,
+                    work_frame,
+                    now_loop,
+                    person_count=int(getattr(slot, "person_count", 0) or self.stats.get("person_count", 0)),
+                )
+            if tamper_ev is not None:
+                self._active_camera_name = slot.name
+                self.stats["tamper_warning"] = f"{slot.name}: {tamper_ev['reason']}"
+                fh_t, fw_t = work_frame.shape[:2]
+                self._emit_alert(
+                    frame=work_frame,
+                    bbox=(0, 0, fw_t, fh_t),
+                    confidence=0.95,
+                    reason=f"KAMERA SABOTAJI: {tamper_ev['reason']}",
+                    track_id=0,
+                    calib_features={"trigger": f"tamper_{tamper_ev['kind']}"},
+                    level="alarm",
+                    event_type="camera_tamper",
+                )
+                if self.config.telegram_bot_token and self.config.telegram_chat_id:
+                    send_telegram_tamper_async(
+                        self.config.telegram_bot_token,
+                        self.config.telegram_chat_id,
+                        slot.name,
+                        str(tamper_ev["reason"]),
+                        logger=self._logger,
+                    )
+            elif (
+                self.stats["tamper_warning"].startswith(f"{slot.name}: ")
+                and self.camera_guard.view_is_back(slot.name)
+                and (angle_guard is None or angle_guard.view_is_back(slot.name))
+            ):
+                self.stats["tamper_warning"] = ""
+
+        if self.config.fire_alert_enabled or self.config.after_hours_alert_enabled:
+            excl_p = (self.zone_manager.zones.get(slot.name) or {}).get("exclude") or ()
+            safety_evs = slot.safety.update(
+                work_frame,
+                timestamp=now_loop,
+                opening_time=self.config.opening_time,
+                closing_time=self.config.closing_time,
+                after_hours_enabled=bool(self.config.after_hours_alert_enabled),
+                fire_detection_enabled=bool(self.config.fire_alert_enabled),
+                excluded_polygons=excl_p,
+            )
+            if safety_evs:
+                self._active_camera_name = slot.name
+                fh_s, fw_s = work_frame.shape[:2]
+                for sev in safety_evs:
+                    s_msg = (
+                        "Olasi yangin/alev hareketi! Acil kontrol edin."
+                        if sev == "possible_fire"
+                        else "Mesai disi hareket tespit edildi! Kontrol edin."
+                    )
+                    self._emit_alert(
+                        frame=work_frame,
+                        bbox=(0, 0, fw_s, fh_s),
+                        confidence=0.90,
+                        reason=s_msg,
+                        track_id=0,
+                        calib_features={"trigger": sev},
+                        level="alarm",
+                    )
+
+    def _draw_live_view(
+        self,
+        slot: CameraSlot,
+        frame: np.ndarray,
+        preview: np.ndarray,
+        now: float,
+        *,
+        viewer_active: bool = True,
+    ) -> None:
         """Draw zones and the carried-over people into `preview` and make it the camera's live view."""
         fh, fw = preview.shape[:2]
         carried = slot.propagator.propagate(now, fw, fh, frame=preview)  # first: it follows the picture, not the lines
@@ -1266,7 +1309,7 @@ class ShopliftingDetector(
                 col = item["color"]
                 cv2.rectangle(preview, (bx1, by1), (bx2, by2), col, 3 if item["confirmed"] else 2)
                 cv2.putText(preview, item["label"], (bx1, max(20, by1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
-        if self.config.focus_zoom_enabled and carried:
+        if viewer_active and self.config.focus_zoom_enabled and carried:
             render_best_dual_hand_zooms(raw_frame=frame, annotated=preview, items=carried, now=now)
         slot.last_view = preview
         slot.drawn_seq += 1

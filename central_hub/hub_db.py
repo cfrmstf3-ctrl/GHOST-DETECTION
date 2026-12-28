@@ -25,14 +25,37 @@ class HubDatabase:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._conn: Optional[sqlite3.Connection] = None
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        """Return persistent WAL SQLite connection (zero per-request FD leaks or PRAGMA storms)."""
+        if self._conn is None:
+            conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA cache_size=-16000")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA mmap_size=67108864")
+            self._conn = conn
+        return self._conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -125,6 +148,12 @@ class HubDatabase:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_licenses_hwid ON licenses(hwid, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_commands_store_status ON store_commands(store_id, status, id);
+                CREATE INDEX IF NOT EXISTS idx_evidence_created ON evidence_clips(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
+                CREATE INDEX IF NOT EXISTS idx_stores_last_seen ON stores(last_seen_ts DESC);
                 """
             )
 

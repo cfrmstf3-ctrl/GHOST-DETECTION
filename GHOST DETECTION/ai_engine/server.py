@@ -546,6 +546,7 @@ async def ws_alerts(websocket: WebSocket):
         while True:
             await asyncio.sleep(0.8)
             if state.detector is not None:
+                cached_statuses = state.detector.stats.get("camera_statuses")
                 await websocket.send_text(
                     json.dumps(
                         {
@@ -554,7 +555,7 @@ async def ws_alerts(websocket: WebSocket):
                                 **state.detector.stats,
                                 "version": APP_VERSION,
                                 "camera_names": state.detector.get_camera_names(),
-                                "camera_statuses": state.detector.get_camera_statuses(),
+                                "camera_statuses": cached_statuses if cached_statuses is not None else state.detector.get_camera_statuses(),
                             },
                         },
                         ensure_ascii=False,

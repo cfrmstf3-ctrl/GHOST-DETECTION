@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     level TEXT DEFAULT 'alarm'
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status);
 """
 
 
@@ -59,12 +60,16 @@ class AlertStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA temp_store=MEMORY")
         return conn
 
     def _init_db(self) -> None:
         with self._lock, closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             with conn:
                 conn.executescript(SCHEMA)
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()}

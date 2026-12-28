@@ -899,14 +899,7 @@ class DetectorAlertDispatchMixin:
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                # Tiered VLM acceptance: corroborated / physical Priority-0 cues confirm at >= 0.72,
-                # Priority-1 cues at >= 0.75, while weak single-cue candidates stay strict at >= 0.80.
-                min_vlm_conf = (
-                    0.72
-                    if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
-                    else (0.75 if prio == 1 else 0.80)
-                )
-                if res.get("available") and verdict == "theft" and conf >= min_vlm_conf:
+                if res.get("available") and verdict == "theft" and conf >= 0.72:
                     label = "EKIP PASLASMA HIRSIZLIGI" if tev.kind == "team_handoff" else "PERDELEME / GOZCU HIRSIZLIGI"
                     msg = f"KRITIK: {label} (ID:{tev.tids[0]} & ID:{tev.tids[1]})!"
                     if reason_tr:

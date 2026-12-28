@@ -131,6 +131,7 @@ class LegacyCameraAdapter:
         self.ring_buffer: Deque[Tuple[float, Any]] = collections.deque(
             maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
         )
+        self._ring_bytes: int = 0
         self._last_buf_time = 0.0
 
     def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
@@ -339,7 +340,10 @@ class LegacyCameraAdapter:
             self._fps_ts_window.append(now)
             if want_buf and buf_item is not None:
                 self._last_buf_time = now
+                if self.ring_buffer.maxlen is not None and len(self.ring_buffer) >= self.ring_buffer.maxlen:
+                    self._ring_bytes = max(0, self._ring_bytes - self._buf_item_nbytes(self.ring_buffer[0][1]))
                 self.ring_buffer.append((now, buf_item))
+                self._ring_bytes += self._buf_item_nbytes(buf_item)
         self._given_up = 0
         self.latest_queue.put_latest(frame)
 
@@ -470,15 +474,22 @@ class LegacyCameraAdapter:
             return item.copy() if copy_array else item
         return None
 
+    @staticmethod
+    def _buf_item_nbytes(item: Any) -> int:
+        if isinstance(item, (bytes, bytearray, memoryview)):
+            return len(item)
+        if isinstance(item, np.ndarray):
+            return int(item.nbytes)
+        return 0
+
     def ring_buffer_bytes(self) -> int:
-        """Exact current RAM usage of this camera's ring buffer in bytes."""
+        """O(1) exact current RAM usage of this camera's ring buffer in bytes."""
         with self.lock:
-            total = 0
-            for _, item in self.ring_buffer:
-                if isinstance(item, (bytes, bytearray, memoryview)):
-                    total += len(item)
-                elif isinstance(item, np.ndarray):
-                    total += int(item.nbytes)
+            if self._ring_bytes > 0 or not self.ring_buffer:
+                return int(self._ring_bytes)
+            # Fallback if tests appended directly into `self.ring_buffer`
+            total = sum(self._buf_item_nbytes(item) for _, item in self.ring_buffer)
+            self._ring_bytes = total
             return total
 
     def snapshot_ring_buffer(self) -> List[np.ndarray]:
