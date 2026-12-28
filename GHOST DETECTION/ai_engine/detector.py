@@ -243,7 +243,8 @@ class ShopliftingDetector:
         self._render_queue: LatestFrameQueue[Tuple[np.ndarray, Optional[np.ndarray], str]] = LatestFrameQueue()
         self._render_thread: Optional[threading.Thread] = None
         # Network stage runs off the display loop so the live view keeps camera FPS while a frame is analysed.
-        self._analysis_queue: LatestFrameQueue[Tuple[CameraSlot, np.ndarray, np.ndarray, float, Optional[int]]] = LatestFrameQueue()
+        # Accepts either a single camera tuple or a multi-camera batch list for enterprise GPU/OpenVINO batching.
+        self._analysis_queue: LatestFrameQueue[Any] = LatestFrameQueue()
         self._analysis_thread: Optional[threading.Thread] = None
         self._analysis_busy = False
         self._analyze_count = 0
@@ -264,6 +265,7 @@ class ShopliftingDetector:
         self._active_propagator: Optional[LightweightBoxPropagator] = None
         self._lost_tracks: Dict[int, PersonTrackState] = {}
         from distant_cctv import MotionAdaptiveZoomer, OverheadBehaviorMonitor, ShelfDeltaDetector
+        from enterprise_scale import PriorityCameraScheduler
         from multi_thief import ActiveThiefTracker, CrossCameraTracker, ShelfSweepTracker, TeamBehaviorDetector
         from vlm_verifier import CloudVLMVerifier
         self.vlm_verifier = CloudVLMVerifier(
@@ -275,6 +277,7 @@ class ShopliftingDetector:
         self.motion_zoomer = MotionAdaptiveZoomer()
         self.overhead_monitor = OverheadBehaviorMonitor()
         self.shelf_delta = ShelfDeltaDetector()
+        self.cam_scheduler = PriorityCameraScheduler()
         self._visitors_day_key: str = ""
         self._seen_visitors_today: set[Tuple[str, int]] = set()
         self._vlm_rescue_inflight: set[int] = set()
@@ -1180,6 +1183,7 @@ class ShopliftingDetector:
                 buffer_fps=self.config.clip_fps,
                 logger=self._logger,
                 loop_file=False,
+                compressed_buffer=True,
             )
             cam.mirror = name in self.config.mirror_names()
             cam.start()
@@ -1464,15 +1468,76 @@ class ShopliftingDetector:
         with self._frame_lock:
             self._latest_raw_frame = raw
 
+    def _run_analysis_batch(
+        self, batch_jobs: List[Tuple[CameraSlot, np.ndarray, np.ndarray, float, Optional[int]]]
+    ) -> None:
+        """Enterprise multi-camera batched network pass: runs ONE batched `predict()` across active cameras."""
+        if not batch_jobs:
+            return
+        if len(batch_jobs) == 1:
+            self._run_analysis(*batch_jobs[0])
+            return
+
+        from fast_backend import predict
+
+        t_net0 = time.perf_counter()
+        self._closer_look_ready()
+        work_frames = [j[2] for j in batch_jobs]
+        try:
+            batch_results = predict(
+                self.model,
+                work_frames,
+                self.config.imgsz,
+                self.config.conf_threshold,
+                self._infer_half,
+                iou=self.config.nms_iou,
+                agnostic_nms=self.config.agnostic_nms,
+            )
+        except Exception:
+            for job in batch_jobs:
+                self._run_analysis(*job)
+            return
+
+        per_cam_ms = round(((time.perf_counter() - t_net0) * 1000.0) / float(max(1, len(batch_jobs))), 1)
+        for idx, (slot, raw, work_frame, now_loop, view_seq) in enumerate(batch_jobs):
+            self.tracks = slot.tracks
+            self.camera = slot.camera
+            self._active_scene = slot.scene
+            self._active_camera_name = slot.name
+            self._active_propagator = slot.propagator
+            self._last_candidate_ms = 0.0
+            res_i = batch_results[idx] if idx < len(batch_results) else None
+            try:
+                view = self._analyze_frame(work_frame, slot.tracker, res_i, frame_ts=now_loop, raw_frame=raw)
+            except Exception:
+                view = work_frame
+                self.stats["analyze_errors"] = int(self.stats.get("analyze_errors", 0)) + 1
+                if now_loop - self._last_analyze_err_ts >= 30.0:
+                    self._last_analyze_err_ts = now_loop
+                    self._logger.exception("Toplu kare analizi hatasi (dongu devam ediyor): %s", slot.name)
+            if view_seq is None or slot.drawn_seq == view_seq:
+                slot.last_view = view
+                slot.drawn_seq += 1
+            slot.person_count = int(self.stats.get("person_count") or 0)
+            self._analyze_count += 1
+        self.stats["latency_ms"] = per_cam_ms
+        self.stats["stage_ms"]["tek_ag"] = per_cam_ms
+        self.stats["stage_ms"]["aday_ag"] = self._last_candidate_ms
+        with self._frame_lock:
+            self._latest_raw_frame = batch_jobs[-1][1]
+
     def _analysis_loop(self) -> None:
-        """Network consumer: analyses the newest frame handed over by the display loop."""
+        """Network consumer: analyses the newest single frame or multi-camera batch handed over by the display loop."""
         while self.running:
             job = self._analysis_queue.get_latest(timeout=0.05)
             if job is None:
                 self._settle_idle()
                 continue
             try:
-                self._run_analysis(*job)
+                if isinstance(job, list):
+                    self._run_analysis_batch(job)
+                else:
+                    self._run_analysis(*job)
             finally:
                 self._analysis_busy = False
 
@@ -1601,6 +1666,8 @@ class ShopliftingDetector:
 
             t_read0 = time.perf_counter()
             chosen_due: Optional[Tuple[CameraSlot, np.ndarray, np.ndarray]] = None
+            multi_cam_ready: List[Tuple[str, Tuple[CameraSlot, np.ndarray, np.ndarray]]] = []
+            multi_mode = len(self.slots) > 1 and getattr(self, "cam_scheduler", None) is not None
             saw_frame = False
             updated_cam_name = ""
             own_thread = self._analysis_thread is not None and self._analysis_thread.is_alive()
@@ -1641,20 +1708,22 @@ class ShopliftingDetector:
                 self.watchdog.heartbeat(slot.name, now_loop)
                 slot.frame_idx += 1
 
-                # Equal load-balanced step across all cameras (throttling slows all cameras alike).
-                # While the network stage is still busy, this frame is just drawn (never waits on it).
-                is_fair_turn = (len(self.slots) == 1) or (slot is oldest_slot)
-                # Without its own thread the analysis holds up the picture, so some pictures are only drawn in between.
-                due = analysis_due(step, now_loop - slot.last_analyzed_ts) if own_thread else slot.frame_idx % step == 0
-                want_analyze = (chosen_due is None) and is_fair_turn and not self._analysis_busy and due
-
                 priv_polys = self.zone_manager.privacy_polygons(slot.name)
                 preview = self._cap_preview(frame, 960)
                 if preview is frame:
                     preview = frame.copy()  # the camera's own picture stays clean for the zone editor and the hand close-ups
                 if priv_polys:
                     apply_privacy_masks(preview, priv_polys)
-                # Every picture is shown, also the one that goes to the networks (leaving it out cost up to 10 pictures a second).
+
+                if multi_mode:
+                    # Enterprise Priority Scheduler: classify camera into alert/active/idle in <0.15 ms
+                    self.cam_scheduler.observe_frame(slot.name, preview, now_loop, person_count=slot.person_count)
+                    want_analyze = not self._analysis_busy
+                else:
+                    is_fair_turn = (len(self.slots) == 1) or (slot is oldest_slot)
+                    due = analysis_due(step, now_loop - slot.last_analyzed_ts) if own_thread else slot.frame_idx % step == 0
+                    want_analyze = (chosen_due is None) and is_fair_turn and not self._analysis_busy and due
+
                 if not want_analyze:
                     self._draw_live_view(slot, frame, preview, now_loop)
                     preview_counter += 1
@@ -1662,7 +1731,6 @@ class ShopliftingDetector:
                         updated_cam_name = slot.name
                     continue
 
-                # Preview-sized frame (<=960px) used for motion gate + tamper guard + safety monitor + single-net analysis
                 work_frame = preview.copy()
                 slot.propagator.note_frame(preview, now_loop)
                 self._draw_live_view(slot, frame, preview, now_loop)
@@ -1727,12 +1795,15 @@ class ShopliftingDetector:
                                 level="alarm",
                             )
                 updated_cam_name = slot.name
-                slot.last_analyzed_ts = now_loop
-                if not self._has_motion(work_frame, slot):
-                    slot.propagator.clear()
-                    slot.person_count = 0
-                    continue
-                chosen_due = (slot, frame, work_frame)
+                if multi_mode:
+                    multi_cam_ready.append((slot.name, (slot, frame, work_frame)))
+                else:
+                    slot.last_analyzed_ts = now_loop
+                    if not self._has_motion(work_frame, slot):
+                        slot.propagator.clear()
+                        slot.person_count = 0
+                        continue
+                    chosen_due = (slot, frame, work_frame)
 
             oku_ms = round((time.perf_counter() - t_read0) * 1000.0, 1)
 
@@ -1745,7 +1816,24 @@ class ShopliftingDetector:
                 time.sleep(0.05)
                 continue
 
-            if chosen_due is not None:
+            if multi_mode and multi_cam_ready and not self._analysis_busy:
+                from enterprise_scale import recommended_batch_size
+
+                max_b = recommended_batch_size(len(self.slots), str(self.stats.get("infer_backend", "")))
+                picked = self.cam_scheduler.select_batch(multi_cam_ready, now_loop, max_batch=max_b)
+                batch_jobs: List[Tuple[CameraSlot, np.ndarray, np.ndarray, float, Optional[int]]] = []
+                for _, (sl_b, raw_b, wf_b) in picked:
+                    sl_b.last_analyzed_ts = now_loop
+                    batch_jobs.append((sl_b, raw_b, wf_b, now_loop, sl_b.drawn_seq))
+                if batch_jobs:
+                    if own_thread:
+                        self._analysis_busy = True
+                        self._analysis_queue.put_latest(batch_jobs)
+                    else:
+                        self._run_analysis_batch(batch_jobs)
+                elif not own_thread:
+                    self._settle_idle()
+            elif chosen_due is not None:
                 slot, raw, work_frame = chosen_due
                 if own_thread:
                     self._analysis_busy = True
@@ -1757,6 +1845,9 @@ class ShopliftingDetector:
 
             self.stats["person_count"] = sum(s.person_count for s in self.slots)
             self.stats["dropped_frames"] = sum(s.camera.dropped_frames for s in self.slots) + self._render_queue.dropped
+            self.stats["ring_buffer_mb"] = round(sum(s.camera.ring_buffer_bytes() for s in self.slots) / (1024.0 * 1024.0), 2)
+            if getattr(self, "cam_scheduler", None) is not None and len(self.slots) > 1:
+                self.stats["enterprise_scheduler"] = self.cam_scheduler.summary()
             self.stats["stage_ms"]["oku"] = oku_ms
 
             now = time.time()
@@ -4905,6 +4996,9 @@ class ShopliftingDetector:
         cam_ref = camera or self.camera
         cam_emit_name = camera_name or self._active_camera_name or self.config.camera_name
         alert_ts = at or time.time()
+        cam_sched = getattr(self, "cam_scheduler", None)
+        if cam_sched is not None:
+            cam_sched.boost_camera(cam_emit_name, alert_ts)
         if event_type == "theft" and level == "alarm":
             active_th = getattr(self, "active_thieves", None)
             if active_th is not None:

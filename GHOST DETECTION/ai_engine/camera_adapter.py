@@ -82,7 +82,17 @@ class LegacyCameraAdapter:
     OPEN_LIMIT_SEC, READ_LIMIT_SEC = 45.0, 5.0
     GRACE_SEC = 1.0  # a PC that just woke up is late everywhere: let the reader catch up first
 
-    def __init__(self, source: str, pre_seconds: int = 15, buffer_fps: int = 8, logger: Any = None, loop_file: bool = False, frame_filter: Any = None):
+    def __init__(
+        self,
+        source: str,
+        pre_seconds: int = 15,
+        buffer_fps: int = 8,
+        logger: Any = None,
+        loop_file: bool = False,
+        frame_filter: Any = None,
+        compressed_buffer: bool = True,
+        buffer_jpeg_quality: int = 78,
+    ):
         self.source = source.strip()
         self._frame_filter = frame_filter
         self.mirror = False  # flip left-right right after reading, so view, analysis and clips all agree
@@ -114,7 +124,11 @@ class LegacyCameraAdapter:
 
         self.buffer_fps = max(4, int(buffer_fps))
         self.pre_seconds = max(1, int(pre_seconds))
-        self.ring_buffer: Deque[Tuple[float, np.ndarray]] = collections.deque(
+        self.compressed_buffer = bool(compressed_buffer)
+        self.buffer_jpeg_quality = max(45, min(95, int(buffer_jpeg_quality)))
+        # Stores either compressed JPEG bytes (~35 KB/frame, ~95% RAM savings for 50-100 cameras)
+        # or raw BGR ndarray if compressed_buffer=False. Snapshot methods transparently return BGR arrays.
+        self.ring_buffer: Deque[Tuple[float, Any]] = collections.deque(
             maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
         )
         self._last_buf_time = 0.0
@@ -305,19 +319,27 @@ class LegacyCameraAdapter:
         frame = self._normalize_frame(raw)
         if self.mirror:
             frame = cv2.flip(frame, 1)
+        buf_item: Any = None
+        want_buf = ring and (now - self._last_buf_time >= 1.0 / float(self.buffer_fps))
+        if want_buf:
+            h, w = frame.shape[:2]
+            if w > 640:
+                small = cv2.resize(frame, (640, max(2, int(h * (640.0 / w)))), interpolation=cv2.INTER_AREA)
+            else:
+                small = frame if self.compressed_buffer else frame.copy()
+            if self.compressed_buffer:
+                ok_enc, enc = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), self.buffer_jpeg_quality])
+                buf_item = enc.tobytes() if ok_enc else small.copy()
+            else:
+                buf_item = small
         with self.lock:
             self.frame = frame
             self.last_frame_ts = now
             self.frames_read += 1
             self._fps_ts_window.append(now)
-            if ring and now - self._last_buf_time >= 1.0 / float(self.buffer_fps):
+            if want_buf and buf_item is not None:
                 self._last_buf_time = now
-                h, w = frame.shape[:2]
-                if w > 640:
-                    small = cv2.resize(frame, (640, max(2, int(h * (640.0 / w)))), interpolation=cv2.INTER_AREA)
-                else:
-                    small = frame.copy()
-                self.ring_buffer.append((now, small))
+                self.ring_buffer.append((now, buf_item))
         self._given_up = 0
         self.latest_queue.put_latest(frame)
 
@@ -438,19 +460,58 @@ class LegacyCameraAdapter:
             "downtime_sec": round(downtime, 1),
         }
 
+    @staticmethod
+    def _decode_buf_item(item: Any, *, copy_array: bool = False) -> Optional[np.ndarray]:
+        if isinstance(item, (bytes, bytearray, memoryview)):
+            arr = np.frombuffer(item, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            return img if (img is not None and img.size > 0) else None
+        if isinstance(item, np.ndarray):
+            return item.copy() if copy_array else item
+        return None
+
+    def ring_buffer_bytes(self) -> int:
+        """Exact current RAM usage of this camera's ring buffer in bytes."""
+        with self.lock:
+            total = 0
+            for _, item in self.ring_buffer:
+                if isinstance(item, (bytes, bytearray, memoryview)):
+                    total += len(item)
+                elif isinstance(item, np.ndarray):
+                    total += int(item.nbytes)
+            return total
+
     def snapshot_ring_buffer(self) -> List[np.ndarray]:
         with self.lock:
-            return [f.copy() for _, f in self.ring_buffer]
+            raw_items = [f for _, f in self.ring_buffer]
+        out: List[np.ndarray] = []
+        for item in raw_items:
+            img = self._decode_buf_item(item, copy_array=True)
+            if img is not None:
+                out.append(img)
+        return out
 
     def snapshot_ring_buffer_before(self, alert_ts: float, pre_seconds: float = 15.0) -> List[Tuple[float, np.ndarray]]:
-        """Pictures of the seconds before an alert. Read only: alerts in quick succession share them, they are not copied."""
+        """Pictures of the seconds before an alert (decodes compressed JPEG entries outside the lock)."""
         cutoff = float(alert_ts) - max(1.0, float(pre_seconds))
         with self.lock:
-            return [(ts, f) for ts, f in self.ring_buffer if cutoff <= ts <= float(alert_ts)]
+            raw_items = [(ts, f) for ts, f in self.ring_buffer if cutoff <= ts <= float(alert_ts)]
+        out: List[Tuple[float, np.ndarray]] = []
+        for ts, item in raw_items:
+            img = self._decode_buf_item(item, copy_array=False)
+            if img is not None:
+                out.append((ts, img))
+        return out
 
     def snapshot_ring_buffer_after(self, alert_ts: float) -> List[Tuple[float, np.ndarray]]:
         with self.lock:
-            return [(ts, f) for ts, f in self.ring_buffer if ts > float(alert_ts)]
+            raw_items = [(ts, f) for ts, f in self.ring_buffer if ts > float(alert_ts)]
+        out: List[Tuple[float, np.ndarray]] = []
+        for ts, item in raw_items:
+            img = self._decode_buf_item(item, copy_array=False)
+            if img is not None:
+                out.append((ts, img))
+        return out
 
     def stop(self) -> None:
         self.running = False

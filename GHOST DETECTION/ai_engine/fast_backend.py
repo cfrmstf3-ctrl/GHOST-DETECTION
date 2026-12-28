@@ -520,20 +520,73 @@ class NativeYOLOModel:
             return [np.asarray(o) for o in outs]
         raise RuntimeError("NativeYOLOModel yuklenmedi")
 
-    def _infer_one(
+    def _ort_supports_dynamic_batch(self) -> bool:
+        if self._ort_session is None:
+            return False
+        try:
+            bdim = self._ort_session.get_inputs()[0].shape[0]
+            return not isinstance(bdim, int)
+        except Exception:
+            return False
+
+    def _forward_batch(self, blobs: Sequence[np.ndarray]) -> List[List[np.ndarray]]:
+        """Run multi-camera batch inference via dynamic-batch ORT/GPU or OpenVINO async request pool."""
+        n = len(blobs)
+        if n == 0:
+            return []
+        if n == 1:
+            return [self._forward(blobs[0])]
+
+        # Path A: True tensor batching on dynamic-batch ONNX Runtime (CUDA / TensorRT / DirectML / CPU)
+        if self._ort_session is not None and self._ort_supports_dynamic_batch():
+            try:
+                stacked = np.concatenate(blobs, axis=0)
+                outs = self._ort_session.run(None, {self._ort_input_name: stacked})
+                return [[np.asarray(o[i : i + 1]) for o in outs] for i in range(n)]
+            except Exception:
+                pass
+
+        # Path B: Parallel OpenVINO Async InferRequest pool across CPU cores
+        if self._ov_compiled is not None:
+            try:
+                pool = getattr(self, "_ov_async_pool", None)
+                pool_size = min(4, max(2, (os.cpu_count() or 4) // 2))
+                if pool is None:
+                    pool = [self._ov_compiled.create_infer_request() for _ in range(pool_size)]
+                    self._ov_async_pool = pool
+                all_outs: List[List[np.ndarray]] = []
+                with self._ov_lock:
+                    for offset in range(0, n, len(pool)):
+                        chunk = blobs[offset : offset + len(pool)]
+                        active_reqs = []
+                        for req, b in zip(pool, chunk):
+                            req.start_async({0: b})
+                            active_reqs.append(req)
+                        for req in active_reqs:
+                            req.wait()
+                            all_outs.append([
+                                np.asarray(req.get_output_tensor(i).data).copy()
+                                for i in range(len(self._ov_compiled.outputs))
+                            ])
+                return all_outs
+            except Exception:
+                pass
+
+        return [self._forward(b) for b in blobs]
+
+    def _decode_outputs(
         self,
-        frame: np.ndarray,
+        outs: List[np.ndarray],
         conf: float,
         iou: float,
         agnostic_nms: bool,
         classes: Optional[Sequence[int]],
+        ratio: float,
+        pad_x: float,
+        pad_y: float,
+        orig_h: int,
+        orig_w: int,
     ) -> NativeResult:
-        orig_h, orig_w = frame.shape[:2]
-        padded, ratio, pad_x, pad_y = _letterbox(frame, self.input_h, self.input_w)
-        # Single fused C++ SIMD pass: BGR->RGB + HWC->NCHW + uint8->float32/255 (~3.5x faster, minimal temp RAM)
-        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False)
-
-        outs = self._forward(blob)
         raw = outs[0]
         if raw.ndim == 3:
             raw = raw[0]
@@ -656,6 +709,44 @@ class NativeYOLOModel:
             orig_shape=(orig_h, orig_w),
         )
 
+    def _infer_one(
+        self,
+        frame: np.ndarray,
+        conf: float,
+        iou: float,
+        agnostic_nms: bool,
+        classes: Optional[Sequence[int]],
+    ) -> NativeResult:
+        orig_h, orig_w = frame.shape[:2]
+        padded, ratio, pad_x, pad_y = _letterbox(frame, self.input_h, self.input_w)
+        # Single fused C++ SIMD pass: BGR->RGB + HWC->NCHW + uint8->float32/255 (~3.5x faster, minimal temp RAM)
+        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False)
+        outs = self._forward(blob)
+        return self._decode_outputs(outs, conf, iou, agnostic_nms, classes, ratio, pad_x, pad_y, orig_h, orig_w)
+
+    def _infer_batch(
+        self,
+        frames: Sequence[np.ndarray],
+        conf: float,
+        iou: float,
+        agnostic_nms: bool,
+        classes: Optional[Sequence[int]],
+    ) -> List[NativeResult]:
+        if len(frames) == 1:
+            return [self._infer_one(frames[0], conf, iou, agnostic_nms, classes)]
+        blobs: List[np.ndarray] = []
+        metas: List[Tuple[float, float, float, int, int]] = []
+        for fr in frames:
+            oh, ow = fr.shape[:2]
+            padded, ratio, pad_x, pad_y = _letterbox(fr, self.input_h, self.input_w)
+            blobs.append(cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False))
+            metas.append((ratio, pad_x, pad_y, oh, ow))
+        batch_outs = self._forward_batch(blobs)
+        return [
+            self._decode_outputs(outs, conf, iou, agnostic_nms, classes, r, px, py, oh, ow)
+            for outs, (r, px, py, oh, ow) in zip(batch_outs, metas)
+        ]
+
     def _decode_e2e(
         self,
         det: np.ndarray,
@@ -719,7 +810,9 @@ class NativeYOLOModel:
         verbose: bool = False,
     ) -> List[NativeResult]:
         if isinstance(source, (list, tuple)):
-            return [self._infer_one(fr, float(conf), float(iou), bool(agnostic_nms), classes) for fr in source]
+            if len(source) == 0:
+                return []
+            return self._infer_batch(source, float(conf), float(iou), bool(agnostic_nms), classes)
         return [self._infer_one(source, float(conf), float(iou), bool(agnostic_nms), classes)]
 
 

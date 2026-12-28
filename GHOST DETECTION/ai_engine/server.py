@@ -136,7 +136,20 @@ async def lifespan(app: FastAPI):
         saved["first_run_done"] = True
         state.config_store.save(saved)
 
+    # Enterprise Multi-Process Sharding hook (`fleet_worker.py`): pin this OS worker to its assigned cameras
+    shard_src = os.environ.get("GHOST_SHARD_SOURCE", "").strip()
+    if shard_src:
+        saved = dict(saved)
+        saved["camera_source"] = shard_src
+        saved["camera_name"] = os.environ.get("GHOST_SHARD_CAMERA_NAME", "Kamera 1").strip() or "Kamera 1"
+        saved["extra_cameras"] = os.environ.get("GHOST_SHARD_EXTRA_CAMERAS", "")
+        saved["cameras_discovered"] = True
+        saved["first_run_done"] = True
+
     cfg = state.build_detector_config(saved, alerts_dir=str(state.data_dirs["alerts"]))
+    shard_max = os.environ.get("GHOST_SHARD_MAX_CAMERAS", "").strip()
+    if shard_max.isdigit() and int(shard_max) > 0:
+        cfg.max_cameras = int(shard_max)
     graphics.allow(bool(saved.get("graphics_boost", True)))
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)
     state.detector = ShopliftingDetector(cfg, on_alert=state.broadcast_alert_sync)
