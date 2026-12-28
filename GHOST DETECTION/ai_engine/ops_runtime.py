@@ -410,6 +410,75 @@ class HardwareLoadBalancer:
 
 
 _CONVERT_LOCK = threading.Lock()
+_HW_ENC_LOCK = threading.Lock()
+_BEST_H264_ENCODER: Optional[Tuple[str, List[str]]] = None
+
+_CPU_H264_ARGS = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "1"]
+
+
+def select_best_h264_encoder(ffmpeg_exe: Optional[str] = None) -> Tuple[str, List[str]]:
+    """Auto-benchmark available H.264 encoders (NVENC/AMF/QSV/MF vs libx264) once and cache the fastest.
+
+    Hardware encoders win when available and within 1.4x of CPU wall-clock time (keeping CPU free for AI);
+    otherwise `libx264 -preset ultrafast -threads 1` wins cleanly with zero init overhead.
+    """
+    global _BEST_H264_ENCODER
+    with _HW_ENC_LOCK:
+        if _BEST_H264_ENCODER is not None:
+            return _BEST_H264_ENCODER
+        exe = ffmpeg_exe or find_ffmpeg()
+        if not exe or os.environ.get("GHOST_DISABLE_HW_ENCODE", "0").strip() == "1":
+            _BEST_H264_ENCODER = ("libx264", list(_CPU_H264_ARGS))
+            return _BEST_H264_ENCODER
+
+        import tempfile
+
+        candidates = [
+            ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "25", "-pix_fmt", "yuv420p"], True),
+            ("h264_amf", ["-c:v", "h264_amf", "-quality", "speed", "-pix_fmt", "yuv420p"], True),
+            ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "25", "-pix_fmt", "yuv420p"], True),
+            ("h264_mf", ["-c:v", "h264_mf", "-rate_control", "quality", "-quality", "75", "-pix_fmt", "yuv420p"], True),
+            ("libx264", list(_CPU_H264_ARGS), False),
+        ]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        timings: List[Tuple[float, str, List[str], bool]] = []
+        cpu_ms = 1e9
+        try:
+            with tempfile.TemporaryDirectory(prefix="ghost_enc_") as td:
+                td_p = Path(td)
+                for name, args, is_hw in candidates:
+                    out = td_p / f"{name}.mp4"
+                    t0 = time.perf_counter()
+                    try:
+                        done = subprocess.run(
+                            [
+                                exe, "-y", "-loglevel", "error",
+                                "-f", "lavfi", "-i", "color=c=black:s=320x240:r=8:d=2",
+                                *args, "-movflags", "+faststart", str(out),
+                            ],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            timeout=4.0,
+                            creationflags=flags,
+                        )
+                        dt_ms = (time.perf_counter() - t0) * 1000.0
+                        if done.returncode == 0 and out.is_file() and out.stat().st_size > 256:
+                            timings.append((dt_ms, name, args, is_hw))
+                            if not is_hw:
+                                cpu_ms = dt_ms
+                    except (OSError, subprocess.SubprocessError):
+                        continue
+        except OSError:
+            pass
+
+        chosen: Tuple[str, List[str]] = ("libx264", list(_CPU_H264_ARGS))
+        if timings:
+            # Prefer a hardware encoder if it's fast (<= 1.4x CPU wall-clock) so live AI keeps full CPU!
+            hw_ok = [t for t in timings if t[3] and t[0] <= max(180.0, cpu_ms * 1.4)]
+            best = min(hw_ok, key=lambda x: x[0]) if hw_ok else min(timings, key=lambda x: x[0])
+            chosen = (best[1], list(best[2]))
+        _BEST_H264_ENCODER = chosen
+        return _BEST_H264_ENCODER
 
 
 def find_ffmpeg() -> str:
@@ -431,7 +500,7 @@ def plays_in_browser(path: Path) -> bool:
 
 
 def ensure_browser_mp4(path: Path) -> bool:
-    """Rewrite an MP4 as H.264 in place. OpenCV writes MPEG-4 Part 2, which browsers and phones refuse to play."""
+    """Rewrite an MP4 as H.264 in place using the fastest verified HW/SW encoder (fallback: libx264)."""
     path = Path(path)
     with _CONVERT_LOCK:  # one at a time: a burst of alerts must not take the CPU from the live analysis
         if not path.is_file():
@@ -442,23 +511,27 @@ def ensure_browser_mp4(path: Path) -> bool:
         if not exe:
             return False
         tmp = path.with_name(f"{path.stem}.h264.tmp.mp4")
-        cmd = [
-            exe, "-y", "-loglevel", "error", "-i", str(path), "-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "1",
-            "-movflags", "+faststart", str(tmp),
-        ]
-        # Run below normal priority with 1 thread so clip export never starves the 30 FPS live camera view!
+        enc_name, enc_args = select_best_h264_encoder(exe)
+        attempts: List[List[str]] = [enc_args]
+        if enc_name != "libx264":
+            attempts.append(list(_CPU_H264_ARGS))
+        # Run below normal priority so clip export never starves the live camera view!
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        try:
-            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=flags)
-            if done.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 512:
-                return False
-            tmp.replace(path)
-            return True
-        except (OSError, subprocess.SubprocessError):
-            return False
-        finally:
-            tmp.unlink(missing_ok=True)
+        for v_args in attempts:
+            cmd = [
+                exe, "-y", "-loglevel", "error", "-i", str(path), "-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                *v_args, "-movflags", "+faststart", str(tmp),
+            ]
+            try:
+                done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=flags)
+                if done.returncode == 0 and tmp.is_file() and tmp.stat().st_size >= 512:
+                    tmp.replace(path)
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        return False
 
 
 class ClipRecorderQueue:

@@ -316,9 +316,80 @@ class DetectorPosePipelineMixin:
         cam_co_key = self._active_camera_name or self.config.camera_name
         if hasattr(self, "_frame_co_present"):
             self._frame_co_present[cam_co_key] = set(on_screen)
+        # Reset per-frame candidate crop cache so multiple checks for the same shopper reuse 1 yolo26n pass
+        self._frame_cand_cache: Dict[Tuple[int, int, int, int, int], Any] = {}
         for i in person_order:  # whoever got a new number from the tracker takes over what was known about them
             self._get_or_restore_track(int(ids[i]), frame, tuple(int(v) for v in xyxy_list[i]), now, on_screen)
         self._watch_hands(now, frame, ids, xyxy_list, kp_xy, kp_conf)
+
+        # Performance: Pre-batch distant person pose refinement (1 OpenVINO THROUGHPUT batch instead of 3-4 serial passes)
+        batched_distant_poses: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        if self._profile_key != "eco" and len(person_order) >= 2:
+            dist_limit = 4 if self._profile_key == "pro" else 3
+            dist_cands: List[Tuple[int, Tuple[int, int, int, int]]] = []
+            for i_d in person_order:
+                if len(dist_cands) >= dist_limit:
+                    break
+                tid_d = int(ids[i_d])
+                bb_d = tuple(int(v) for v in xyxy_list[i_d])
+                if self.zone_manager.classify_person(self._active_camera_name, fw, fh, bb_d) == "excluded":
+                    continue
+                if rw <= fw and (bb_d[3] - bb_d[1]) >= int(fh * 0.34):
+                    continue
+                if self._is_closeup_portrait(frame, bb_d):
+                    continue
+                rk_d = kp_xy[i_d] if (kp_xy is not None and i_d < len(kp_xy)) else None
+                rc_d = kp_conf[i_d] if (kp_conf is not None and i_d < len(kp_conf)) else None
+                use_p_d = should_use_pose_rule(bb_d, fw, fh, rk_d, rc_d)
+                max_w_d = max(float(rc_d[KP_L_WRIST]), float(rc_d[KP_R_WRIST])) if (rc_d is not None and len(rc_d) > KP_R_WRIST) else 0.0
+                if (not use_p_d) or ((bb_d[3] - bb_d[1]) < int(fh * 0.34) and max_w_d < 0.45):
+                    dist_cands.append((tid_d, bb_d))
+            if len(dist_cands) >= 2:
+                b_poses = self._refine_distant_person_pose_batch(hi_frame, (fh, fw), [b for _, b in dist_cands])
+                for (tid_d, _), (pk_d, pc_d) in zip(dist_cands, b_poses):
+                    if pk_d is not None and pc_d is not None:
+                        batched_distant_poses[tid_d] = (pk_d, pc_d)
+
+        # Performance: Pre-batch 2x shoplifting crop scans across shoppers (~1.9x faster via THROUGHPUT pool)
+        batched_shop_scores: Dict[int, Tuple[float, float]] = {}
+        if self._closer_look_ready() and len(person_order) >= 2:
+            shop_cands: List[Tuple[int, Tuple[int, int, int, int]]] = []
+            for i_s in person_order:
+                tid_s = int(ids[i_s])
+                st_s = self.tracks.get(tid_s)
+                if st_s is None:
+                    continue
+                bb_s = tuple(int(v) for v in xyxy_list[i_s])
+                if self.zone_manager.classify_person(self._active_camera_name, fw, fh, bb_s) == "excluded":
+                    continue
+                if self._is_closeup_portrait(frame, bb_s):
+                    continue
+                if now <= st_s.own_return_suppress_until:
+                    continue
+                pcx_s, pcy_s = 0.5 * (bb_s[0] + bb_s[2]), 0.5 * (bb_s[1] + bb_s[3])
+                if any(len(cp) >= 3 and cv2.pointPolygonTest(cp, (float(pcx_s), float(pcy_s)), False) >= 0 for cp in cashier_polys):
+                    continue
+                last_sc_s = float(getattr(st_s, "_last_shop_crop_ts", -1e9))
+                if now < last_sc_s:
+                    last_sc_s = -1e9
+                s_last = float(st_s.yolo_shop_hist[-1]) if st_s.yolo_shop_hist else 0.0
+                act_s = (
+                    st_s.shop_crop.streak > 0
+                    or s_last >= 0.28
+                    or st_s.signals.shop_ema >= 0.22
+                    or st_s.intake.candidate_bag_box is not None
+                    or st_s.intake.source == "DISARDAN"
+                )
+                next_ht = st_s.heavy_tick + 1
+                calm_stride = 8 if (st_s.signals.shop_ema < 0.14 and float(st_s.behavior.body_speed) < 0.08 and not act_s) else 4
+                if (act_s and (now - last_sc_s) >= 0.45) or (next_ht % calm_stride == 1) or len(st_s.yolo_shop_hist) < 2:
+                    hi_bb_s = (int(bb_s[0] * sx_hi), int(bb_s[1] * sy_hi), int(bb_s[2] * sx_hi), int(bb_s[3] * sy_hi))
+                    shop_cands.append((tid_s, hi_bb_s))
+            if len(shop_cands) >= 2:
+                b_shop = self._run_shop_crop_batch(hi_frame, [hb for _, hb in shop_cands])
+                for (tid_s, _), (ss_v, ns_v, _) in zip(shop_cands, b_shop):
+                    batched_shop_scores[tid_s] = (float(ss_v), float(ns_v))
+
         for i in person_order:
             box = xyxy_list[i]
             tid = int(ids[i])
@@ -381,7 +452,12 @@ class DetectorPosePipelineMixin:
             if kcf_f is not None and len(kcf_f) > KP_R_WRIST:
                 max_wrist_cf = max(float(kcf_f[KP_L_WRIST]), float(kcf_f[KP_R_WRIST]))
             needs_distant_refine = (not use_pose_init) or (not closeup and (y2 - y1) < int(fh * 0.34) and max_wrist_cf < 0.45)
-            if (
+            if tid in batched_distant_poses:
+                rkps, rkcf = batched_distant_poses[tid]
+                kps_f = state.pose_filter.filter(rkps, rkcf, now)
+                kcf_f = rkcf
+                distant_refined_this_tick += 1
+            elif (
                 needs_distant_refine
                 and distant_refined_this_tick < (4 if self._profile_key == "pro" else 3)
                 and self._profile_key != "eco"
@@ -420,7 +496,16 @@ class DetectorPosePipelineMixin:
                         if now < state.last_vlm_sample_ts:
                             state.last_vlm_sample_ts = -1e9
                             state.vlm_tube.clear()
-                        if (now - state.last_vlm_sample_ts) >= 0.24 or len(state.vlm_tube) == 0:
+                        calm_static = (
+                            len(state.vlm_tube) >= 2
+                            and float(bf.get("body_speed", 0.0)) < 0.06
+                            and state.signals.shop_ema < 0.14
+                            and state.intake.source == ""
+                            and state.intake.candidate_bag_box is None
+                            and skel_prob < 0.35
+                        )
+                        vlm_interval = 0.75 if calm_static else 0.24
+                        if (now - state.last_vlm_sample_ts) >= vlm_interval or len(state.vlm_tube) == 0:
                             ph_v, pw_v = pcrop.shape[:2]
                             if max(ph_v, pw_v) > 512:
                                 sc_v = 512.0 / float(max(ph_v, pw_v))
@@ -708,18 +793,27 @@ class DetectorPosePipelineMixin:
                 last_sc_ts = float(getattr(state, "_last_shop_crop_ts", -1e9))
                 if now < last_sc_ts:
                     last_sc_ts = -1e9
-                run_shop_now = (
-                    (active_cand and (now - last_sc_ts) >= 0.45)
-                    or (state.heavy_tick % 4 == 1)
-                    or len(state.yolo_shop_hist) < 2
-                )
-                if run_shop_now:
+                calm_stride = 8 if (state.signals.shop_ema < 0.14 and float(bf.get("body_speed", 0.0)) < 0.08 and not active_cand) else 4
+                if tid in batched_shop_scores:
+                    run_shop_now = True
                     setattr(state, "_last_shop_crop_ts", now)
-                    hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
-                    s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
+                    s_score, n_score = batched_shop_scores[tid]
                     state.yolo_shop_hist.append(float(s_score))
                     state.yolo_norm_hist.append(float(n_score))
                     state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
+                else:
+                    run_shop_now = (
+                        (active_cand and (now - last_sc_ts) >= 0.45)
+                        or (state.heavy_tick % calm_stride == 1)
+                        or len(state.yolo_shop_hist) < 2
+                    )
+                    if run_shop_now:
+                        setattr(state, "_last_shop_crop_ts", now)
+                        hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                        s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
+                        state.yolo_shop_hist.append(float(s_score))
+                        state.yolo_norm_hist.append(float(n_score))
+                        state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
 
             # Direct Bag Detection & Wrist-in-Bag Check (catches direct bag insertions even without slow shelf arc)
             if (

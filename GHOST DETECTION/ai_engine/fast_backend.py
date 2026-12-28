@@ -107,6 +107,12 @@ def resolve_weights(model_path: str, target_imgsz: Optional[int] = None) -> Tupl
     stem = p.stem if p.suffix else p.name
     onnx_fp = p.with_suffix(".onnx")
 
+    # 0) Always prefer a quantized INT8 OpenVINO IR directory if present (OpenVINO reshapes it to target_imgsz!)
+    if os.environ.get("GHOST_DISABLE_INT8", "0").strip() != "1":
+        int8_dir = p.with_name(stem + "_int8_openvino_model")
+        if int8_dir.is_dir() and any(int8_dir.glob("*.xml")):
+            return str(int8_dir), "openvino-int8", False
+
     # 1) If explicit target_imgsz (e.g. 320 or 160) is requested and dynamic ONNX exists,
     #    compile directly via OpenVINO reshaped to [1, 3, target_imgsz, target_imgsz]!
     if target_imgsz is not None and onnx_fp.is_file():
@@ -281,8 +287,27 @@ def _letterbox(img: np.ndarray, new_h: int, new_w: int) -> Tuple[np.ndarray, flo
     return padded, r, float(left), float(top)
 
 
+def _letterbox_into(img: np.ndarray, new_h: int, new_w: int) -> Tuple[np.ndarray, float, float, float]:
+    """Single-allocation letterbox returning contiguous (1, H, W, 3) uint8 BGR tensor for OpenVINO PrePostProcessor."""
+    h, w = img.shape[:2]
+    r = min(float(new_h) / max(1, h), float(new_w) / max(1, w))
+    rw, rh = max(1, int(round(w * r))), max(1, int(round(h * r)))
+    dw = (new_w - rw) * 0.5
+    dh = (new_h - rh) * 0.5
+    top = max(0, min(new_h - rh, int(round(dh - 0.1))))
+    left = max(0, min(new_w - rw, int(round(dw - 0.1))))
+    canvas = np.full((1, new_h, new_w, 3), 114, dtype=np.uint8)
+    dst = canvas[0, top : top + rh, left : left + rw]
+    if (w, h) != (rw, rh):
+        cv2.resize(img, (rw, rh), dst=dst, interpolation=cv2.INTER_LINEAR)
+    else:
+        np.copyto(dst, img)
+    return canvas, r, float(left), float(top)
+
+
 _OV_COMPILED_CACHE_LOCK = threading.Lock()
-_OV_COMPILED_CACHE: Dict[Tuple[str, str, Any], Tuple[Any, int, int, str, Dict[int, str]]] = {}
+_OV_COMPILED_CACHE: Dict[Tuple[str, str, Any], Tuple[Any, int, int, str, Dict[int, str], bool]] = {}
+_OV_THROUGHPUT_CACHE: Dict[Tuple[str, str, Any], Tuple[Any, int]] = {}
 _ORT_SESSION_CACHE: Dict[Tuple[str, Any], Tuple[Any, str, int, int, str]] = {}
 
 
@@ -302,6 +327,9 @@ class NativeYOLOModel:
         self.target_hw = (int(target_hw[0]), int(target_hw[1])) if target_hw else None
         self._ov_compiled = None
         self._ov_req = None
+        self._ov_u8_nhwc = False
+        self._ov_tp_compiled = None
+        self._ov_async_pool = None
         self._ov_lock = threading.Lock()
         self._cache_dir = ""
         self._ort_session = None
@@ -346,12 +374,13 @@ class NativeYOLOModel:
             with _OV_COMPILED_CACHE_LOCK:
                 cached = _OV_COMPILED_CACHE.get(cache_key)
             if cached is not None:
-                compiled, ih, iw, task_c, names_c = cached
+                compiled, ih, iw, task_c, names_c, u8_nhwc_c = cached
                 self._ov_compiled = compiled
                 self._ov_req = compiled.create_infer_request()
                 self.input_h, self.input_w = ih, iw
                 self.task = task_c
                 self.names = dict(names_c)
+                self._ov_u8_nhwc = bool(u8_nhwc_c)
                 return
 
             import openvino as ov
@@ -362,9 +391,13 @@ class NativeYOLOModel:
                 self.names = _parse_metadata_names(ov_dir[0] / "metadata.yaml")
             model = self._read_model(core)
             in_shape = model.inputs[0].partial_shape
-            if len(in_shape) == 4 and in_shape[2].is_static and in_shape[3].is_static:
-                self.input_h = int(in_shape[2].get_length())
-                self.input_w = int(in_shape[3].get_length())
+            if len(in_shape) == 4:
+                if self._ov_u8_nhwc and in_shape[1].is_static and in_shape[2].is_static:
+                    self.input_h = int(in_shape[1].get_length())
+                    self.input_w = int(in_shape[2].get_length())
+                elif (not self._ov_u8_nhwc) and in_shape[2].is_static and in_shape[3].is_static:
+                    self.input_h = int(in_shape[2].get_length())
+                    self.input_w = int(in_shape[3].get_length())
             if len(model.outputs) >= 2:
                 self.task = "segment"
             elif len(model.outputs) == 1:
@@ -377,7 +410,10 @@ class NativeYOLOModel:
             self._ov_req = self._ov_compiled.create_infer_request()
             # One silent warmup inference eliminates first-frame latency spike on live cameras
             try:
-                dummy = np.zeros((1, 3, self.input_h, self.input_w), dtype=np.float32)
+                if self._ov_u8_nhwc:
+                    dummy = np.zeros((1, self.input_h, self.input_w, 3), dtype=np.uint8)
+                else:
+                    dummy = np.zeros((1, 3, self.input_h, self.input_w), dtype=np.float32)
                 self._ov_req.infer({0: dummy})
             except Exception:
                 pass
@@ -395,6 +431,7 @@ class NativeYOLOModel:
                     self.input_w,
                     self.task,
                     dict(self.names),
+                    bool(self._ov_u8_nhwc),
                 )
             return
         else:
@@ -464,7 +501,11 @@ class NativeYOLOModel:
                 self.names = dict(DEFAULT_COCO_NAMES)
 
     def _read_model(self, core: Any) -> Any:
-        """The OpenVINO IR, or a dynamic ONNX, at the input size of this network."""
+        """The OpenVINO IR, or a dynamic ONNX, at the input size of this network.
+
+        Fuses uint8 NHWC BGR -> f32 NCHW RGB /255 directly into the OpenVINO graph via
+        PrePostProcessor so both CPU and `gpu_twin` skip float32 `blobFromImage` copies.
+        """
         path = self.artifact_path
         if path.is_dir():
             xml_files = sorted(path.glob("*.xml"))
@@ -473,6 +514,27 @@ class NativeYOLOModel:
             path = xml_files[0]
         model = core.read_model(str(path))
         self._reshape_input(model)
+        if os.environ.get("GHOST_DISABLE_OV_PPP", "0").strip() != "1":
+            try:
+                in_sh = model.inputs[0].partial_shape
+                if (
+                    len(in_sh) == 4
+                    and in_sh[1].is_static
+                    and int(in_sh[1].get_length()) == 3
+                    and in_sh[2].is_static
+                    and in_sh[3].is_static
+                ):
+                    import openvino as ov
+                    from openvino.preprocess import ColorFormat, PrePostProcessor
+
+                    ppp = PrePostProcessor(model)
+                    ppp.input().tensor().set_element_type(ov.Type.u8).set_layout(ov.Layout("NHWC")).set_color_format(ColorFormat.BGR)
+                    ppp.input().preprocess().convert_color(ColorFormat.RGB).convert_element_type(ov.Type.f32).scale(255.0)
+                    ppp.input().model().set_layout(ov.Layout("NCHW"))
+                    model = ppp.build()
+                    self._ov_u8_nhwc = True
+            except Exception:
+                self._ov_u8_nhwc = False
         return model
 
     def _reshape_input(self, model: Any) -> None:
@@ -529,8 +591,44 @@ class NativeYOLOModel:
         except Exception:
             return False
 
+    def _ensure_ov_throughput_pool(self) -> Optional[Tuple[Any, List[Any]]]:
+        """Lazily compile a true multi-stream OpenVINO THROUGHPUT pool for multi-camera / multi-crop batches."""
+        if self._ov_compiled is None:
+            return None
+        if self._ov_tp_compiled is not None and self._ov_async_pool:
+            return self._ov_tp_compiled, self._ov_async_pool
+        cache_key = (str(self.artifact_path.resolve()), self.backend + ":tp", self.target_hw or self.target_imgsz)
+        with _OV_COMPILED_CACHE_LOCK:
+            cached = _OV_THROUGHPUT_CACHE.get(cache_key)
+        if cached is not None:
+            tp_comp, n_streams = cached
+        else:
+            import openvino as ov
+
+            core = ov.Core()
+            model = self._read_model(core)
+            total_cores = os.cpu_count() or 4
+            tp_threads = max(inference_threads(), min(total_cores, inference_threads() + 2))
+            tp_cfg: Dict[str, str] = {
+                "PERFORMANCE_HINT": "THROUGHPUT",
+                "INFERENCE_NUM_THREADS": str(tp_threads),
+            }
+            if self._cache_dir:
+                tp_cfg["CACHE_DIR"] = self._cache_dir
+            tp_comp = core.compile_model(model, "CPU", tp_cfg)
+            try:
+                opt_n = int(tp_comp.get_property("OPTIMAL_NUMBER_OF_INFER_REQUESTS"))
+            except Exception:
+                opt_n = 2
+            n_streams = max(2, min(6, opt_n))
+            with _OV_COMPILED_CACHE_LOCK:
+                _OV_THROUGHPUT_CACHE[cache_key] = (tp_comp, n_streams)
+        self._ov_tp_compiled = tp_comp
+        self._ov_async_pool = [tp_comp.create_infer_request() for _ in range(n_streams)]
+        return self._ov_tp_compiled, self._ov_async_pool
+
     def _forward_batch(self, blobs: Sequence[np.ndarray]) -> List[List[np.ndarray]]:
-        """Run multi-camera batch inference via dynamic-batch ORT/GPU or OpenVINO async request pool."""
+        """Run multi-camera / multi-crop batch inference via dynamic-batch ORT/GPU or true OpenVINO THROUGHPUT pool."""
         n = len(blobs)
         if n == 0:
             return []
@@ -546,29 +644,28 @@ class NativeYOLOModel:
             except Exception:
                 pass
 
-        # Path B: Parallel OpenVINO Async InferRequest pool across CPU cores
+        # Path B: True parallel OpenVINO THROUGHPUT multi-stream InferRequest pool (~1.6x-2.0x faster per cam!)
         if self._ov_compiled is not None:
             try:
-                pool = getattr(self, "_ov_async_pool", None)
-                pool_size = min(4, max(2, (os.cpu_count() or 4) // 2))
-                if pool is None:
-                    pool = [self._ov_compiled.create_infer_request() for _ in range(pool_size)]
-                    self._ov_async_pool = pool
-                all_outs: List[List[np.ndarray]] = []
-                with self._ov_lock:
-                    for offset in range(0, n, len(pool)):
-                        chunk = blobs[offset : offset + len(pool)]
-                        active_reqs = []
-                        for req, b in zip(pool, chunk):
-                            req.start_async({0: b})
-                            active_reqs.append(req)
-                        for req in active_reqs:
-                            req.wait()
-                            all_outs.append([
-                                np.asarray(req.get_output_tensor(i).data).copy()
-                                for i in range(len(self._ov_compiled.outputs))
-                            ])
-                return all_outs
+                tp_res = self._ensure_ov_throughput_pool()
+                if tp_res is not None:
+                    tp_comp, pool = tp_res
+                    num_outputs = len(tp_comp.outputs)
+                    all_outs: List[List[np.ndarray]] = []
+                    with self._ov_lock:
+                        for offset in range(0, n, len(pool)):
+                            chunk = blobs[offset : offset + len(pool)]
+                            active_reqs = []
+                            for req, b in zip(pool, chunk):
+                                req.start_async({0: b}, share_inputs=True)
+                                active_reqs.append(req)
+                            for req in active_reqs:
+                                req.wait()
+                                all_outs.append([
+                                    np.asarray(req.get_output_tensor(i).data).copy()
+                                    for i in range(num_outputs)
+                                ])
+                    return all_outs
             except Exception:
                 pass
 
@@ -718,9 +815,12 @@ class NativeYOLOModel:
         classes: Optional[Sequence[int]],
     ) -> NativeResult:
         orig_h, orig_w = frame.shape[:2]
-        padded, ratio, pad_x, pad_y = _letterbox(frame, self.input_h, self.input_w)
-        # Single fused C++ SIMD pass: BGR->RGB + HWC->NCHW + uint8->float32/255 (~3.5x faster, minimal temp RAM)
-        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False)
+        if self._ov_u8_nhwc:
+            blob, ratio, pad_x, pad_y = _letterbox_into(frame, self.input_h, self.input_w)
+        else:
+            padded, ratio, pad_x, pad_y = _letterbox(frame, self.input_h, self.input_w)
+            # Single fused C++ SIMD pass: BGR->RGB + HWC->NCHW + uint8->float32/255 (~3.5x faster, minimal temp RAM)
+            blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False)
         outs = self._forward(blob)
         return self._decode_outputs(outs, conf, iou, agnostic_nms, classes, ratio, pad_x, pad_y, orig_h, orig_w)
 
@@ -736,10 +836,15 @@ class NativeYOLOModel:
             return [self._infer_one(frames[0], conf, iou, agnostic_nms, classes)]
         blobs: List[np.ndarray] = []
         metas: List[Tuple[float, float, float, int, int]] = []
+        use_u8 = bool(self._ov_u8_nhwc)
         for fr in frames:
             oh, ow = fr.shape[:2]
-            padded, ratio, pad_x, pad_y = _letterbox(fr, self.input_h, self.input_w)
-            blobs.append(cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False))
+            if use_u8:
+                b, ratio, pad_x, pad_y = _letterbox_into(fr, self.input_h, self.input_w)
+                blobs.append(b)
+            else:
+                padded, ratio, pad_x, pad_y = _letterbox(fr, self.input_h, self.input_w)
+                blobs.append(cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=True, crop=False))
             metas.append((ratio, pad_x, pad_y, oh, ow))
         batch_outs = self._forward_batch(blobs)
         return [

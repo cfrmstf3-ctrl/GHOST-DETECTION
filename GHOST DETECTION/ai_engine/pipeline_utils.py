@@ -22,6 +22,32 @@ import numpy as np
 
 T = TypeVar("T")
 
+_TURBO_JPEG: Any = None
+_TURBO_CHECKED = False
+
+
+def fast_imencode_jpeg(frame: np.ndarray, quality: int = 75) -> Optional[bytes]:
+    """Encode BGR frame to JPEG using SIMD TurboJPEG when installed, else OpenCV cv2.imencode."""
+    global _TURBO_JPEG, _TURBO_CHECKED
+    q = max(30, min(98, int(quality)))
+    if not _TURBO_CHECKED:
+        _TURBO_CHECKED = True
+        try:
+            from turbojpeg import TurboJPEG  # type: ignore
+
+            _TURBO_JPEG = TurboJPEG()
+        except Exception:
+            _TURBO_JPEG = None
+    if _TURBO_JPEG is not None:
+        try:
+            return bytes(_TURBO_JPEG.encode(frame, quality=q))
+        except Exception:
+            pass
+    import cv2
+
+    ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+    return buf.tobytes() if ok else None
+
 
 class LatestFrameQueue(Generic[T]):
     """Single-slot Producer-Consumer queue that always drops old frames.

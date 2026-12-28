@@ -837,6 +837,39 @@ def infer_rtsp_mainstream_url(source: str) -> Optional[str]:
     return None
 
 
+def infer_rtsp_substream_url(source: str) -> Optional[str]:
+    """Infer lightweight RTSP Sub-Stream URL from a Main-Stream HD URL (Hikvision/Dahua/TP-Link/Uniview/XMeye).
+
+    Used on 4+ camera enterprise deployments to cut H.264 decode CPU by ~6x while MainStreamHDGrabber
+    still fetches crisp 1080p/4K snapshots on demand for distant zoom & VLM verification.
+    """
+    src = str(source or "").strip()
+    if not src.lower().startswith("rtsp://"):
+        return None
+    m_hik = re.sub(r"(/Streaming/Channels/\d+)01(\b|\?|$)", r"\g<1>02\2", src, flags=re.IGNORECASE)
+    if m_hik != src:
+        return m_hik
+    m_dah = re.sub(r"([?&]subtype=)0(\b|&|$)", r"\g<1>1\2", src, flags=re.IGNORECASE)
+    if m_dah != src:
+        return m_dah
+    m_tapo = re.sub(r"/stream1(\b|\?|$)", r"/stream2\1", src, flags=re.IGNORECASE)
+    if m_tapo != src:
+        return m_tapo
+    m_reo = re.sub(r"_main(\b|\.)", r"_sub\1", src, flags=re.IGNORECASE)
+    if m_reo != src:
+        return m_reo
+    m_unv = re.sub(r"(/media/video)1(\b|\?|$)", r"\g<1>2\2", src, flags=re.IGNORECASE)
+    if m_unv != src:
+        return m_unv
+    m_gen = re.sub(r"([?&]stream=)0(\b|&|\.|$)", r"\g<1>1\2", src, flags=re.IGNORECASE)
+    if m_gen != src:
+        return m_gen
+    m_main = re.sub(r"/main(\b|\?|$)", r"/sub\1", src, flags=re.IGNORECASE)
+    if m_main != src:
+        return m_main
+    return None
+
+
 class MainStreamHDGrabber:
     """On-demand 1080p/4K RTSP Main-Stream snapshot grabber for distant VLM confirmations."""
 

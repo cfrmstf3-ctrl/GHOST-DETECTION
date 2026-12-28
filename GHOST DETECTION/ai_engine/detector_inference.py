@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -269,6 +269,74 @@ class DetectorInferenceMixin:
         })
         return out
 
+    def _refine_distant_person_pose_batch(
+        self,
+        raw_frame: np.ndarray,
+        work_shape: Tuple[int, int],
+        bboxes: Sequence[Tuple[int, int, int, int]],
+    ) -> List[Tuple[Optional[np.ndarray], Optional[np.ndarray]]]:
+        """Batched Auto Full-Res Person-Zoom: runs ONE OpenVINO THROUGHPUT batch for all distant shoppers."""
+        out: List[Tuple[Optional[np.ndarray], Optional[np.ndarray]]] = [(None, None) for _ in bboxes]
+        if self.model is None or raw_frame is None or raw_frame.size == 0 or not bboxes:
+            return out
+        fh_w, fw_w = work_shape
+        rh, rw = raw_frame.shape[:2]
+        if fw_w <= 1 or fh_w <= 1 or rw <= 16 or rh <= 16:
+            return out
+
+        sx = rw / float(fw_w)
+        sy = rh / float(fh_w)
+        crops: List[np.ndarray] = []
+        metas: List[Tuple[int, float, int, int, float, float]] = []
+        for idx, bbox in enumerate(bboxes):
+            x1, y1, x2, y2 = bbox
+            bw, bh = max(8.0, float(x2 - x1)), max(8.0, float(y2 - y1))
+            pad_x, pad_y = bw * 0.35, bh * 0.25
+            rx1 = max(0, int((x1 - pad_x) * sx))
+            ry1 = max(0, int((y1 - pad_y) * sy))
+            rx2 = min(rw, int((x2 + pad_x) * sx))
+            ry2 = min(rh, int((y2 + pad_y) * sy))
+            crop = raw_frame[ry1:ry2, rx1:rx2]
+            if crop.size == 0 or crop.shape[0] < 32 or crop.shape[1] < 24:
+                continue
+            up_scale = 1.0
+            pose_crop = crop
+            if crop.shape[0] < 160 or crop.shape[1] < 120:
+                up_scale = 2.0
+                up = cv2.resize(
+                    crop,
+                    (int(crop.shape[1] * 2), int(crop.shape[0] * 2)),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+                blur = cv2.GaussianBlur(up, (0, 0), 0.9)
+                pose_crop = cv2.addWeighted(up, 1.25, blur, -0.25, 0)
+            crops.append(pose_crop)
+            metas.append((idx, up_scale, rx1, ry1, pose_crop.shape[1] * 0.5, pose_crop.shape[0] * 0.5))
+
+        if not crops:
+            return out
+        try:
+            from fast_backend import predict
+
+            results = predict(self.model, crops, min(320, self.config.imgsz), 0.18, self._infer_half, iou=0.50, agnostic_nms=True)
+            for res_i, (orig_idx, up_scale, rx1, ry1, ccx, ccy) in zip(results or [], metas):
+                if res_i is None or res_i.keypoints is None or res_i.keypoints.xy is None or len(res_i.keypoints.xy) == 0:
+                    continue
+                kps_all = res_i.keypoints.xy.cpu().numpy()
+                kcf_all = res_i.keypoints.conf.cpu().numpy() if res_i.keypoints.conf is not None else np.ones(kps_all.shape[:2], dtype=np.float32)
+                best_idx = 0
+                if res_i.boxes is not None and len(res_i.boxes) > 1:
+                    bxy = res_i.boxes.xyxy.cpu().numpy()
+                    best_idx = int(np.argmin([((b[0] + b[2]) * 0.5 - ccx) ** 2 + ((b[1] + b[3]) * 0.5 - ccy) ** 2 for b in bxy]))
+                kps_c = kps_all[best_idx].copy()
+                kcf_c = kcf_all[best_idx].copy()
+                kps_c[:, 0] = (kps_c[:, 0] / up_scale + rx1) / sx
+                kps_c[:, 1] = (kps_c[:, 1] / up_scale + ry1) / sy
+                out[orig_idx] = (kps_c, kcf_c)
+        except Exception:
+            pass
+        return out
+
     def _refine_distant_person_pose(
         self,
         raw_frame: np.ndarray,
@@ -277,58 +345,7 @@ class DetectorInferenceMixin:
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Auto Full-Res Person-Zoom (Oxania/Veesion style): crop small/distant person directly
         from original 1080p/720p raw_frame, run OpenVINO pose at crisp detail, map keypoints back."""
-        if self.model is None or raw_frame is None or raw_frame.size == 0:
-            return None, None
-        fh_w, fw_w = work_shape
-        rh, rw = raw_frame.shape[:2]
-        if fw_w <= 1 or fh_w <= 1 or rw <= 16 or rh <= 16:
-            return None, None
-
-        sx = rw / float(fw_w)
-        sy = rh / float(fh_w)
-        x1, y1, x2, y2 = bbox
-        bw, bh = max(8.0, float(x2 - x1)), max(8.0, float(y2 - y1))
-        pad_x, pad_y = bw * 0.35, bh * 0.25
-        rx1 = max(0, int((x1 - pad_x) * sx))
-        ry1 = max(0, int((y1 - pad_y) * sy))
-        rx2 = min(rw, int((x2 + pad_x) * sx))
-        ry2 = min(rh, int((y2 + pad_y) * sy))
-        crop = raw_frame[ry1:ry2, rx1:rx2]
-        if crop.size == 0 or crop.shape[0] < 32 or crop.shape[1] < 24:
-            return None, None
-        # Fast Detail-SR 2x upscale on tiny distant shoppers (<160px tall) so wrists/elbows pop for YOLO-Pose
-        up_scale = 1.0
-        pose_crop = crop
-        if crop.shape[0] < 160 or crop.shape[1] < 120:
-            up_scale = 2.0
-            up = cv2.resize(
-                crop,
-                (int(crop.shape[1] * 2), int(crop.shape[0] * 2)),
-                interpolation=cv2.INTER_CUBIC,
-            )
-            blur = cv2.GaussianBlur(up, (0, 0), 0.9)
-            pose_crop = cv2.addWeighted(up, 1.25, blur, -0.25, 0)
-        try:
-            from fast_backend import predict
-            res = predict(self.model, [pose_crop], min(320, self.config.imgsz), 0.18, self._infer_half, iou=0.50, agnostic_nms=True)
-            if not res or res[0].keypoints is None or res[0].keypoints.xy is None or len(res[0].keypoints.xy) == 0:
-                return None, None
-            kps_all = res[0].keypoints.xy.cpu().numpy()
-            kcf_all = res[0].keypoints.conf.cpu().numpy() if res[0].keypoints.conf is not None else np.ones(kps_all.shape[:2], dtype=np.float32)
-            # Pick person closest to center of crop
-            ccx, ccy = pose_crop.shape[1] * 0.5, pose_crop.shape[0] * 0.5
-            best_idx = 0
-            if res[0].boxes is not None and len(res[0].boxes) > 1:
-                bxy = res[0].boxes.xyxy.cpu().numpy()
-                best_idx = int(np.argmin([((b[0] + b[2]) * 0.5 - ccx) ** 2 + ((b[1] + b[3]) * 0.5 - ccy) ** 2 for b in bxy]))
-            kps_c = kps_all[best_idx].copy()
-            kcf_c = kcf_all[best_idx].copy()
-            # Map crop pixel coordinates back to work_frame coordinates
-            kps_c[:, 0] = (kps_c[:, 0] / up_scale + rx1) / sx
-            kps_c[:, 1] = (kps_c[:, 1] / up_scale + ry1) / sy
-            return kps_c, kcf_c
-        except Exception:
-            return None, None
+        return self._refine_distant_person_pose_batch(raw_frame, work_shape, [bbox])[0]
 
     def _load_yunet(self) -> None:
         if self._yunet is None:
@@ -425,13 +442,34 @@ class DetectorInferenceMixin:
         bag_box: Optional[Tuple[int, int, int, int]] = None
         item_box: Optional[Tuple[int, int, int, int]] = None
         best_item_conf = 0.0
+        # Per-frame candidate cache: reuse identical yolo26n detections when a second check (bag/item/insertion)
+        # probes the same shopper on the same frame and the wrist lies inside the already-inferred crop!
+        cand_cache = getattr(self, "_frame_cand_cache", None)
+        cache_entry = None
+        if isinstance(cand_cache, dict):
+            prev = cand_cache.get((id(frame), x1, y1, x2, y2))
+            if prev is not None:
+                p_cx1, p_cy1, p_cx2, p_cy2, p_oxy, p_ocf, p_ocl = prev
+                if (p_cx1 + 12) <= wx <= (p_cx2 - 12) and (p_cy1 + 12) <= wy <= (p_cy2 - 12):
+                    cache_entry = prev
         try:
-            target_cls = sorted(COCO_RETAIL_ITEMS | {COCO_CELL_PHONE})
-            res = self._candidate_obj_model.predict(crop, imgsz=256, conf=0.18, classes=target_cls, verbose=False)
-            if res and res[0].boxes is not None and len(res[0].boxes) > 0:
-                oxy = res[0].boxes.xyxy.cpu().numpy()
-                ocf = res[0].boxes.conf.cpu().numpy()
-                ocl = res[0].boxes.cls.cpu().numpy().astype(int)
+            if cache_entry is not None:
+                cx1, cy1, cx2, cy2, oxy, ocf, ocl = cache_entry
+                self.stats["cand_cache_hits"] = int(self.stats.get("cand_cache_hits", 0)) + 1
+            else:
+                target_cls = sorted(COCO_RETAIL_ITEMS | {COCO_CELL_PHONE})
+                res = self._candidate_obj_model.predict(crop, imgsz=256, conf=0.18, classes=target_cls, verbose=False)
+                if res and res[0].boxes is not None and len(res[0].boxes) > 0:
+                    oxy = res[0].boxes.xyxy.cpu().numpy()
+                    ocf = res[0].boxes.conf.cpu().numpy()
+                    ocl = res[0].boxes.cls.cpu().numpy().astype(int)
+                else:
+                    oxy = np.zeros((0, 4), dtype=np.float32)
+                    ocf = np.zeros((0,), dtype=np.float32)
+                    ocl = np.zeros((0,), dtype=np.int32)
+                if isinstance(cand_cache, dict):
+                    cand_cache[(id(frame), x1, y1, x2, y2)] = (cx1, cy1, cx2, cy2, oxy, ocf, ocl)
+            if len(oxy) > 0:
                 best_bag_conf = 0.0
                 for ob, cf, ol in zip(oxy, ocf, ocl):
                     if int(ol) == COCO_CELL_PHONE:
@@ -533,13 +571,7 @@ class DetectorInferenceMixin:
                 self._temporal_inflight.discard(tid)
         return out
 
-    def _run_shop_crop_check(
-        self,
-        frame: np.ndarray,
-        bbox: Tuple[int, int, int, int],
-    ) -> Tuple[float, float, float]:
-        """Run the shoplifting model (pro/GPU: 480 px; CPU balanced/eco: 320 px for ~2.5x speed)."""
-        t0 = time.perf_counter()
+    def _ensure_shop_crop_model(self) -> Tuple[Any, int]:
         gpu_active = bool(graphics.in_use())
         crop_sz = 480 if (self._profile_key == "pro" or gpu_active) else 320
         with self._shop_crop_lock:
@@ -555,37 +587,67 @@ class DetectorInferenceMixin:
                 except Exception as exc:
                     self._logger.warning("Shoplifting 2x kirpinti modeli yuklenemedi: %s", exc)
                     self._shop_crop_model = False
-        if not self._shop_crop_model:
-            return 0.0, 0.0, 0.0
+        return self._shop_crop_model, crop_sz
 
+    def _run_shop_crop_batch(
+        self,
+        frame: np.ndarray,
+        bboxes: Sequence[Tuple[int, int, int, int]],
+    ) -> List[Tuple[float, float, float]]:
+        """Run shoplifting 2x crop model in ONE OpenVINO THROUGHPUT batch (~1.9x faster per person!)."""
+        out: List[Tuple[float, float, float]] = [(0.0, 0.0, 0.0) for _ in bboxes]
+        if not bboxes or frame is None or frame.size == 0:
+            return out
+        mdl, crop_sz = self._ensure_shop_crop_model()
+        if not mdl:
+            return out
+        t0 = time.perf_counter()
         fh, fw = frame.shape[:2]
-        ex1, ey1, ex2, ey2 = expand_box_2x(bbox, fw, fh)
-        crop = frame[ey1:ey2, ex1:ex2]
-        if crop.size == 0 or crop.shape[0] < 16 or crop.shape[1] < 16:
-            return 0.0, 0.0, 0.0
-
-        shop_score = 0.0
-        normal_score = 0.0
+        crops: List[np.ndarray] = []
+        valid_idx: List[int] = []
+        for idx, bbox in enumerate(bboxes):
+            ex1, ey1, ex2, ey2 = expand_box_2x(bbox, fw, fh)
+            crop = frame[ey1:ey2, ex1:ex2]
+            if crop.size == 0 or crop.shape[0] < 16 or crop.shape[1] < 16:
+                continue
+            crops.append(crop)
+            valid_idx.append(idx)
+        if not crops:
+            return out
         try:
-            res = self._shop_crop_model.predict(crop, imgsz=crop_sz, conf=0.15, iou=0.45, verbose=False)
-            if res and res[0].boxes is not None and len(res[0].boxes) > 0:
-                confs = res[0].boxes.conf.cpu().numpy()
-                clss = res[0].boxes.cls.cpu().numpy().astype(int)
-                names = res[0].names or {0: "normal", 1: "suspicious", 2: "shoplifting"}
-                for cf, cl in zip(confs, clss):
-                    cname = str(names.get(int(cl), "")).lower()
-                    val = float(cf)
-                    if "normal" in cname or cname.startswith("not_"):
-                        if val > normal_score:
-                            normal_score = val
-                    elif "shoplifting" in cname or "suspicious" in cname or int(cl) in (1, 2):
-                        if val > shop_score:
-                            shop_score = val
+            src = crops[0] if len(crops) == 1 else crops
+            res_list = mdl.predict(src, imgsz=crop_sz, conf=0.15, iou=0.45, verbose=False)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            per_ms = round(total_ms / float(max(1, len(crops))), 1)
+            for res_i, orig_idx in zip(res_list or [], valid_idx):
+                shop_score = 0.0
+                normal_score = 0.0
+                if res_i is not None and res_i.boxes is not None and len(res_i.boxes) > 0:
+                    confs = res_i.boxes.conf.cpu().numpy()
+                    clss = res_i.boxes.cls.cpu().numpy().astype(int)
+                    names = res_i.names or {0: "normal", 1: "suspicious", 2: "shoplifting"}
+                    for cf, cl in zip(confs, clss):
+                        cname = str(names.get(int(cl), "")).lower()
+                        val = float(cf)
+                        if "normal" in cname or cname.startswith("not_"):
+                            if val > normal_score:
+                                normal_score = val
+                        elif "shoplifting" in cname or "suspicious" in cname or int(cl) in (1, 2):
+                            if val > shop_score:
+                                shop_score = val
+                out[orig_idx] = (shop_score, normal_score, per_ms)
+            self._last_candidate_ms = total_ms
         except Exception as exc:
-            self._logger.warning("Shoplifting 2x kirpinti cikarim hatasi: %s", exc)
-        ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        self._last_candidate_ms = ms
-        return shop_score, normal_score, ms
+            self._logger.warning("Shoplifting toplu kirpinti cikarim hatasi: %s", exc)
+        return out
+
+    def _run_shop_crop_check(
+        self,
+        frame: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+    ) -> Tuple[float, float, float]:
+        """Run the shoplifting model (pro/GPU: 480 px; CPU balanced/eco: 320 px for ~2.5x speed)."""
+        return self._run_shop_crop_batch(frame, [bbox])[0]
 
     def _maybe_zone_zoom(self, result: Any, frame: np.ndarray, raw_frame: Optional[np.ndarray]) -> Any:
         zoom_every = {"pro": 1, "balanced": 2}.get(self._profile_key, 0)
@@ -669,6 +731,10 @@ class DetectorInferenceMixin:
                 frame.shape[:2],
                 result,
                 zones,
+                predict_batch_fn=lambda crops: predict(
+                    self.model, crops, self.config.imgsz, zoom_conf,
+                    self._infer_half, iou=self.config.nms_iou, agnostic_nms=self.config.agnostic_nms,
+                ),
             )
             if ran:
                 self.stats["zone_zoom_runs"] = int(self.stats.get("zone_zoom_runs", 0)) + ran

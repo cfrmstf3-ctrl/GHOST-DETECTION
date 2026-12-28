@@ -198,12 +198,13 @@ def zone_zoom_pass(
     work_shape: Tuple[int, int],
     main_result: Any,
     zones: Sequence[Any],
+    predict_batch_fn: Optional[Any] = None,
 ) -> Tuple[Any, int]:
-    """Run `predict_fn(crop)` on each shelf zone crop and merge. Returns (result, crops_run)."""
+    """Run `predict_fn(crop)` (or batched `predict_batch_fn(crops)`) on each shelf zone crop and merge."""
     if raw_frame is None or raw_frame.size == 0 or not zones:
         return main_result, 0
     rh, rw = raw_frame.shape[:2]
-    merged, ran = main_result, 0
+    valid: List[Tuple[Rect, np.ndarray]] = []
     for zone in zones:
         rect = zoom_rect_for_zone(zone, rw, rh)
         if rect is None:
@@ -211,6 +212,19 @@ def zone_zoom_pass(
         crop = raw_frame[rect[1]:rect[3], rect[0]:rect[2]]
         if crop.size == 0:
             continue
+        valid.append((rect, crop))
+    if not valid:
+        return main_result, 0
+    merged = main_result
+    if predict_batch_fn is not None and len(valid) >= 2:
+        batch_res = predict_batch_fn([c for _, c in valid]) or []
+        for idx, (rect, _) in enumerate(valid):
+            res_i = batch_res[idx] if idx < len(batch_res) else None
+            if res_i is not None:
+                merged = merge_zoom_result(merged, res_i, rect, (rh, rw), work_shape)
+        return merged, len(valid)
+    ran = 0
+    for rect, crop in valid:
         res = predict_fn(crop)
         ran += 1
         if res:

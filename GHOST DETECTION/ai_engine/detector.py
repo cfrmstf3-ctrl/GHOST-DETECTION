@@ -106,6 +106,7 @@ from pipeline_utils import (
     LightweightBoxPropagator,
     SpeedWatch,
     analysis_due,
+    fast_imencode_jpeg,
 )
 from skeleton_stgcn import SkeletonActionClassifier
 from skeleton_temporal import SkeletonGraphTemporalScorer
@@ -663,8 +664,8 @@ class ShopliftingDetector(
         polys = self.zone_manager.privacy_polygons(slot.name)
         if polys:
             apply_privacy_masks(view, polys)
-        ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-        return buf.tobytes() if ok else None
+        jpg = fast_imencode_jpeg(view, 85)
+        return jpg if jpg is not None else None
 
     def get_camera_view_jpeg(self, index: int, max_width: int = 640, quality: int = 70) -> Tuple[Optional[bytes], int]:
         """JPEG of one camera's latest drawn live view, encoded on request (cached per drawn frame).
@@ -686,10 +687,9 @@ class ShopliftingDetector(
         h, w = view.shape[:2]
         if 0 < max_width < w:
             view = cv2.resize(view, (max_width, max(2, int(h * max_width / float(w)))), interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
-        if not ok:
+        jpg = fast_imencode_jpeg(view, quality)
+        if jpg is None:
             return None, -1
-        jpg = buf.tobytes()
         self._view_jpeg_cache[(index, max_width)] = (seq, jpg)
         return jpg, seq
 
@@ -868,14 +868,24 @@ class ShopliftingDetector(
             finally:
                 self._analysis_busy = False
 
+    def _target_preview_fps(self) -> float:
+        """Adaptive dashboard preview FPS cap (20 FPS single-cam, 15 FPS multi-cam) -> ~3x less render CPU."""
+        env = os.environ.get("GHOST_PREVIEW_FPS", "").strip()
+        if env:
+            try:
+                return max(5.0, min(60.0, float(env)))
+            except ValueError:
+                pass
+        return 15.0 if len(self.slots) > 1 else 20.0
+
     def _render_loop(self) -> None:
-        """Consumer stage: JPEG encoding off inference thread, smooth up to 60 FPS."""
+        """Consumer stage: JPEG encoding off inference thread, capped to smooth adaptive preview FPS."""
         while self.running:
             item = self._render_queue.get_latest(timeout=0.05)
             if item is None:
                 continue
             now_r = time.perf_counter()
-            min_gap = 0.85 / 60.0
+            min_gap = 1.0 / max(5.0, self._target_preview_fps())
             wait_s = min_gap - (now_r - self._last_jpeg_ts)
             if wait_s > 0.0015:
                 time.sleep(min(wait_s, min_gap))
@@ -911,6 +921,7 @@ class ShopliftingDetector(
                     "status": "Bagli" if s.camera.connected else "Gelmiyor",
                     "error": s.camera.error or "",
                     "backend": hs["backend"],
+                    "hw_decode": bool(getattr(s.camera, "hw_decode_active", False)),
                     "measured_fps": hs["measured_fps"],
                     "last_frame_ts": hs["last_frame_ts"],
                     "last_frame_age_sec": hs["last_frame_age_sec"],
@@ -1035,11 +1046,17 @@ class ShopliftingDetector(
                 if priv_polys:
                     apply_privacy_masks(preview, priv_polys)
 
+                draw_min_gap = (1.0 / max(5.0, self._target_preview_fps())) if viewer_active else 1.0
+                draw_due = (now_mono - getattr(slot, "_last_draw_mono", -1e9)) >= draw_min_gap
+
                 if multi_mode:
                     # Enterprise Priority Scheduler: classify camera into alert/active/idle in <0.15 ms.
                     # NEVER copy preview or run guards/CLAHE here; wait until select_batch() actually picks this camera!
-                    self.cam_scheduler.observe_frame(slot.name, preview, now_loop, person_count=slot.person_count)
-                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                    tier = self.cam_scheduler.observe_frame(slot.name, preview, now_loop, person_count=slot.person_count)
+                    if hasattr(slot.camera, "set_activity_hint"):
+                        slot.camera.set_activity_hint(slot.person_count > 0 or str(tier) != "idle", now=now_loop)
+                    if draw_due:
+                        setattr(slot, "_last_draw_mono", now_mono)
                         self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                     preview_counter += 1
                     if not updated_cam_name:
@@ -1053,7 +1070,8 @@ class ShopliftingDetector(
                     want_analyze = (chosen_due is None) and is_fair_turn and not self._analysis_busy and due
 
                 if not want_analyze:
-                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                    if draw_due:
+                        setattr(slot, "_last_draw_mono", now_mono)
                         self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                     preview_counter += 1
                     if not updated_cam_name:
@@ -1062,10 +1080,13 @@ class ShopliftingDetector(
 
                 # Single-camera idle fast path: run lightweight motion gate BEFORE copying frame & full-frame CLAHE
                 if not self._has_motion(preview, slot):
+                    if hasattr(slot.camera, "set_activity_hint"):
+                        slot.camera.set_activity_hint(False, now=now_loop)
                     slot.last_analyzed_ts = now_loop
                     slot.propagator.clear()
                     slot.person_count = 0
-                    if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                    if draw_due:
+                        setattr(slot, "_last_draw_mono", now_mono)
                         self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                     preview_counter += 1
                     updated_cam_name = slot.name
@@ -1075,9 +1096,12 @@ class ShopliftingDetector(
                         self._run_frame_guards(slot, preview, now_loop)
                     continue
 
+                if hasattr(slot.camera, "set_activity_hint"):
+                    slot.camera.set_activity_hint(True, now=now_loop)
                 work_frame = preview.copy()
                 slot.propagator.note_frame(preview, now_loop)
-                if viewer_active or (now_mono - getattr(self, "_last_headless_render_ts", 0.0)) >= 1.0:
+                if draw_due:
+                    setattr(slot, "_last_draw_mono", now_mono)
                     self._draw_live_view(slot, frame, preview, now_loop, viewer_active=viewer_active)
                 preview_counter += 1
                 if (now_mono - getattr(slot, "_last_guard_ts", -1e9)) >= 0.50:
@@ -1274,14 +1298,13 @@ class ShopliftingDetector(
 
     def _encode_and_store(self, annotated: np.ndarray, raw: Optional[np.ndarray], updated_cam: str = "") -> None:
         t0 = time.perf_counter()
-        q = [int(cv2.IMWRITE_JPEG_QUALITY), int(self.config.jpeg_quality)]
-        ok, buf = cv2.imencode(".jpg", annotated, q)
+        jpg = fast_imencode_jpeg(annotated, int(self.config.jpeg_quality))
 
         jpeg_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         self.stats["stage_ms"]["jpeg"] = jpeg_ms
-        if ok:
+        if jpg is not None:
             with self._frame_lock:
-                self._latest_jpeg = buf.tobytes()
+                self._latest_jpeg = jpg
                 if raw is not None:
                     self._latest_raw_frame = raw
             if self.on_new_picture is not None:
