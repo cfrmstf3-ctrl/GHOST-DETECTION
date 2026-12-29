@@ -492,7 +492,7 @@ def test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf() -> None:
 def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
     """1) apply_vlm_verdict upgrades locally-triggered suspect -> alarm at conf >= 0.65.
     2) When Cloud VLM is unavailable (e.g., HTTP 429 quota / offline), a strong local theft
-       (>= 0.75 or consecutive repeat episode_num >= 2) promotes suspect -> alarm so Telegram receives it!
+       (>= 0.75 and consecutive repeat episode_num >= 2) promotes suspect -> alarm so Telegram receives it!
     3) If wait timer fires before slow VLM returns, late VLM 'theft' retroactively upgrades & sends Telegram!"""
     import time
     import detector_alerts as da_mod
@@ -562,6 +562,20 @@ def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
     )
     assert len(em429) == 1 and em429[0]["level"] == "alarm", f"Expected alarm fallback on VLM 429, got {em429}"
 
+    # 2b) ... but a first note of a common trigger stays a note, unanswered or answered without a theft
+    for answer in (
+        {"available": False, "verdict": "uncertain", "reason": "HTTP 429: quota"},
+        {"available": True, "verdict": "uncertain", "confidence": 0.5},
+    ):
+        det_note, em_note = _make_stub_det(lambda *a, _r=answer, **k: _r)
+        det_note._raise_alert(
+            st, inp, "pocket_insert_lean", None,
+            frame=frame, bbox=(10, 10, 80, 110), confidence=0.85, reason="Urun bedene alindi",
+            track_id=7, level="suspect", camera_name="Kamera 1", camera=None, at=100.0,
+            episode_num=1, tube=[frame], spare=None, vlm_tube=[(100.0, frame, None)],
+        )
+        assert len(em_note) == 1 and em_note[0]["level"] == "suspect", f"Expected a note, got {em_note}"
+
     # 3) Late VLM confirmation after timer expiry retroactively upgrades panel 'suspect' -> 'alarm' & sends Telegram!
     sent_tg = []
     orig_send = da_mod.send_telegram_alert_async
@@ -595,6 +609,73 @@ def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
         da_mod.POST_TRIGGER_WAIT_SEC = orig_post_wait
 
 
+def test_question_budget_lasts_all_day_and_keeps_room_for_alarms():
+    """A crowded camera must not use up the daily quota of the cloud AI in a quarter of an hour."""
+    from vlm_verifier import QuestionBudget as B
+
+    clock = [0.0]
+    b = B(250)
+    b.clock, b.since = (lambda: clock[0]), 0.0
+    weak = alarms = 0
+    for sec in range(12 * 3600):  # a weak question every 3 s, an alarm every 10 minutes, for twelve hours
+        clock[0] = float(sec)
+        weak += sec % 3 == 0 and b.take(B.WEAK)
+        if sec % 600 == 599:
+            assert b.take(B.ALARM), f"alarm refused after {sec} s"
+            alarms += 1
+    assert alarms == 72 and 100 <= weak and weak + alarms <= 250, (weak, alarms)
+
+    b = B(250)
+    b.clock = lambda: b.since  # time stands still: the kinds give up one after another, the alarm last
+    taken = [sum(b.take(k) for _ in range(100)) for k in (B.WEAK, B.MEDIUM, B.STRONG, B.NOTE, B.ALARM)]
+    assert all(n > 0 for n in taken) and sum(taken) == 50, taken
+    b.set_limit(120)  # trial licence
+    assert b.limit == 120 and b.left <= b.size
+    b.set_limit(None)
+    assert b.limit == 120
+
+
+def test_cleared_person_is_not_asked_about_at_every_picture() -> None:
+    """The cloud AI dropped an alert: the same lasting cue waits before the next question (91 questions in 33 s before)."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from alert_decision import DecisionInputs
+    from detector import ShopliftingDetector
+    from detector_alerts import VLM_CLEARED_WAIT_SEC, VLM_CLEARED_WAIT_STRONG_SEC
+    from detector_models import DetectorConfig, PersonTrackState
+    from last_look import Held
+
+    inp = DecisionInputs(
+        now=100.0, s_score=0.5, n_score=0.05, s_peak=0.6, shop_ema=0.5, hist_len=4, t_shop=0.45, t_place=0.05, mm_p=0.7,
+        mm_thr=0.63, veto_placing=False, rule_alert=False, bag_alert=False, skel_prob=0.3, skel_hard_neg=False,
+        run_shop_now=True, cooldown_ok=True, phone_ok=True, own_ok=True, in_cashier=False, near_shelf=True,
+        sensitivity=0.65, conf_t=0.52, t_mean=0.4, t_checks=3,
+    )
+
+    def asks(after: float, *, moment: bool = False, t_mean: float = 0.4) -> bool:
+        raised = []
+        det = ShopliftingDetector.__new__(ShopliftingDetector)
+        det.config = DetectorConfig(vlm_check_enabled=True)
+        det._camera_alert_times, det._focus_until = {}, {}
+        det._raise_alert = lambda *a, **k: raised.append(k)
+        state = PersonTrackState(track_id=3)
+        state.vlm_cleared_at = 100.0
+        now = 100.0 + after
+        alert = {"camera_name": "Kasa", "calib_features": {}, "reason": "r", "bbox": (0, 0, 9, 9)}
+        trig = "multimodal_lean"
+        held = Held(ts=now, trigger=trig, lasting=trig, inp=replace(inp, now=now, t_mean=t_mean), moment=moment, alert=alert)
+        state.persistent.last_fired = now
+        det._report(state, held, now)
+        if not raised:
+            assert state.persistent.last_fired == float("-inf")  # nobody was told: the note may still come
+        return bool(raised)
+
+    assert not asks(0.1) and not asks(VLM_CLEARED_WAIT_SEC - 0.1) and asks(VLM_CLEARED_WAIT_SEC + 0.1)
+    assert asks(0.5, moment=True)  # a hand going into a pocket is a new moment
+    assert not asks(VLM_CLEARED_WAIT_STRONG_SEC - 0.1, t_mean=0.9) and asks(VLM_CLEARED_WAIT_STRONG_SEC + 0.1, t_mean=0.9)
+
+
 def run_all() -> None:
     tests = [
         test_open_bag_drop_fires_and_respects_vetoes,
@@ -611,6 +692,8 @@ def run_all() -> None:
         test_dynamic_kvkk_head_tracking_follows_moving_person,
         test_kendinden_single_frame_pocket_origin_and_10s_hold_no_shelf,
         test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade,
+        test_question_budget_lasts_all_day_and_keeps_room_for_alarms,
+        test_cleared_person_is_not_asked_about_at_every_picture,
     ]
     for fn in tests:
         fn()

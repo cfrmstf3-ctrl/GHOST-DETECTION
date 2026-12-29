@@ -90,6 +90,10 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
     return e / np.maximum(1e-9, np.sum(e))
 
 
+# Weight of the second model in P(shoplifting); the rest is the main model.
+SECOND_SHARE = 0.5
+
+
 class VideoThreads:
     """The processor threads of the video models: one step behind everything else, unless an alarm waits for them.
 
@@ -184,6 +188,7 @@ class TemporalActionVerifier:
             self._load()
             # Second model, fine-tuned on real store CCTV (night_trainer/train_temporal_v3.py). Optional file.
             self.second_session = None
+            self.second_share = SECOND_SHARE
             self._load_second(self.weights_path.with_name("temporal_action_model_v3_int8.onnx"))
 
     def _ensure_dual_output_onnx(self, src_path: Path) -> Path:

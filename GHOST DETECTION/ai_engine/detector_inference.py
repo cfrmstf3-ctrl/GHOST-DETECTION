@@ -189,7 +189,8 @@ class DetectorInferenceMixin:
                 state.last_emb_512 = emb_512
         t_shop = float(state.main_temporal_prob)
         if state.second_temporal_prob is not None:
-            t_shop = 0.5 * (t_shop + state.second_temporal_prob)
+            share = float(getattr(self.temporal_verifier, "second_share", 0.5))
+            t_shop = (1.0 - share) * t_shop + share * state.second_temporal_prob
         state.last_temporal_prob = t_shop
 
         # Always compute ultra-fast (<0.35 ms) skeleton temporal graph score; blend ONNX ST-GCN if present

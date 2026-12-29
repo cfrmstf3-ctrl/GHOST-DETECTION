@@ -5,7 +5,7 @@ Sızıntı önlemi: gruplar kaynak videodur; UCF test ve DCSASS holdout videolar
 Seçim yalnızca doğrulama grubunda (eğitimde olmayan UCF train videoları) yapılır.
 Kullanım: python train_temporal_v3.py --name a --seed 0 [--epochs 12]
 """
-import argparse, json, re, time
+import argparse, hashlib, json, re, time
 from pathlib import Path
 import numpy as np, torch, torch.nn.functional as F
 from torchvision.models.video import R2Plus1D_18_Weights, r2plus1d_18
@@ -27,7 +27,8 @@ def group(f):
     return m.group(1) if m else re.sub(r"_t\d+_w\d+\.npy$", "", f)
 
 
-def items():
+def items(new=True):
+    """`new`: 29 Aralık 2026 setleri (ingest_new_theft_2026_12.py); yalnızca eğitime girer, kopyalar atılır."""
     tr, te = [], []
     for d in ("temporal_tubes_v2", "temporal_tubes_ucf"):
         man = json.loads((P / d / "manifest.json").read_text())
@@ -42,13 +43,33 @@ def items():
                 te.append((p, x["label"], g, x["source"]))
             elif not (m and int(m.group(1)) in BLOCK):
                 tr.append((p, x["label"], g, x["source"]))
+    extra = P / "temporal_tubes_yeni"
+    if new and extra.is_dir():
+        copies = json.loads((extra / "kopyalar.json").read_text())
+        for f in sorted(extra.glob("manifest_*.json")):
+            tr += [(extra / x["file"], x["label"], x["video"], x["source"]) for x in json.loads(f.read_text()) if x["file"] not in copies]
     test_groups = {t[2] for t in te}
     return [t for t in tr if t[2] not in test_groups], te
 
 
 def load(it):
-    a = np.stack([np.load(t[0])[..., ::-1] for t in it])  # BGR -> RGB
-    return torch.from_numpy(a.copy()).permute(0, 4, 1, 2, 3)
+    # Tüpler zaten RGB kaydedilir (temporal_egit.py, ucf_tubes.py). İlk sürüm kanalları burada bir daha ters çeviriyordu:
+    # temporal_action_model_v3_int8.onnx (5f7e259) mavi tenli insanlarla eğitildi, canlıda ise doğru renk görüyor.
+    if len(it) < 2000:
+        return torch.from_numpy(np.stack([np.load(t[0]) for t in it])).permute(0, 4, 1, 2, 3)
+    # 9000 tüp 5,5 GB tutar: diskteki tek dosyadan okunur, bellek dolunca sistem sayfaları bırakabilir.
+    key = hashlib.md5("".join(f"{t[0]}{t[0].stat().st_mtime_ns}" for t in it).encode()).hexdigest()[:12]
+    file = N / "cache" / f"tupler_{key}.npy"
+    if not file.exists():
+        file.parent.mkdir(exist_ok=True)
+        tmp = file.with_suffix(".tmp")
+        X = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.uint8, shape=(len(it), 16, 112, 112, 3))
+        for i, t in enumerate(it):
+            X[i] = np.load(t[0])
+        X.flush()
+        del X
+        tmp.rename(file)
+    return torch.from_numpy(np.load(file, mmap_mode="c")).permute(0, 4, 1, 2, 3)
 
 
 def norm(x):

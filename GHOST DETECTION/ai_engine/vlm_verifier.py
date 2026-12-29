@@ -509,6 +509,54 @@ def apply_vlm_verdict(
     return current_level, current_reason
 
 
+class QuestionBudget:
+    """Spreads the daily quota of a store over its opening hours; the important questions come first.
+
+    A crowded camera raised 20 to 30 questions a minute, so 250 a day were gone after a quarter of an hour and nothing was
+    checked for the rest of the day. The bucket holds a fifth of the quota and fills up again at the rate that lasts for
+    `OPEN_HOURS`. The emptier it is, the more important a question has to be."""
+
+    ALARM, NOTE, STRONG, MEDIUM, WEAK = range(5)
+    KEEP = (0.0, 0.20, 0.25, 0.40, 0.60)  # share of the bucket each kind of question leaves for the more important ones
+    OPEN_HOURS = 12.0
+
+    def __init__(self, daily_limit: int = 250) -> None:
+        self.lock = threading.Lock()
+        self.limit = max(10, int(daily_limit))
+        self.left = self.size
+        self.clock = time.monotonic  # not the time of the pictures: cameras and video files each have their own
+        self.since = self.clock()
+        self.refused = 0
+
+    @property
+    def size(self) -> float:
+        return max(5.0, 0.2 * self.limit)
+
+    def set_limit(self, daily_limit: Any) -> None:
+        """The server names the quota of this licence with every answer."""
+        try:
+            limit = max(10, int(daily_limit))
+        except (TypeError, ValueError):
+            return
+        with self.lock:
+            if limit != self.limit:
+                share = self.left / self.size
+                self.limit = limit
+                self.left = share * self.size
+
+    def take(self, kind: int) -> bool:
+        with self.lock:
+            now = self.clock()
+            if now > self.since:
+                self.left = min(self.size, self.left + (now - self.since) * (self.limit - self.size) / (self.OPEN_HOURS * 3600.0))
+            self.since = now
+            if self.left - 1.0 < self.KEEP[kind] * self.size:
+                self.refused += 1
+                return False
+            self.left -= 1.0
+            return True
+
+
 class CloudVLMVerifier:
     """Verifies candidate alerts against the 2-stage Vercel Gemini proxy (or custom GPU VLM)."""
 
@@ -534,6 +582,7 @@ class CloudVLMVerifier:
         self._day_key: str = ""
         self.calls_today: int = 0
         self.last_quota: Dict[str, Any] = {}
+        self.budget = QuestionBudget()
 
     def _bump_day_counter(self) -> None:
         import time as _t
@@ -667,6 +716,7 @@ class CloudVLMVerifier:
                     self._bump_day_counter()
                 if isinstance(data.get("quota"), dict):
                     self.last_quota = dict(data["quota"])
+                    self.budget.set_limit(self.last_quota.get("limit"))
                 return data
             except urllib.error.HTTPError as exc:
                 err_body = ""

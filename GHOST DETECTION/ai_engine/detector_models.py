@@ -272,6 +272,7 @@ class PersonTrackState:
     departure_vlm_checked: bool = False
     last_vlm_sample_ts: float = -1e9
     last_vlm_rescue_ts: float = -1e9
+    vlm_cleared_at: float = -1e9  # last alert the cloud AI looked at and dropped (VLM_CLEARED_WAIT_SEC)
     shelf_reach_ts: float = -1e9
     last_features: Dict[str, float] = field(default_factory=dict)
 

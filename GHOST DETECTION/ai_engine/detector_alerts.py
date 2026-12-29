@@ -30,6 +30,7 @@ from alert_decision import (
     alert_level,
     format_episode_reason,
     level_after_verdicts,
+    sustained_evidence,
 )
 from app_storage import (
     send_email_alert_async,
@@ -55,9 +56,15 @@ from last_look import Held
 from ops_runtime import RamVideoRingBuffer
 from smart_analytics import FALL_ALERT_MESSAGE, compute_focus_point, highlight_body_evidence
 from telegram_bot import build_alert_inline_keyboard
+from vlm_verifier import QuestionBudget
 
 TRACE_WAIT_SEC = 5.0
 CAMERA_QUIET_SEC = 6.0
+# The cloud AI has just looked at this person and found nothing: the same cue does not ask again straight away. Without this
+# wait a lasting cue asked at every picture (91 questions in a 33 s recording), which used up a store's daily quota.
+# A hand that goes into a pocket right now is a new moment and does not wait.
+VLM_CLEARED_WAIT_SEC = 8.0
+VLM_CLEARED_WAIT_STRONG_SEC = 4.0  # ... and evidence that lasts long enough for a phone alarm waits only this long
 ALERT_SHOWN_SEC = 4.0
 CONFIRMED_NOTE = " Yapay zeka 10 saniyelik klibi izledi ve dogruladi."
 HAND_SKIPS = {"own": "kendi esyasi yerine konmus", "empty": "eller bos", "held": "esya elde kalmis"}
@@ -275,6 +282,13 @@ class DetectorAlertDispatchMixin:
     def _report(self, state: PersonTrackState, held: Held, now: float) -> None:
         """Tell the staff, unless it belongs to an alert they already have."""
         alert, trigger, cam = held.alert, held.trigger, held.alert["camera_name"]
+        inp = held.inp
+        strong = sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual)
+        wait = VLM_CLEARED_WAIT_STRONG_SEC if strong else VLM_CLEARED_WAIT_SEC
+        if not held.moment and 0.0 <= now - getattr(state, "vlm_cleared_at", -1e9) < wait:
+            if held.weak:
+                state.persistent.last_fired = float("-inf")  # nobody was told: the note may come once the wait is over
+            return
         if held.weak:
             state.persistent.last_fired = now
         else:  # a weak panel note must not hold back a confirmed alert after it
@@ -580,6 +594,8 @@ class DetectorAlertDispatchMixin:
         cam, camera, memory = alert["camera_name"], alert["camera"], self.calibrator.memory
         reserved = self._camera_alert_times.get(cam)
         use_cloud_vlm = bool(getattr(self.config, "vlm_check_enabled", False)) and trigger != "exit_without_checkout"
+        if use_cloud_vlm and not self._may_ask(QuestionBudget.ALARM if alert["level"] == "alarm" else QuestionBudget.NOTE):
+            use_cloud_vlm = False  # the engine's own level stands: an alarm rings, a note stays a note
         waits = memory.counts(cam)[0] > 0 or use_cloud_vlm
         if waits:
             alert = self._keep_picture(alert)
@@ -588,19 +604,13 @@ class DetectorAlertDispatchMixin:
         turn, sent = threading.Lock(), []  # the id of the alert once it is out, "" when it was dropped
         emitted_ref: List[Dict[str, Any]] = []
         limit_ref: List[threading.Timer] = []
-        _STRONG_LOCAL_TRIGGERS = {
-            "pose_rule",
-            "bag_rule",
-            "pose_rule+temporal",
-            "bag_rule+temporal",
-            "bag_persistent",
-            "pose_persistent",
-            "pocket_insert",
-            "pocket_insert_lean",
-            "multimodal",
-            "visual_sustained",
-            "visual_sustained+temporal",
-        }
+
+        def _rings_unseen() -> bool:
+            """The cloud AI gave no answer (quota, network): only a sure, repeated act of a person rings without it.
+
+            Every note of the common triggers used to become an alarm then. On four recordings of ordinary shoppers that
+            meant 23 phone alarms instead of 6."""
+            return float(alert.get("confidence") or 0.0) >= 0.75 and int(alert.get("episode_num") or 1) >= 2
 
         def _go_on(vec: Optional[np.ndarray] = None, answered: bool = False, vlm_res: Optional[Dict[str, Any]] = None) -> None:
             if answered and limit_ref:
@@ -623,33 +633,16 @@ class DetectorAlertDispatchMixin:
                             if isinstance(cf, dict):
                                 cf["vlm_verdict"] = str(vlm_res.get("verdict", ""))
                                 cf["vlm_conf"] = float(vlm_res.get("confidence") or 0.0)
-                            # If a strong physical trigger survived VLM (not dropped as normal/own_item/placing_back),
-                            # promote to 'alarm' so what appears in the Web Panel ALSO reaches Telegram!
-                            if level == "suspect" and (
-                                trigger in _STRONG_LOCAL_TRIGGERS
-                                or float(alert.get("confidence") or 0.0) >= 0.72
-                                or int(alert.get("episode_num") or 1) >= 2
-                            ):
-                                level = "alarm"
+                            # It answered and did not see a theft: a note stays a note (panel; Telegram with `notify_suspects`).
                         else:
                             vlm_err = str(vlm_res.get("reason") or "unavailable")
                             self._logger.warning("Bulut VLM cevap vermedi (%s): yerel kararla devam ediliyor (%s, %s)", vlm_err, cam, trigger)
-                            # When Cloud VLM is offline / quota-limited (e.g. HTTP 429), promote strong local thefts
-                            # so real alerts shown in the panel still reach Telegram instead of staying silent.
-                            if level == "suspect" and (
-                                float(alert.get("confidence") or 0.0) >= 0.75
-                                or int(alert.get("episode_num") or 1) >= 2
-                                or trigger in _STRONG_LOCAL_TRIGGERS
-                            ):
+                            if level == "suspect" and _rings_unseen():
                                 level = "alarm"
                     elif level == "suspect" and use_cloud_vlm and vlm_res is None and not answered:
                         # Wait-limit timer fired before VLM replied (slow network / 2-stage escalation)
                         self._logger.warning("Bulut VLM zaman asimina ugradi: yerel kararla devam ediliyor (%s, %s)", cam, trigger)
-                        if (
-                            float(alert.get("confidence") or 0.0) >= 0.78
-                            or int(alert.get("episode_num") or 1) >= 2
-                            or trigger in _STRONG_LOCAL_TRIGGERS
-                        ):
+                        if _rings_unseen():
                             level = "alarm"
                     if level != alert["level"] and reserved is not None and self._camera_alert_times.get(cam) == reserved:
                         before = paced or (float("-inf"), float("-inf"))
@@ -663,6 +656,7 @@ class DetectorAlertDispatchMixin:
                         sent.append("")
                         dropped_by_vlm = bool(use_cloud_vlm and vlm_res and vlm_res.get("available"))
                         if dropped_by_vlm:
+                            state.vlm_cleared_at = inp.now
                             if abs(state.last_alert_time - inp.now) < 1.0:
                                 state.last_alert_time = float("-inf")
                             if abs(state.persistent.last_fired - inp.now) < 1.0:
@@ -779,6 +773,10 @@ class DetectorAlertDispatchMixin:
         else:  # measuring tools
             _ask()
 
+    def _may_ask(self, kind: int) -> bool:
+        budget = getattr(getattr(self, "vlm_verifier", None), "budget", None)
+        return budget is None or budget.take(kind)
+
     def _maybe_cloud_vlm_rescue(
         self,
         *,
@@ -854,6 +852,9 @@ class DetectorAlertDispatchMixin:
         else:
             prio = 3
 
+        if not self._may_ask((QuestionBudget.STRONG, QuestionBudget.MEDIUM)[prio] if prio < 2 else QuestionBudget.WEAK):
+            state.last_vlm_rescue_ts = now  # do not try again at every picture
+            return
         crop_frames = list(state.crop_tube)
         spare_emb = state.last_emb_512
         frame_copy = frame.copy()
@@ -1024,6 +1025,8 @@ class DetectorAlertDispatchMixin:
         key = (str(camera_name), int(tev.tids[0]), int(tev.tids[1]), str(tev.kind))
         with self._vlm_rescue_lock:
             if key in self._team_vlm_inflight or len(self._team_vlm_inflight) >= 3:
+                return
+            if not self._may_ask(QuestionBudget.WEAK):
                 return
             self._team_vlm_inflight.add(key)
 
