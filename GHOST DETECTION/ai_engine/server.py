@@ -220,8 +220,8 @@ async def lifespan(app: FastAPI):
                     cur["sensitivity"] = val
                     state.config_store.save(cur)
                 state.logger.info("Hub uzaktan komut: hassasiyet %.2f yapildi", val)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - hatali uzak komut servisi durdurmamali
+                state.logger.warning("Hub hassasiyet komutu uygulanamadi: %s", exc)
         elif name == "mute_alerts":
             mins = max(1, min(720, int(pl.get("minutes", 60))))
             state.detector.set_telegram_muted_until(time.time() + mins * 60.0)

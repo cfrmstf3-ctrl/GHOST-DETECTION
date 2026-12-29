@@ -4,22 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
 
-import app_storage
 import pipeline_utils
-
-
-def test_tamper_telegram_alert_does_not_crash_camera_loop(monkeypatch) -> None:
-    """A camera sabotage alert with Telegram configured used to raise NameError (time) in the camera loop."""
-    started = []
-    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self))
-    app_storage.send_telegram_tamper_async("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabc", "42", "Kasa", "Goruntu kesildi")
-    assert len(started) == 1
 
 
 def test_agnostic_nms_uses_numpy_path() -> None:

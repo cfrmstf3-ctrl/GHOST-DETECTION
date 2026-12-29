@@ -42,6 +42,10 @@ def _skip_reason(name: str) -> str | None:
         return "gömülü Windows runtime (runtime/python.exe) yalnızca sürüm paketinde var"
     if name == "test_native_cpp_core" and (os.name != "nt" or not (ENGINE_DIR / "ghost_native_core.dll").is_file()):
         return "ghost_native_core.dll yalnızca Windows sürüm paketinde yüklenebilir"
+    if name == "test_the_process_ends_with_the_program_however_that_ends" and os.name != "nt":
+        return "klip sürecini programla birlikte kapatan koruma (Job Object) yalnızca Windows'ta var"
+    if name == "test_the_reader_is_there_and_answers" and not (ENGINE_DIR / "hand_look.onnx").is_file():
+        return "hand_look.onnx depoda yok (yalnızca sürüm paketinde)"
     if name.startswith("test_real_cpu_fps") and os.environ.get("CI"):
         return "paylaşılan CI makinesinde FPS ölçümü güvenilir değil (sürüm kabulünde gerçek makinede çalışır)"
     if name == "test_compression_artifacts" and _missing_release_artifacts():
