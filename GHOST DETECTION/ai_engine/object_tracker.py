@@ -28,6 +28,8 @@ from typing import Deque, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from body_intake_rule import perspective_torso_height
+
 BBox = Tuple[int, int, int, int]
 
 KP_L_ELBOW = 7
@@ -443,30 +445,33 @@ class ObjectInHandTracker:
         palm_l: Optional[Tuple[float, float]],
         palm_r: Optional[Tuple[float, float]],
         person_bbox: BBox,
+        torso_h: float = 0.0,
     ) -> bool:
         """True if the object is still sitting at its previous outside/shelf spot while hands moved away."""
         if item.last_outside_bbox is None:
             return False
         ocx, ocy = _box_center(item.last_outside_bbox)
-        iw = max(14, item.last_outside_bbox[2] - item.last_outside_bbox[0])
-        ih = max(14, item.last_outside_bbox[3] - item.last_outside_bbox[1])
-        min_away = max(18.0, 0.75 * max(iw, ih))
+        iw = max(10, item.last_outside_bbox[2] - item.last_outside_bbox[0])
+        ih = max(10, item.last_outside_bbox[3] - item.last_outside_bbox[1])
+        th = torso_h if torso_h > 0.0 else max(12.0, 0.36 * float(max(1, person_bbox[3] - person_bbox[1])))
+        min_away = max(6.0, 0.20 * th, 0.75 * max(iw, ih))
         for palm in (palm_l, palm_r):
             if palm is not None and math.hypot(palm[0] - ocx, palm[1] - ocy) < min_away:
                 return False
         px1, py1, px2, py2 = person_bbox
         if px1 <= ocx <= px2 and py1 <= ocy <= py2:
             return False
-        _, score = _match_item_in_window(frame, item, (float(ocx), float(ocy)), max(iw, ih) // 2 + 12, multiscale=False)
+        _, score = _match_item_in_window(frame, item, (float(ocx), float(ocy)), max(iw, ih) // 2 + max(6, int(0.12 * th)), multiscale=False)
         return score >= self.placed_back_thr
 
-    def _is_floor_drop(self, item: TrackedItem, person_bbox: BBox) -> bool:
+    def _is_floor_drop(self, item: TrackedItem, person_bbox: BBox, torso_h: float = 0.0) -> bool:
         """True if item trajectory fell steeply downward toward feet/floor (not pocket/jacket tuck)."""
         px1, py1, px2, py2 = person_bbox
-        bh = max(24.0, float(py2 - py1))
+        bh = max(18.0, float(py2 - py1))
+        th = torso_h if torso_h > 0.0 else max(12.0, 0.36 * bh)
         _, last_cy = _box_center(item.bbox)
         near_floor = last_cy >= (py1 + 0.84 * bh)
-        fast_down = item.vy >= max(14.0, 0.08 * bh) and abs(item.vy) > abs(item.vx) * 1.4
+        fast_down = item.vy >= max(4.0, 0.16 * th) and abs(item.vy) > abs(item.vx) * 1.4
         return bool(near_floor and fast_down and item.entered_zone != "bag")
 
     def update(
@@ -496,9 +501,10 @@ class ObjectInHandTracker:
         tid = int(track_id)
         key = (cam, tid)
         fh, fw = frame.shape[:2]
-        bw = max(20, person_bbox[2] - person_bbox[0])
-        bh = max(24, person_bbox[3] - person_bbox[1])
-        palm_sz = max(22, min(74, int(round(bh * 0.16))))
+        bw = max(14, person_bbox[2] - person_bbox[0])
+        bh = max(18, person_bbox[3] - person_bbox[1])
+        torso_h = perspective_torso_height(kps, confs, person_bbox)
+        palm_sz = max(14, min(78, int(round(torso_h * 0.44))))
 
         palm_l = _project_palm(kps, confs, KP_L_WRIST, KP_L_ELBOW)
         palm_r = _project_palm(kps, confs, KP_R_WRIST, KP_R_ELBOW)
@@ -540,12 +546,13 @@ class ObjectInHandTracker:
                 other_side = "R" if it.side == "L" else "L"
                 other_palm = palms.get(other_side)
                 last_cx, last_cy = _box_center(it.bbox)
-                # Velocity-predicted position (clamped to avoid runaway drift)
-                pred_cx = float(last_cx) + float(np.clip(it.vx, -36.0, 36.0))
-                pred_cy = float(last_cy) + float(np.clip(it.vy, -36.0, 36.0))
-                iw = max(12, it.bbox[2] - it.bbox[0])
-                ih = max(12, it.bbox[3] - it.bbox[1])
-                search_r = max(30, int(max(iw, ih) * 1.55), int(0.20 * max(bw, bh)))
+                # Velocity-predicted position (normalized by torso_height to scale cleanly near & far)
+                v_cap = max(12.0, 0.45 * torso_h)
+                pred_cx = float(last_cx) + float(np.clip(it.vx, -v_cap, v_cap))
+                pred_cy = float(last_cy) + float(np.clip(it.vy, -v_cap, v_cap))
+                iw = max(10, it.bbox[2] - it.bbox[0])
+                ih = max(10, it.bbox[3] - it.bbox[1])
+                search_r = max(14, int(round(0.48 * torso_h)), int(max(iw, ih) * 1.55))
 
                 matched_box: Optional[BBox] = None
                 matched_score = 0.0
@@ -555,7 +562,8 @@ class ObjectInHandTracker:
                 if cur_palm is not None:
                     search_targets.append((it.side if it.side in ("L", "R") else "R", cur_palm))
                 search_targets.append((it.side, (pred_cx, pred_cy)))
-                if abs(it.vx) > 3.0 or abs(it.vy) > 3.0:
+                v_thr = max(1.2, 0.04 * torso_h)
+                if abs(it.vx) > v_thr or abs(it.vy) > v_thr:
                     search_targets.append((it.side, (float(last_cx), float(last_cy))))
                 if other_palm is not None:
                     search_targets.append((other_side, other_palm))
@@ -585,7 +593,7 @@ class ObjectInHandTracker:
                     px1_p, py1_p, px2_p, py2_p = person_bbox
                     if (
                         mcy >= (py1_p + 0.84 * float(bh))
-                        and cand_vy >= max(14.0, 0.08 * float(bh))
+                        and cand_vy >= max(4.0, 0.16 * torso_h)
                         and abs(cand_vy) > abs(cand_vx) * 1.4
                         and zone != "bag"
                     ):
@@ -594,7 +602,7 @@ class ObjectInHandTracker:
                         continue
 
                     # Physical detach check: item sitting cleanly OUTSIDE body while BOTH hands moved away -> PLACED_BACK!
-                    detach_r = max(46.0, 1.45 * float(max(iw, ih)), 0.34 * float(bw))
+                    detach_r = max(14.0, 0.50 * torso_h, 1.45 * float(max(iw, ih)))
                     has_any_palm = (palm_l is not None) or (palm_r is not None)
                     both_hands_away = has_any_palm and all(
                         (p is None or math.hypot(p[0] - mcx, p[1] - mcy) > detach_r)

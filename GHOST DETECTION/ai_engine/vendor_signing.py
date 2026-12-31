@@ -26,6 +26,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 VENDOR_PUBLIC_KEY_B64 = "8lVuGrJUUHc+zub95nUg1CI33iPHg2UQJUnsxT6eLC4="
+HUB_OTA_PUBLIC_KEY_HEX = "4844d71485782ee3c0eb02edfb9ae5301ec8c624894dd185481d079c167f40b9"
 PANEL_KEY_FILENAME = "vendor_signing.dpapi"
 
 
@@ -126,12 +127,20 @@ def sign_bytes(message: bytes) -> bytes:
     return key.sign(message)
 
 
-def verify_bytes(message: bytes, signature: bytes) -> bool:
-    try:
-        _public_key().verify(signature, message)
-        return True
-    except (InvalidSignature, ValueError):
-        return False
+def verify_bytes(message: bytes, signature: bytes, *, allow_hub_key: bool = False) -> bool:
+    keys = [_public_key()]
+    if allow_hub_key:
+        try:
+            keys.append(Ed25519PublicKey.from_public_bytes(bytes.fromhex(HUB_OTA_PUBLIC_KEY_HEX)))
+        except ValueError:
+            pass
+    for pub in keys:
+        try:
+            pub.verify(signature, message)
+            return True
+        except (InvalidSignature, ValueError):
+            continue
+    return False
 
 
 # --- base32 helpers (license keys are typed/pasted, so avoid +/= characters) -------------
@@ -164,4 +173,4 @@ def verify_manifest(manifest: Dict[str, Any]) -> bool:
         sig = base64.b64decode(sig_b64)
     except ValueError:
         return False
-    return verify_bytes(_canonical_manifest(manifest), sig)
+    return verify_bytes(_canonical_manifest(manifest), sig, allow_hub_key=True)

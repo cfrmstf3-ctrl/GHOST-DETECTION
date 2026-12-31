@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Çalışan Aydınlatma Metni (KVKK)</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: #334155; }
+    .toolbar p { flex: 1 1 320px; margin: 0; font-size: 13px; }
+    .toolbar a { color: #3730a3; font-weight: 600; }
+    .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    h2 { font-size: 14.5px; margin: 15px 0 5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; break-after: avoid; }
+    p, li, td, th { font-size: 13.3px; }
+    p { margin: 0 0 6px; }
+    ul, ol { margin: 4px 0 8px 20px; padding: 0; }
+    li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #f1f5f9; }
+    [data-f] { display: inline-block; min-width: 24px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
+    [data-c] { font-weight: 600; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    [hidden] { display: none !important; }
+    @media print {
+      body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+      [data-f] { color: #0f172a; border-bottom-color: transparent; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <p>Mavi yerlere tıklayıp yazın; bir belgede yazdığınız öbürlerine de geçer. Mavi olmayan süreler ve satırlar programın ayarlarına göre dolar.</p>
+    <a href="KVKK_KONTROL_LISTESI.html">Kontrol listesi</a>
+    <button class="btn" onclick="window.print()">Yazdır / PDF kaydet</button>
+    <label><input type="checkbox" data-opt="telegram" checked /> Telegram'a video gidiyor</label>
+    <label><input type="checkbox" data-opt="gemini" checked /> İnternetteki yapay zekâya soruluyor</label>
+    <label><input type="checkbox" data-opt="kopya" checked /> Satıcının sunucusunda kopya duruyor</label>
+    <label><input type="checkbox" data-opt="egitim" checked /> Eğitim için kopya saklanıyor</label>
+  </div>
+  <article class="sheet">
+    <span class="badge">6698 SAYILI KANUN (KVKK) MADDE 10</span>
+    <h1>Çalışan Aydınlatma Metni: Güvenlik Kameraları ve Uyarı Programı</h1>
+    <p><strong>Veri sorumlusu:</strong> <span data-f="unvan">[İşletmenin unvanı]</span><br />
+    <strong>Adres ve iletişim:</strong> <span data-f="adres">[Mağazanın adresi]</span> <span data-f="iletisim">[E-posta ve telefon]</span></p>
+
+    <h2>1. Hangi bilgileriniz işlenir?</h2>
+    <ul>
+      <li>Çalıştığınız alanı gören kameraların görüntüsü. Ses kaydedilmez. Tuvalette, soyunma yerinde, mescitte ve dinlenme yerinde kamera yoktur.</li>
+      <li>Programın uyarı kayıtları: yaklaşık 10 saniyelik video ve birkaç resim. Uyarı anında görüntüdeyseniz bu kayıtlarda siz de görünebilirsiniz. Program herkesin başını kapatır; bunu kendiliğinden yaptığı için arada bir yüz açık kalabilir.</li>
+      <li>Programı kullanıyorsanız: kullanıcı adınız, giriş saatiniz, hangi uyarının videosunu izlediğiniz, hangi uyarıyla ilgilendiğiniz ve verdiğiniz karar. Uyarılara Telegram'dan yanıt veriyorsanız oradaki adınız.</li>
+      <li>Program çalışanlar için boş yere uyarı vermesin diye iş kıyafetinin renkleri kaydedilebilir. Bu kayıt kıyafete aittir; sizi tanımaz.</li>
+    </ul>
+    <p>Program <strong>yüz tanıma yapmaz</strong>.</p>
+
+    <h2>2. Hangi amaçla ve hangi hukuki sebeple?</h2>
+    <p>Amaç yalnızca mağazanın, müşterilerin ve çalışanların güvenliğini sağlamak, hırsızlığı önlemek ve bir olay olduğunda hakkımızı korumaktır. <strong>Kameralar ve program mesai takibi, performans değerlendirmesi veya çalışanların genel denetimi için kullanılmaz.</strong></p>
+    <p>Bilgiler kameralarla, programı kullanmanızla ve otomatik yolla elde edilir. Hukuki sebepler:</p>
+    <ul>
+      <li>Görüntüler: KVKK madde 5/2-f (temel hak ve özgürlüklerinize zarar vermemek kaydıyla meşru menfaatimiz için zorunlu olması); bir olay yaşanırsa madde 5/2-e (bir hakkın tesisi, kullanılması veya korunması için zorunlu olması).</li>
+      <li>Program kullanım kayıtları: madde 5/2-ç (hukuki yükümlülüğümüz: KVKK madde 12'ye göre görüntülere kimin baktığını denetlemek zorundayız).</li>
+    </ul>
+
+    <h2>3. Kimlere aktarılır?</h2>
+    <ul>
+      <li data-if="telegram">Uyarı videosu, başlar kapatılmış olarak, Telegram uygulamasıyla mağazanın görevli kişilerine gider. Telegram'ın bilgisayarları yurt dışındadır.</li>
+      <li data-if="gemini">Program emin olamadığında o ana ait en çok 10 küçük resim, başlar kapatılmış ve şifreli olarak, program sağlayıcımız <span data-f="satici_unvan">[Program satıcısının unvanı]</span> üzerinden Google'ın yapay zekâ hizmetine (Gemini) gider. Google'ın bilgisayarları yurt dışındadır.</li>
+      <li data-if="kopya">Alarm videolarının başları kapatılmış, şifreli bir kopyası en çok 30 gün program sağlayıcımızın sunucusunda durur.</li>
+      <li>Suç şüphesinde ya da kanuni bir istek olduğunda kolluk, savcılık ve mahkemeler.</li>
+    </ul>
+    <p data-if="yurtdisi">Yurt dışına aktarımın dayanağı (KVKK madde 9): <span data-f="yurtdisi">[ör. ../../.... tarihli standart sözleşme]</span></p>
+
+    <h2>4. Ne kadar saklanır?</h2>
+    <ul>
+      <li>Kayıt cihazındaki sürekli kayıt: <span data-f="kayit_gun">[.. gün]</span></li>
+      <li>Programın uyarı görüntüleri: <span data-c="uyari">2 gün</span>. Tarih, kamera, ilgilenen kişi ve karar bilgisi 90 gün.</li>
+      <li>Doğrulanan olaylar: <span data-c="dogru">180 gün</span>; polise, savcılığa veya mahkemeye giden olaylar iş sonuçlanana kadar.</li>
+      <li data-if="egitim">Karar verilen olayların kopyası: programı mağazaya alıştırmak için 90 gün.</li>
+      <li>Program kullanım kayıtları: 2 yıl.</li>
+    </ul>
+
+    <h2>5. Haklarınız</h2>
+    <p>KVKK madde 11'e göre görüntünüzün işlenip işlenmediğini, neden işlendiğini ve kimlere aktarıldığını öğrenebilir; yanlışsa düzeltilmesini, silinmesini ve bunun aktarılan kişilere de bildirilmesini isteyebilir; yalnız otomatik incelemeyle aleyhinize çıkan bir sonuca itiraz edebilir; zarar gördüyseniz giderilmesini isteyebilirsiniz.</p>
+    <p>Başvurunuzu işverene yazılı olarak yapabilirsiniz; en geç 30 gün içinde ücretsiz yanıt verilir. Yanıtı yeterli bulmazsanız Kişisel Verileri Koruma Kurulu'na şikâyet edebilirsiniz.</p>
+
+    <table style="margin-top:14px">
+      <tr><td colspan="3">Bu metni okudum ve bir örneğini aldım. (İmza, bilgilendirildiğinizi gösterir; rıza veya onay yerine geçmez.)</td></tr>
+      <tr><td style="width:45%;height:52px">Ad soyad:</td><td style="width:25%">Tarih:</td><td>İmza:</td></tr>
+    </table>
+    <div class="foot">Son güncelleme: <span data-f="tarih">[gün.ay.yıl]</span></div>
+  </article>
+  <script>
+    // Fields of the same name are filled together in all documents. What is written stays in this browser.
+    const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    const memory = (key, value) => {
+      try { if (value !== undefined) localStorage.setItem('belge_' + key, value); return localStorage.getItem('belge_' + key); } catch { return null; }
+    };
+    each('[data-f]', el => {
+      const name = el.dataset.f;
+      el.contentEditable = 'true';
+      el.textContent = memory(name) || el.textContent;
+      el.addEventListener('focus', () => { if (el.textContent.startsWith('[')) getSelection().selectAllChildren(el); });
+      el.addEventListener('input', () => {
+        memory(name, el.textContent);
+        each(`[data-f="${name}"]`, other => { if (other !== el) other.textContent = el.textContent; });
+      });
+    });
+    const choose = (name, on) => {
+      each(`[data-opt="${name}"]`, box => { box.checked = on; });
+      each(`[data-if="${name}"]`, el => { el.hidden = !on; });
+      const abroad = [...document.querySelectorAll('[data-opt="telegram"], [data-opt="gemini"]')].some(box => box.checked);
+      each('[data-if="yurtdisi"]', el => { el.hidden = !abroad; });
+    };
+    each('[data-opt]', box => { box.onchange = () => choose(box.dataset.opt, box.checked); });
+    each('[data-mark]', box => { box.checked = memory(box.dataset.mark) === '1'; box.onchange = () => memory(box.dataset.mark, box.checked ? '1' : '0'); });
+    // Opened from the program: what the shop has really switched on, and how long it really keeps the records.
+    if (location.protocol !== 'file:') fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+      if (!cfg || !cfg.retention_hours) return;
+      const days = n => n % 365 === 0 ? `${n / 365} yıl` : `${n} gün`;
+      each('[data-c="uyari"]', el => { el.textContent = days(Math.round(cfg.retention_hours / 24)); });
+      each('[data-c="dogru"]', el => { el.textContent = days(Math.round(cfg.confirmed_retention_days)); });
+      choose('telegram', !!(cfg.telegram_configured && cfg.telegram_video));
+      choose('gemini', !!cfg.vlm_check_enabled);
+      choose('kopya', !!cfg.hub_evidence_backup);
+      choose('egitim', !!cfg.active_learning_enabled);
+    }).catch(() => {});
+  </script>
+</body>
+</html>

@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ghost Detection Pro v2.4 — Mağaza Kameralarınız İçin Yapay Zekâ Kayıp Önleme</title>
-  <meta name="description" content="Mevcut IP/NVR ve USB mağaza kameralarınızı 7/24 çalışan yapay zekâ kayıp önleme sistemine dönüştürün. Yerel OpenVINO + Bulut AI çift doğrulama, sessiz /kasa ekranı, Telegram patron/kasiyer rolleri, personel üniforma ve market sepeti filtresi, %100 KVKK uyumlu." />
+  <title>Ghost Detection Pro — Mağaza Kameralarınız İçin Yapay Zekâ Destekli Uyarı</title>
+  <meta name="description" content="Mevcut IP/NVR ve USB mağaza kameralarınızda ürün gizleme hareketini fark edip size haber veren program. Görüntü mağazadaki bilgisayarda incelenir. Kasa ekranı ve Telegram bildirimi var, yüz tanıma yok." />
   <meta name="theme-color" content="#070917" />
   <meta property="og:title" content="Ghost Detection Pro — Yapay Zekâ Mağaza Kayıp Önleme Sistemi" />
-  <meta property="og:description" content="Ekran kartı gerekmeden mevcut kameralarınızda çalışır. 10 sn KVKK yüz bulanık delil klibi, sessiz /kasa müdahale ekranı ve Telegram komuta merkezi." />
+  <meta property="og:description" content="Ekran kartı gerekmeden mevcut kameralarınızda çalışır. Başları kapatılmış 10 saniyelik video, kasa ekranı ve Telegram bildirimi." />
   <meta property="og:type" content="website" />
   <script type="application/ld+json">
   {
@@ -16,8 +16,8 @@
     "name": "Ghost Detection Pro",
     "applicationCategory": "SecurityApplication",
     "operatingSystem": "Windows 10, Windows 11, Linux",
-    "softwareVersion": "2.4.0",
-    "description": "Mevcut mağaza kameralarını çift katmanlı yapay zekâ kayıp önleme sistemine dönüştüren yerel OpenVINO INT8 + KVKK uyumlu güvenlik yazılımı.",
+    "softwareVersion": "2.5.0",
+    "description": "Mevcut mağaza kameralarında ürün gizleme hareketini fark edip haber veren, görüntüyü mağazadaki bilgisayarda inceleyen yazılım.",
     "offers": {
       "@type": "Offer",
       "price": "1490",
@@ -26,9 +26,7 @@
   }
   </script>
   <link rel="icon" href="assets/favicon.ico" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+
   <style>
     :root {
       --bg: #070917;
@@ -54,7 +52,7 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
     body {
-      font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
       background-color: var(--bg);
       background-image:
         radial-gradient(1000px 560px at 10% -6%, rgba(124, 92, 255, 0.28), transparent 60%),
@@ -72,7 +70,7 @@
     a { color: inherit; text-decoration: none; }
     img, video { max-width: 100%; }
     code {
-      font-family: "JetBrains Mono", monospace; font-size: 0.84em;
+      font-family: ui-monospace, Consolas, monospace; font-size: 0.84em;
       background: rgba(124, 92, 255, 0.14); border: 1px solid var(--border-strong);
       padding: 2px 7px; border-radius: 6px; color: #ddd6fe;
     }
@@ -99,7 +97,7 @@
     .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 900; font-size: 1.02rem; letter-spacing: -0.02em; }
     .brand img { width: 36px; height: 36px; border-radius: 10px; box-shadow: 0 0 18px rgba(124, 92, 255, 0.4); }
     .brand-tag {
-      font-family: "JetBrains Mono", monospace; font-size: 0.68rem; font-weight: 700; color: #c4b5fd;
+      font-family: ui-monospace, Consolas, monospace; font-size: 0.68rem; font-weight: 700; color: #c4b5fd;
       background: rgba(124, 92, 255, 0.16); border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 8px;
     }
     .nav-links { display: flex; gap: 22px; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
@@ -134,6 +132,7 @@
       background: linear-gradient(135deg, #8b6cff 0%, #6344f5 100%); color: #fff;
       box-shadow: 0 12px 30px rgba(124, 92, 255, 0.44), inset 0 1px 0 rgba(255,255,255,.22);
     }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
     .btn-primary:hover { box-shadow: 0 16px 38px rgba(124, 92, 255, 0.58), inset 0 1px 0 rgba(255,255,255,.28); }
     .btn-emerald {
       background: linear-gradient(135deg, #10b981, #059669); color: #fff;
@@ -184,7 +183,7 @@
     .monitor-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 6px 12px; color: var(--muted); }
     .mon-dots { display: flex; gap: 6px; }
     .mon-dots i { width: 10px; height: 10px; border-radius: 50%; display: block; }
-    .mono { font-family: "JetBrains Mono", monospace; font-size: 0.74rem; }
+    .mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.74rem; }
     .screen { position: relative; border-radius: 15px; overflow: hidden; border: 1px solid var(--border); background: #040611; }
     .screen video { width: 100%; display: block; aspect-ratio: 16 / 9; object-fit: cover; }
     .tag-live {
@@ -330,7 +329,7 @@
     }
     .slider-row { margin-bottom: 20px; }
     .slider-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; font-size: 0.9rem; font-weight: 700; }
-    .slider-val { font-family: "JetBrains Mono", monospace; color: var(--cyan); font-size: 1rem; }
+    .slider-val { font-family: ui-monospace, Consolas, monospace; color: var(--cyan); font-size: 1rem; }
     input[type="range"] {
       width: 100%; accent-color: #8b6cff; height: 6px; border-radius: 99px; cursor: pointer;
     }
@@ -352,7 +351,7 @@
     .step { position: relative; padding: 28px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
     .step::before {
       counter-increment: step; content: counter(step, decimal-leading-zero);
-      font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 0.8rem; color: var(--primary-2);
+      font-family: ui-monospace, Consolas, monospace; font-weight: 700; font-size: 0.8rem; color: var(--primary-2);
       display: inline-block; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border-strong); margin-bottom: 16px;
     }
     .step h3 { font-size: 1.12rem; font-weight: 800; margin-bottom: 8px; }
@@ -447,17 +446,19 @@
     .defender-price-box { text-align: center; padding: 24px; border-radius: 18px; background: rgba(5, 8, 22, 0.58); border: 1px solid rgba(52, 211, 153, 0.34); }
 
     /* ---------- Modals, FAQ, Footer ---------- */
-    .modal-bg { position: fixed; inset: 0; background: rgba(4, 6, 18, 0.82); backdrop-filter: blur(10px); display: none; place-items: center; z-index: 220; padding: 20px; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(4, 6, 18, 0.82); backdrop-filter: blur(10px); display: none; place-items: center; z-index: 220; padding: 20px; overflow-y: auto; }
     .modal-bg.open { display: grid; }
     .modal-box { width: 100%; max-width: 470px; background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 22px; padding: 28px; box-shadow: var(--shadow); }
     .field { margin-bottom: 12px; }
+    .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); grid-auto-flow: dense; gap: 0 12px; }
+    [hidden] { display: none !important; }
     .field label { display: block; font-size: 0.8rem; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
     .field input, .field select {
       width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border-strong); background: #070917;
       color: var(--text); font-family: inherit; font-size: 0.92rem;
     }
     .field input:focus, .field select:focus { outline: 2px solid rgba(124, 92, 255, 0.55); outline-offset: 1px; }
-    .pay-msg { margin-top: 12px; padding: 12px; border-radius: 10px; font-size: 0.85rem; display: none; }
+    .pay-msg { grid-column: 1 / -1; margin: 0 0 12px; padding: 12px; border-radius: 10px; font-size: 0.85rem; display: none; }
     .pay-msg.info { display: block; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.38); color: #bae6fd; }
     .pay-msg.err { display: block; background: rgba(251, 113, 133, 0.14); border: 1px solid rgba(251, 113, 133, 0.42); color: #fecdd3; }
 
@@ -591,7 +592,7 @@
       .float-card { position: static; width: auto !important; margin-top: 12px; animation: none; }
       .dl-wrap, .defender-showcase, .cta-band, .roi-box, .sc-panel { padding: 22px; }
       .hero { padding-top: 40px; }
-      .btn-lg { width: 100%; }
+      .btn-lg { width: 100%; white-space: normal; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
@@ -605,7 +606,7 @@
       <a href="#" class="brand">
         <img src="assets/logo.png" alt="Ghost Detection Pro" />
         <span>Ghost Detection</span>
-        <span class="brand-tag" id="verBadge">v2.4.0</span>
+        <span class="brand-tag" id="verBadge">v2.5.0</span>
       </a>
       <nav class="nav-links">
         <a href="#simulator">AI Simülatör</a>
@@ -646,13 +647,12 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <div class="badge-live"><span class="pulse-dot"></span>v2.4.0 Pilot Mağaza Paketi • Windows &amp; Linux</div>
-          <h1>Mevcut kameralarınız <span class="grad-text">hırsızlığı saniyesinde</span> yakalasın</h1>
+          <div class="badge-live"><span class="pulse-dot"></span>v2.5.0 Pilot Mağaza Paketi • Windows &amp; Linux</div>
+          <h1>Mevcut kameralarınız <span class="grad-text">şüpheli hareketi</span> size haber versin</h1>
           <p class="hero-sub">
-            Ghost Detection Pro, mağazanızdaki mevcut IP/NVR veya USB kameraları <strong>çift katmanlı yapay zekâ</strong>
-            kayıp önleme merkezine dönüştürür. <strong>Yerel OpenVINO motoru</strong> 7/24 tüm reyonları izler; şüpheli an
-            <strong>KVKK yüz bulanık</strong> klip olarak <strong>Sessiz Kasa Ekranına (/kasa)</strong> ve
-            <strong>Telegram</strong> grubunuza düşer.
+            Ghost Detection Pro, IP/NVR veya USB kameralarınızın görüntüsünü <strong>mağazadaki bilgisayarda</strong> inceler.
+            Bir ürünün gizlenmiş olabileceğini fark edince 10 saniyelik videoyu, <strong>başlar kapatılmış</strong> olarak
+            <strong>kasa ekranına</strong> ve isterseniz <strong>Telegram</strong>'a gönderir. Kararı her zaman siz verirsiniz.
           </p>
           <div class="hero-cta">
             <a id="heroWinBtn" href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest" class="btn btn-primary btn-lg">
@@ -662,9 +662,9 @@
           </div>
           <div class="hero-meta">
             <span>Ekran kartı gerekmez (OpenVINO)</span>
-            <span>Yüz tanıma yok (%100 KVKK)</span>
-            <span>Personel &amp; market sepeti muaf</span>
-            <span>14 gün tam ücretsiz</span>
+            <span>Yüz tanıma yok</span>
+            <span>Kararı siz verirsiniz</span>
+            <span>14 gün ücretsiz deneme</span>
           </div>
         </div>
 
@@ -672,25 +672,22 @@
           <div class="monitor-card">
             <div class="monitor-top">
               <div class="mon-dots"><i style="background:#fb7185"></i><i style="background:#fbbf24"></i><i style="background:#34d399"></i></div>
-              <span class="mono">Reyon 2 • 4–12m HD Zoom + Çift El Takibi</span>
+              <span class="mono">Reyon 2 • örnek ekran</span>
             </div>
             <div class="screen">
-              <video autoplay muted loop playsinline preload="auto" poster="assets/logo.png">
-                <source src="assets/demo.mp4?v=240" type="video/mp4" />
-              </video>
-              <span class="tag-live"><span class="pulse-dot" style="width:6px;height:6px;"></span>GERÇEK MOTOR ÇIKTISI</span>
-              <span class="tag-vlm">ÇİFT KATMANLI AI</span>
+              <video class="sim-view" autoplay muted playsinline poster="assets/logo.png" aria-label="Çizimle canlandırma"></video>
+              <span class="tag-live"><span class="pulse-dot" style="width:6px;height:6px;"></span>TEMSİLÎ ANİMASYON</span>
             </div>
             <div class="chip-row">
               <span class="chip active">🎯 17-Nokta İskelet</span>
               <span class="chip">🛒 Sepet Filtresi</span>
-              <span class="chip">👔 Personel Muaf</span>
-              <span class="chip">🔒 Dinamik Yüz Sansürü</span>
+              <span class="chip">👔 Personel Filtresi</span>
+              <span class="chip">🔒 Başlar Kapalı</span>
             </div>
           </div>
           <div class="float-card alert-toast" aria-hidden="true">
-            <div class="toast-head"><span class="toast-dot"></span>Onaylı Alarm — Reyon 2</div>
-            <div class="toast-sub">Çift AI doğruladı • 10 sn KVKK klip → Telegram &amp; /kasa</div>
+            <div class="toast-head"><span class="toast-dot"></span>Uyarı — Reyon 2</div>
+            <div class="toast-sub">Ürün gizlenmiş olabilir. Videoyu izleyin.</div>
             <div class="toast-btns">
               <span class="t-ok">✓ Doğru</span>
               <span class="t-no">✕ Yanlış</span>
@@ -698,17 +695,17 @@
             </div>
           </div>
           <div class="float-card panel-toast" aria-hidden="true">
-            <div class="panel-num grad-green">6.3 ms</div>
-            <div class="panel-lbl">OPENVINO INT8 / KAMERA</div>
+            <div class="panel-num grad-green">5×</div>
+            <div class="panel-lbl">SANİYEDE EN ÇOK BAKIŞ</div>
           </div>
         </div>
       </div>
 
       <div class="container">
         <div class="stats-strip reveal">
-          <div class="stat-box"><div class="stat-val grad-text">4–12 m</div><div class="stat-lbl">Uzak koridor ve tavan açılarında 2× HD Detay Zoom + 4-Tile tarama</div></div>
-          <div class="stat-box"><div class="stat-val grad-green">0 ₺ GPU</div><div class="stat-lbl">Sıradan mağaza PC'sinde OpenVINO Multi-Stream + D3D11VA ile akıcı</div></div>
-          <div class="stat-box"><div class="stat-val">10 sn</div><div class="stat-lbl">Hareketli kafa takipli KVKK yüz bulanık MP4 klip + SHA-256 Delil ZIP</div></div>
+          <div class="stat-box"><div class="stat-val grad-text">4–5 m</div><div class="stat-lbl">2,8 mm mercekli kamerada iyi çalıştığı uzaklık: kişi görüntünün en az üçte birini doldurmalı</div></div>
+          <div class="stat-box"><div class="stat-val grad-green">0 ₺ GPU</div><div class="stat-lbl">Harici ekran kartı gerekmez; 16 GB bellekli bir bilgisayar önerilir</div></div>
+          <div class="stat-box"><div class="stat-val">10 sn</div><div class="stat-lbl">Başları kapatılmış kısa video ve SHA-256 özetli olay dosyası</div></div>
           <div class="stat-box"><div class="stat-val">7/24</div><div class="stat-lbl">22:00 gün sonu patron özeti, Pazar PDF raporu ve 3 dk kamera kopma uyarısı</div></div>
         </div>
       </div>
@@ -718,9 +715,9 @@
     <section id="simulator">
       <div class="container">
         <div class="sec-head reveal">
-          <div class="sec-kicker">Canlı Yapay Zekâ Deneyimi • 60 FPS Simülatör</div>
-          <h2 class="sec-title">Yapay zekânın <span class="grad-text">nasıl karar verdiğini</span> canlı test edin</h2>
-          <p class="sec-desc">Aşağıdaki 5 gerçek mağaza senaryosundan birini seçin — iskelet takibi, KVKK yüz sansürü, sepet/personel filtresi ve çift katmanlı AI kararını anlık izleyin.</p>
+          <div class="sec-kicker">Çizimle canlandırma</div>
+          <h2 class="sec-title">Program <span class="grad-text">neye bakıyor?</span></h2>
+          <p class="sec-desc">Beş örnek durumdan birini seçin. Çizimler temsilîdir; gerçek kamera görüntüsü değildir.</p>
         </div>
 
         <div class="sim-shell reveal">
@@ -739,20 +736,20 @@
             <div class="sim-side">
               <div class="sim-stat">
                 <small>Seçili Senaryo</small>
-                <b id="simTitle">Cebe Ürün Gizleme (Onaylı Alarm)</b>
+                <b id="simTitle">Cebe Ürün Gizleme (Uyarı)</b>
               </div>
               <div class="sim-stat">
                 <small>Motor Kararı &amp; Neden</small>
-                <b id="simVerdict" style="color:var(--rose);">🚨 ALARM → /kasa &amp; Telegram (10 sn KVKK klip)</b>
+                <b id="simVerdict" style="color:var(--rose);">🚨 UYARI → Kasa ekranı ve Telegram</b>
               </div>
               <div class="pipe-steps">
-                <div class="pipe-step on" id="ps1"><span>1. OpenVINO INT8 Pose + El</span><span class="mono">6.3 ms</span></div>
+                <div class="pipe-step on" id="ps1"><span>1. Kişi, iskelet ve eller</span><span class="mono">mağazada</span></div>
                 <div class="pipe-step on" id="ps2"><span>2. Personel / Sepet / Kendi Eşyası</span><span id="ps2Val">Geçti</span></div>
-                <div class="pipe-step on" id="ps3"><span>3. Çift AI + KVKK Yüz Sansürü</span><span id="ps3Val">Doğrulandı</span></div>
-                <div class="pipe-step alarm" id="ps4"><span>4. Çıktı: /kasa + Telegram + ZIP</span><span id="ps4Val">GÖNDERİLDİ</span></div>
+                <div class="pipe-step on" id="ps3"><span>3. İkinci kontrol (izin verirseniz)</span><span id="ps3Val">Soruldu</span></div>
+                <div class="pipe-step alarm" id="ps4"><span>4. Kasa ekranı + Telegram</span><span id="ps4Val">GÖNDERİLDİ</span></div>
               </div>
               <div style="font-size:0.78rem;color:var(--muted);line-height:1.45;" id="simExplain">
-                Raf bölgesinden alınan ürünün bilek yörüngesi mont cebine girip kaybolduğunda bulut AI 1.4 sn'de doğrular; yüz otomatik bulanıklaştırılır.
+                Elde görünen ürün cepte kaybolursa uyarı gelir. Videoda başlar kapatılır; videoyu izleyip kararı siz verirsiniz.
               </div>
             </div>
           </div>
@@ -764,9 +761,9 @@
     <section id="once-sonra" class="alt-bg" style="padding-top:64px;padding-bottom:64px;">
       <div class="container">
         <div class="sec-head reveal">
-          <div class="sec-kicker">Gözle Görülür Fark • Sürükleyip Karşılaştırın</div>
-          <h2 class="sec-title">Kör kamera vs <span class="grad-green">Ghost Detection Pro</span></h2>
-          <p class="sec-desc">Ortadaki tutamacı sağa sola sürükleyin: aynı mağaza kamerasında klasik DVR ile yapay zekâ destekli görüş farkı.</p>
+          <div class="sec-kicker">Çizimle karşılaştırma • Sürükleyin</div>
+          <h2 class="sec-title">Yalnız kayıt ve <span class="grad-green">Ghost Detection Pro</span></h2>
+          <p class="sec-desc">Ortadaki tutamacı sağa sola sürükleyin: yalnız kayıt yapan kamera ile programın eklediği uyarı. Çizim temsilîdir.</p>
         </div>
 
         <div class="ba-wrap reveal" id="baWrap">
@@ -789,7 +786,7 @@
               <rect x="524" y="330" width="24" height="110" rx="10" fill="#1e293b"/>
               <path d="M548 232 L585 268 L545 292" stroke="#475569" stroke-width="14" stroke-linecap="round" fill="none"/>
               <!-- Classic DVR timestamp -->
-              <text x="24" y="514" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="16">CAM-04 | 18:42:11 | YALNIZ KAYIT (UYARI YOK — 15 GÜN SONRA SAYIMDA FARK EDİLİR)</text>
+              <text x="24" y="514" fill="#64748b" font-family="ui-monospace, Consolas, monospace" font-size="16">CAM-04 | 18:42:11 | YALNIZ KAYIT (UYARI YOK)</text>
             </svg>
           </div>
 
@@ -806,7 +803,7 @@
               <rect x="710" y="90" width="210" height="330" rx="8" fill="#1a2444" stroke="#38bdf8" stroke-width="2" stroke-dasharray="8 6"/>
               <g fill="#2b3d6d"><rect x="60" y="130" width="170" height="22" rx="4"/><rect x="60" y="185" width="170" height="22" rx="4"/><rect x="60" y="240" width="170" height="22" rx="4"/><rect x="60" y="295" width="170" height="22" rx="4"/></g>
               <g fill="#2b3d6d"><rect x="730" y="130" width="170" height="22" rx="4"/><rect x="730" y="185" width="170" height="22" rx="4"/><rect x="730" y="240" width="170" height="22" rx="4"/><rect x="730" y="295" width="170" height="22" rx="4"/></g>
-              <text x="720" y="80" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">RAF BÖLGESİ • 2× HD ZOOM AKTİF</text>
+              <text x="720" y="80" fill="#38bdf8" font-family="ui-monospace, Consolas, monospace" font-size="13" font-weight="700">RAF BÖLGESİ</text>
               <!-- Shopper silhouette + KVKK head blur + AI bbox + skeleton -->
               <circle cx="520" cy="185" r="26" fill="#94a3b8" filter="url(#fBlur)"/>
               <rect x="486" y="214" width="68" height="120" rx="18" fill="#334155"/>
@@ -815,10 +812,10 @@
               <!-- Red confirmed AI bounding box -->
               <rect x="466" y="150" width="136" height="302" rx="10" fill="rgba(251,113,133,0.12)" stroke="#fb7185" stroke-width="3"/>
               <rect x="466" y="118" width="218" height="28" rx="6" fill="#e11d48"/>
-              <text x="476" y="137" fill="#fff" font-family="Inter, sans-serif" font-size="13" font-weight="800">🚨 ID:4 • CEBE GİZLEME (%94)</text>
-              <!-- KVKK Face Blur Label -->
+              <text x="476" y="137" fill="#fff" font-family="system-ui, sans-serif" font-size="13" font-weight="800">🚨 Ürün gizlenmiş olabilir</text>
+              <!-- Head hidden -->
               <rect x="490" y="160" width="60" height="50" rx="12" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 3"/>
-              <text x="556" y="184" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="11">KVKK SANSÜR</text>
+              <text x="556" y="184" fill="#6ee7b7" font-family="ui-monospace, Consolas, monospace" font-size="11">BAŞ KAPALI</text>
               <!-- Skeleton lines & wrist trajectory -->
               <g stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round">
                 <line x1="496" y1="226" x2="544" y2="226"/>
@@ -830,11 +827,11 @@
               <circle cx="542" cy="294" r="14" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2.5"/>
               <!-- PiP Hand Zoom Box -->
               <rect x="640" y="155" width="150" height="106" rx="12" fill="#091024" stroke="#fbbf24" stroke-width="2"/>
-              <text x="652" y="176" fill="#fde68a" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">2× EL / CEP ZOOM</text>
+              <text x="652" y="176" fill="#fde68a" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700">2× EL / CEP ZOOM</text>
               <circle cx="715" cy="218" r="24" fill="rgba(251,113,133,0.2)" stroke="#fb7185" stroke-width="2"/>
-              <text x="676" y="248" fill="#fda4af" font-family="JetBrains Mono, monospace" font-size="10">ÜRÜN CEBE GİRDİ</text>
+              <text x="676" y="248" fill="#fda4af" font-family="ui-monospace, Consolas, monospace" font-size="10">ÜRÜN GÖRÜNMÜYOR</text>
               <!-- Live action footer -->
-              <text x="24" y="514" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="15" font-weight="700">⚡ OpenVINO INT8 (6.3 ms) • ÇİFT AI ONAYLADI → /kasa + TELEGRAM'A 10 SN KLİP GÖNDERİLDİ</text>
+              <text x="24" y="514" fill="#6ee7b7" font-family="ui-monospace, Consolas, monospace" font-size="15" font-weight="700">UYARI: VİDEOYU İZLEYİN → KASA EKRANI + TELEGRAM</text>
             </svg>
           </div>
 
@@ -853,31 +850,29 @@
         <div class="sec-head reveal">
           <div class="sec-kicker">Canlı Sistem Vitrini</div>
           <h2 class="sec-title">Mağazanızda <span class="grad-text">gerçekte nasıl çalışır?</span></h2>
-          <p class="sec-desc">Yalnızca alarm çalan bir kamera değil; kasa ekranından patron raporuna kadar tam bir kayıp önleme ekosistemi.</p>
+          <p class="sec-desc">Kasa ekranı, telefon bildirimi, olay dosyası ve günlük özet tek programda.</p>
         </div>
 
         <div class="showcase-tabs" role="tablist">
-          <button type="button" class="sc-tab active" onclick="setShowcase('ai', this)">🎯 Gerçek AI Motoru &amp; Uzak Kamera</button>
+          <button type="button" class="sc-tab active" onclick="setShowcase('ai', this)">🎯 Program Neyi Arar?</button>
           <button type="button" class="sc-tab" onclick="setShowcase('kasa', this)">🖥️ Sessiz Kasa Ekranı (/kasa)</button>
           <button type="button" class="sc-tab" onclick="setShowcase('tg', this)">✈️ Telegram Patron &amp; Kasiyer Rolleri</button>
-          <button type="button" class="sc-tab" onclick="setShowcase('filters', this)">🧹 Akıllı Yanlış Alarm Filtreleri</button>
+          <button type="button" class="sc-tab" onclick="setShowcase('filters', this)">🧹 Gereksiz Uyarı Filtreleri</button>
         </div>
 
         <!-- TAB 1: AI ENGINE -->
         <div class="sc-panel active" id="sc-ai">
           <div>
-            <video style="width:100%;border-radius:16px;border:1px solid var(--border-strong);background:#000;" autoplay controls playsinline muted loop preload="auto">
-              <source src="assets/demo.mp4?v=240" type="video/mp4" />
-            </video>
+            <video class="sim-view" style="width:100%;border-radius:16px;border:1px solid var(--border-strong);background:#000;" autoplay playsinline muted poster="assets/logo.png" aria-label="Çizimle canlandırma"></video>
           </div>
           <div>
-            <span class="badge-live"><span class="pulse-dot"></span>Gerçek Perakende Motor Çıktısı</span>
-            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Cebe, çantaya, bel içine, arkası dönük veya ekipçe gizleme — hepsini görür</h3>
+            <span class="badge-live"><span class="pulse-dot"></span>Temsilî Animasyon</span>
+            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Cebe, çantaya ve bel içine gizleme hareketlerini arar</h3>
             <ul class="check-list" style="margin-bottom:20px;">
-              <li><strong>Uzak Kamera &amp; Farklı Açılar (4–12 m):</strong> 60° tavan ve 90° yan profil kamerada bile uzak müşteriye 2× HD yakınlaştırma yapar.</li>
-              <li><strong>Aynı Anda Çoklu Hırsız &amp; Ekip Tespiti:</strong> Aynı karede birden fazla kişiyi, elden ele ürün aktarımını ve perdelemeyi ayrı ayrı yakalar.</li>
-              <li><strong>Çift Katmanlı Doğrulama:</strong> Yerel OpenVINO şüphelendiğinde bulut VLM 1–2 saniyede insan gibi inceleyip yalnızca gerçek olayda alarm verir.</li>
-              <li><strong>Tek Tık Pilot Sağlık Testi (0–100):</strong> Kurulumda her kameranın ışık, netlik, RTSP HD ve KVKK durumunu 5 saniyede puanlar.</li>
+              <li><strong>Kameranın yeri önemlidir:</strong> Eller, cepler ve rafın önü görünmeli, kişi görüntünün en az üçte birini doldurmalıdır. Daha uzakta ya da sırtı dönük kişide yakalama düşer.</li>
+              <li><strong>Birden çok kişi:</strong> Aynı görüntüdeki kişileri ayrı ayrı izler. Kalabalık arttıkça gözden kaçma ihtimali artar.</li>
+              <li><strong>İkinci kontrol (isteğe bağlı):</strong> Program emin olamadığında, izin verdiyseniz, başları kapatılmış en çok 10 küçük resmi Google Gemini'ye sorar.</li>
+              <li><strong>Kamera denemesi:</strong> Her kameranın önünde 10 kez bir ürün saklarsınız, program kaçını gördüğünü sayar. Az görüyorsa kameranın yerini değiştirirsiniz.</li>
             </ul>
             <a href="#indir" class="btn btn-primary">14 Gün Ücretsiz Dene →</a>
           </div>
@@ -887,42 +882,42 @@
         <div class="sc-panel" id="sc-kasa">
           <div class="kasa-mock">
             <div class="kasa-top">
-              <span style="color:#6ee7b7;">● KASA MÜDAHALE EKRANI (/kasa)</span>
-              <span class="mono" style="color:var(--muted)">🔔 Gizli Ding-Dong</span>
+              <span style="color:#6ee7b7;">● KASA EKRANI (/kasa)</span>
+              <span class="mono" style="color:var(--muted)">🔔 Ding-dong</span>
             </div>
             <div class="kasa-body">
               <div class="kasa-shot">
                 <div>
                   <div class="kasa-blur-head"></div>
                   <div class="kasa-torso"></div>
-                  <div style="margin-top:10px;">KVKK Yüz Bulanık<br><span style="color:#cbd5e1;font-weight:500;">Kıyafet &amp; 10 sn Klip</span></div>
+                  <div style="margin-top:10px;">Başlar kapalı<br><span style="color:#cbd5e1;font-weight:500;">10 saniyelik video</span></div>
                 </div>
               </div>
               <div>
-                <div style="font-size:0.72rem;font-weight:800;color:#fda4af;margin-bottom:4px;">🚨 ONAYLI ALARM — ÇIKIŞTA KONTROL</div>
+                <div style="font-size:0.72rem;font-weight:800;color:#fda4af;margin-bottom:4px;">🚨 UYARI — VİDEOYU İZLEYİN</div>
                 <div style="font-size:1.05rem;font-weight:900;margin-bottom:4px;">📍 Reyon 3 • Kozmetik</div>
-                <div style="font-size:0.76rem;color:var(--muted);margin-bottom:8px;">Ürün çantaya gizlendi (%91)</div>
+                <div style="font-size:0.76rem;color:var(--muted);margin-bottom:8px;">Ürün gizlenmiş olabilir</div>
                 <div class="kasa-btn-grid">
-                  <button type="button" class="kasa-btn g" onclick="kasaDemoFeedback('Doğrulandı — vaka rapora işlendi ✅')">✅ Doğru</button>
-                  <button type="button" class="kasa-btn r" onclick="kasaDemoFeedback('Yanlış alarm — kamera eşiği otomatik incelendi ❌')">❌ Yanlış</button>
-                  <button type="button" class="kasa-btn b" onclick="kasaDemoFeedback('👔 Personel üniforması kaydedildi — artık muaf!')">👔 Bu Kişi Personel</button>
+                  <button type="button" class="kasa-btn g" onclick="kasaDemoFeedback('Doğru — olay kaydedildi ✅')">✅ Doğru</button>
+                  <button type="button" class="kasa-btn r" onclick="kasaDemoFeedback('Yanlış — benzeri bu kamerada artık haber verilmez ❌')">❌ Yanlış</button>
+                  <button type="button" class="kasa-btn b" onclick="kasaDemoFeedback('👔 Giysi rengi kaydedildi — bu renkteki uyarılar azalır')">👔 Bu Kişi Personel</button>
                 </div>
                 <div id="kasaDemoMsg" style="font-size:0.72rem;color:#6ee7b7;margin-top:8px;min-height:18px;"></div>
               </div>
             </div>
           </div>
           <div>
-            <span class="badge-live"><span class="pulse-dot"></span>Müşteri Fark Etmeden Kasiyere Anında Bilgi</span>
+            <span class="badge-live"><span class="pulse-dot"></span>Kasiyere Sessiz Bilgi</span>
             <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Kasada ikinci ekranda veya tablette tam ekran çalışır</h3>
             <p style="color:var(--muted);margin-bottom:18px;">
-              Kasiyerlerin elinde telefon taşımadığı marketlerde tarayıcıdan <code>/kasa</code> açılır. Şüpheli kişi kasaya gelmeden 2 saniye içinde kıyafet görüntüsü ve 10 sn döngülü klip ekrana düşer.
+              Kasiyerlerin elinde telefon taşımadığı marketlerde tarayıcıdan <code>/kasa</code> açılır. Uyarı gelince resim ve 10 saniyelik video ekrana düşer. Kasiyer videoyu izler, kararı insan verir.
             </p>
             <ul class="check-list" style="margin-bottom:20px;">
-              <li><strong>Gizli Sesli Uyarı:</strong> Kibar ding-dong sesi veya müşterinin anlamadığı kodlu anons (<em>"Reyon 3 kontrol lütfen"</em>).</li>
-              <li><strong>Tek Dokunuş Geri Bildirim:</strong> Doğru, Yanlış veya <em>Bu Kişi Personel</em> butonu doğrudan yapay zekâyı eğitir.</li>
+              <li><strong>Kısa ses:</strong> Uyarı gelince hafif bir ding-dong çalar.</li>
+              <li><strong>Tek Dokunuş Geri Bildirim:</strong> Doğru, Yanlış veya <em>Bu Kişi Personel</em> düğmesi programı o kameraya alıştırır.</li>
               <li><strong>Sıfır Kurulum:</strong> Aynı ağdaki kasa PC'si, tablet veya ikinci monitörde tarayıcıdan anında açılır.</li>
             </ul>
-            <button type="button" class="btn btn-ghost" onclick="playKasaChimeDemo()">🔊 Gizli Ding-Dong Sesini Dinle</button>
+            <button type="button" class="btn btn-ghost" onclick="playKasaChimeDemo()">🔊 Ding-dong Sesini Dinle</button>
           </div>
         </div>
 
@@ -931,28 +926,29 @@
           <div class="tg-dual">
             <div class="tg-phone">
               <div class="tg-hdr"><span>👑 Patron / Yönetici</span><span style="color:var(--emerald)">Tüm Raporlar</span></div>
-              <div class="tg-bubble red"><b>🚨 ONAYLI ALARM — Reyon 2</b><br>10 sn KVKK klip + kıyafet fotoğrafı (%92)<br><span style="color:#fda4af">[👁️ İlgileniyorum] [✅ Doğru] [❌ Yanlış]</span></div>
-              <div class="tg-bubble green"><b>📊 Gün Sonu Özeti (22:00)</b><br>418 müşteri • 3 onaylı alarm • 8/8 kamera %99.9 aktif • Tahmini kurtarılan: ₺1.850</div>
+              <div class="tg-bubble red"><b>🚨 Alarm — Reyon 2</b><br>Ürün gizlenmiş olabilir. Videoyu izleyin.<br><span style="color:#fda4af">[👁️ İlgileniyorum] [✅ Doğru] [❌ Yanlış]</span></div>
+              <div class="tg-bubble green"><b>📊 Gün Sonu Özeti (22:00)</b><br>418 ziyaretçi • 3 uyarı • 8/8 kamera açık (örnek)</div>
               <div class="tg-bubble amber"><b>⚠️ Kamera Kopma Uyarısı</b><br>Depo Kapısı kamerası 3 dk'dır kapalı — kontrol edin.</div>
             </div>
             <div class="tg-phone">
               <div class="tg-hdr"><span>🛡️ Kasiyer / Güvenlik Grubu</span><span style="color:var(--cyan)">Yalnız Acil</span></div>
-              <div class="tg-bubble red"><b>🚨 ONAYLI ALARM — Reyon 2</b><br>Siyah montlu müşteri, sağ cep gizleme.<br>Çıkışta nezaketle kontrol edin.<br><span style="color:#7dd3fc">[👁️ Ben İlgileniyorum]</span></div>
+              <div class="tg-bubble red"><b>🚨 Alarm — Reyon 2</b><br>Ürün gizlenmiş olabilir. Videoyu izleyin.<br><span style="color:#7dd3fc">[👁️ Ben İlgileniyorum]</span></div>
               <div class="tg-bubble" style="color:var(--muted);border-style:dashed;">
-                🔇 Gün sonu ciro/müşteri özetleri, haftalık PDF raporları ve sistem bildirimleri bu gruba gitmez — ekip yalnızca gerçek alarmları görür.
+                🔇 Gün sonu ciro/müşteri özetleri, haftalık PDF raporları ve sistem bildirimleri bu gruba gitmez — bu gruba yalnız kesin alarmlar gider.
               </div>
             </div>
           </div>
           <div>
             <span class="badge-live"><span class="pulse-dot"></span>0 ₺ Ek Uygulama / APK Gerektirmez</span>
-            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Patron her şeyi görür, kasa ekibi yalnızca acil alarmları alır</h3>
+            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Mağaza sahibi hepsini, kasa ekibi yalnız kesin alarmları alır</h3>
             <ul class="check-list" style="margin-bottom:20px;">
               <li><strong>Çoklu Chat ID Desteği:</strong> Patron ve kasiyer/güvenlik gruplarını tek panelden virgülle ayırarak bağlayın.</li>
-              <li><strong>Her Akşam 22:00 &amp; Her Pazar Özet:</strong> Patron sistemin 7/24 aktif çalıştığını ve o hafta kurtarılan tahmini tutarı cebinden görür.</li>
+              <li><strong>Her Akşam 22:00 &amp; Her Pazar Özet:</strong> Kameraların çalıştığını ve gelen uyarıların sayısını telefondan görürsünüz.</li>
               <li><strong>Telegram Komutları:</strong> <code>/durum</code>, <code>/ozet</code>, <code>/sustur 30</code>, <code>/ac</code> ile mağazayı uzaktan yönetin.</li>
-              <li><strong>Haftalık PDF &amp; SHA-256 Delil ZIP:</strong> Tek tıkla mahkeme/polis teslimine uygun imzalı kanıt paketi indirin.</li>
+              <li><strong>Olay dosyası (ZIP):</strong> Video, resimler ve SHA-256 özetleri tek dosyada iner. Mağazanın kendi iç kaydıdır, resmî belge değildir.</li>
+              <li><strong>Yalnız yazı seçeneği:</strong> Telegram'ın bilgisayarları yurt dışındadır; isterseniz video yerine yalnız yazı gider.</li>
             </ul>
-            <a href="#indir" class="btn btn-primary">20 Saniyede Telegram'ı Bağla</a>
+            <a href="#indir" class="btn btn-primary">Telegram'ı Bağla</a>
           </div>
         </div>
 
@@ -961,35 +957,35 @@
           <div class="grid-2" style="gap:14px;">
             <div class="card" style="padding:20px;">
               <div style="font-size:1.6rem;margin-bottom:8px;">👔</div>
-              <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Personel Önlük Muafiyeti</h4>
-              <p style="font-size:0.84rem;color:var(--muted);">Yüz tanıma yapmadan yalnızca üst gövde üniforma renginden çalışanları tanır; raf dizerken asla alarm vermez.</p>
+              <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Personel Giysisi</h4>
+              <p style="font-size:0.84rem;color:var(--muted);">Yüz tanımadan, yalnız üst giysinin renginden çalışanı ayırır; raf dizerken gelen uyarıları azaltır.</p>
             </div>
             <div class="card" style="padding:20px;">
               <div style="font-size:1.6rem;margin-bottom:8px;">🛒</div>
-              <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Market Sepeti Farkındalığı</h4>
-              <p style="font-size:0.84rem;color:var(--muted);">Müşterinin elindeki mağaza sepetini (&lt;0.25 ms) tanır; sepete ürün bırakmayı kişisel çantaya gizleme sanmaz.</p>
+              <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Market Sepeti</h4>
+              <p style="font-size:0.84rem;color:var(--muted);">Mağaza sepetini tanır ve sepete ürün koymayı gizlemeden ayırmaya çalışır.</p>
             </div>
             <div class="card" style="padding:20px;">
               <div style="font-size:1.6rem;margin-bottom:8px;">📱</div>
               <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Kendi Eşyası (Telefon/Cüzdan)</h4>
-              <p style="font-size:0.84rem;color:var(--muted);">Kendi cebinden çıkarıp kullandığı telefonu veya cüzdanı geri cebine koyduğunda sessiz kalır.</p>
+              <p style="font-size:0.84rem;color:var(--muted);">Kendi cebinden çıkardığını gördüğü eşyayı geri koyan kişi için uyarı vermez.</p>
             </div>
             <div class="card" style="padding:20px;">
               <div style="font-size:1.6rem;margin-bottom:8px;">🧠</div>
               <h4 style="font-size:1rem;font-weight:800;margin-bottom:6px;">Mağazaya Özel İnce Ayar</h4>
-              <p style="font-size:0.84rem;color:var(--muted);">Tek tıkla "Yanlış" veya "Bu Kişi Personel" dediğinizde o kameranın eşikleri kendi mağazanıza göre otomatik kalibre olur.</p>
+              <p style="font-size:0.84rem;color:var(--muted);">Tek tıkla "Yanlış" veya "Bu Kişi Personel" dediğinizde program o kamerada benzer hareketi artık haber vermez.</p>
             </div>
           </div>
           <div>
-            <span class="badge-live"><span class="pulse-dot"></span>Sıfır Yanlış Alarm Yorgunluğu</span>
-            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Klasik sistemlerin en büyük sorunu olan yanlış alarmları kökünden çözdük</h3>
+            <span class="badge-live"><span class="pulse-dot"></span>Daha Az Gereksiz Uyarı</span>
+            <h3 style="font-size:1.55rem;font-weight:900;margin-bottom:12px;">Gereksiz uyarıları azaltan filtreler</h3>
             <p style="color:var(--muted);margin-bottom:18px;">
-              Mağaza çalışanı raf dizerken, müşteri kendi telefonunu cebine koyarken veya market sepetine ürün atarken ekibiniz rahatsız edilmez.
+              Yanlış uyarı tamamen bitmez: program emin olamadığında da haber verir. Uyarı suçlama değildir; videoyu izleyip kararı siz verirsiniz.
             </p>
             <ul class="check-list">
-              <li>Her yeni olay önce 3 yerel filtreden, ardından bulut AI doğrulamasından geçer.</li>
+              <li>Her olay önce mağazadaki filtrelerden, izin verdiyseniz sonra ikinci kontrolden geçer.</li>
               <li>Ana panelde ve <code>/kasa</code> ekranında tek dokunuşla personel kaydetme.</li>
-              <li>Kasa bölgesine çizilen alanlarda normal ödeme hareketleri otomatik muaf.</li>
+              <li>Kasa bölgesine çizilen alanlarda ödeme hareketleri için uyarı verilmez.</li>
             </ul>
           </div>
         </div>
@@ -1000,9 +996,9 @@
     <section id="tasarruf">
       <div class="container">
         <div class="sec-head reveal">
-          <div class="sec-kicker">Yatırım Getirisi (ROI) Hesaplayıcı</div>
-          <h2 class="sec-title">Mağazanızda yılda <span class="grad-green">ne kadar fire kurtarırsınız?</span></h2>
-          <p class="sec-desc">Perakende sektöründe ortalama cironun %1,4 – %2,2'si raf hırsızlığı ve mağaza içi tüketim nedeniyle kaybolur. Kendi mağazanızı hesaplayın:</p>
+          <div class="sec-kicker">Fire Hesaplayıcı</div>
+          <h2 class="sec-title">Fire size yılda <span class="grad-green">kaça mal oluyor?</span></h2>
+          <p class="sec-desc">Kendi rakamlarınızla hesaplayın. Oranlar örnektir; sonuç bir hesaptır, kazanç sözü değildir.</p>
         </div>
 
         <div class="roi-box reveal">
@@ -1015,13 +1011,17 @@
               <div class="slider-head"><span>Aktif Kamera Sayısı</span><span class="slider-val" id="roiCamVal">8 Kamera</span></div>
               <input type="range" id="roiCam" min="2" max="32" step="1" value="8" oninput="calcRoi()" />
             </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Önlenen pay (sizin varsayımınız)</span><span class="slider-val" id="roiShareVal">%20</span></div>
+              <input type="range" id="roiShare" min="5" max="60" step="5" value="20" oninput="calcRoi()" />
+            </div>
             <div class="field" style="margin-bottom:0;">
               <label for="roiSector">Mağaza Sektörü</label>
               <select id="roiSector" onchange="calcRoi()">
-                <option value="0.016">Süpermarket / Market (Ort. %1,6 fire)</option>
-                <option value="0.022">Kozmetik / Parfümeri / Eczane (Ort. %2,2 fire)</option>
-                <option value="0.019">Tekel / Büfe / Kuruyemiş (Ort. %1,9 fire)</option>
-                <option value="0.015">Giyim / Aksesuar / Butik (Ort. %1,5 fire)</option>
+                <option value="0.016">Süpermarket / Market (örnek: %1,6 fire)</option>
+                <option value="0.022">Kozmetik / Parfümeri / Eczane (örnek: %2,2 fire)</option>
+                <option value="0.019">Tekel / Büfe / Kuruyemiş (örnek: %1,9 fire)</option>
+                <option value="0.015">Giyim / Aksesuar / Butik (örnek: %1,5 fire)</option>
               </select>
             </div>
           </div>
@@ -1039,12 +1039,12 @@
             </div>
             <div class="roi-highlight">
               <div>
-                <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:.07em;font-weight:800;color:#6ee7b7;">Ghost Detection ile Tahmini Yıllık Kazanç</div>
-                <div id="roiYearlySave" style="font-size:2rem;font-weight:900;color:#fff;line-height:1.1;margin-top:2px;">₺172.800 / yıl</div>
+                <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:.07em;font-weight:800;color:#6ee7b7;">Bu varsayımla, lisans ücreti düşülmüş yıllık tutar</div>
+                <div id="roiYearlySave" style="font-size:2rem;font-weight:900;color:#fff;line-height:1.1;margin-top:2px;">₺27.720 / yıl</div>
               </div>
               <div style="text-align:right;">
-                <div style="font-size:0.74rem;color:#a7f3d0;">Kendini Amorti Süresi</div>
-                <div id="roiPayback" style="font-size:1.35rem;font-weight:900;color:#34d399;">~5 gün</div>
+                <div style="font-size:0.74rem;color:#a7f3d0;">Aylık ücretin karşılandığı gün</div>
+                <div id="roiPayback" style="font-size:1.35rem;font-weight:900;color:#34d399;">~16 gün</div>
               </div>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
@@ -1061,7 +1061,7 @@
       <div class="container">
         <div class="sec-head reveal">
           <div class="sec-kicker">Kurulum Süreci</div>
-          <h2 class="sec-title">İndirmeden ilk alarma <span class="grad-text">5 dakika</span></h2>
+          <h2 class="sec-title">İndirmeden ilk uyarıya <span class="grad-text">3 adım</span></h2>
           <p class="sec-desc">Yeni kamera, pahalı GPU sunucusu veya karmaşık ağ ayarı gerekmez.</p>
         </div>
         <div class="steps reveal">
@@ -1071,11 +1071,11 @@
           </div>
           <div class="step">
             <h3>Pilot Sağlık Testini Çalıştır</h3>
-            <p>Tek tıkla <strong>🩺 Pilot Sağlık Testi</strong> her kameranın çözünürlük, ışık, netlik, RTSP HD ve KVKK ayarlarını 0–100 puanlayıp hazır hâle getirir.</p>
+            <p>Tek tıkla <strong>🩺 Pilot Sağlık Testi</strong> her kameranın çözünürlüğünü, ışığını ve netliğini puanlar; kamera denemesiyle hangisinin iyi gördüğünü sayarsınız.</p>
           </div>
           <div class="step">
             <h3>Telegram + /kasa Ekranını Aç</h3>
-            <p>20 saniyede Patron ve Kasiyer Telegram gruplarınızı bağlayın, kasa ekranında <code>/kasa</code> açın — sistem 7/24 korumaya başlar.</p>
+            <p>Telegram gruplarınızı bağlayın, kasa ekranında <code>/kasa</code> açın. Kamera levhasını asın, aydınlatma metnini doldurun; program izlemeye başlar.</p>
           </div>
         </div>
       </div>
@@ -1086,7 +1086,7 @@
       <div class="container">
         <div class="sec-head reveal">
           <div class="sec-kicker">Neden Ghost Detection Pro?</div>
-          <h2 class="sec-title">Klasik kameralar ve yabancı rakiplerle <span class="grad-text">net fark</span></h2>
+          <h2 class="sec-title">Yalnız kayıt yapan kameradan <span class="grad-text">farkı</span></h2>
         </div>
         <div class="cmp-wrap reveal">
           <table class="cmp-table">
@@ -1095,51 +1095,43 @@
                 <th>Özellik</th>
                 <th class="best">⚡ Ghost Detection Pro</th>
                 <th>Klasik Kamera / NVR</th>
-                <th>Yabancı Bulut Rakipler</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td>Aylık Maliyet</td>
                 <td class="best">₺1.490'dan başlayan TL fiyat</td>
-                <td>0 ₺ (hırsızlık sonrası seyir)</td>
-                <td>€250 – €500+ / ay (Döviz)</td>
+                <td>0 ₺ (olay sonradan izlenir)</td>
               </tr>
               <tr>
-                <td>Gerçek Zamanlı Müdahale</td>
-                <td class="best">✓ 2 sn içinde /kasa + Telegram</td>
-                <td>✕ Olay bittikten sonra fark edilir</td>
-                <td>✓ Genelde yalnız mobil uygulama</td>
+                <td>Anında Haber</td>
+                <td class="best">✓ Kasa ekranı + Telegram</td>
+                <td>✕ Biri kaydı izlerse fark edilir</td>
               </tr>
               <tr>
                 <td>Ekran Kartı / Ek Donanım</td>
-                <td class="best">✓ Gerekmez (OpenVINO CPU + D3D11VA)</td>
-                <td>✓ DVR</td>
-                <td>✕ Özel GPU kutusu kiralarlar</td>
+                <td class="best">✓ Ekran kartı gerekmez; mağazada bir Windows bilgisayar</td>
+                <td>Kayıt cihazı</td>
               </tr>
               <tr>
-                <td>KVKK &amp; Yüz Tanımasız Tasarım</td>
-                <td class="best">✓ Hareketli kafa sansürü + A4 KVKK Kiti</td>
-                <td>— Manuel yönetim</td>
-                <td>△ Yurt dışı buluta tam akış</td>
+                <td>Yüz Tanıma</td>
+                <td class="best">✓ Yok; kayıtlarda başlar kapatılır, KVKK belgeleri hazır</td>
+                <td>Cihaza göre değişir</td>
               </tr>
               <tr>
                 <td>Personel Üniforma &amp; Market Sepeti Filtresi</td>
-                <td class="best">✓ KVKK uyumlu yerleşik filtre</td>
+                <td class="best">✓ Var</td>
                 <td>✕ Yok</td>
-                <td>△ Sınırlı / ek ücretli</td>
               </tr>
               <tr>
                 <td>İnternet Kesintisinde Çalışma</td>
-                <td class="best">✓ Yerel analiz + kayıt kesintisiz sürer</td>
+                <td class="best">✓ Tespit, kasa ekranı ve kayıt sürer</td>
                 <td>✓ Yalnız kayıt</td>
-                <td>✕ Bulut kopunca kör olur</td>
               </tr>
               <tr>
-                <td>SHA-256 Adli Delil ZIP &amp; Haftalık PDF</td>
-                <td class="best">✓ Tek tıkla hazır + Pazar patron özeti</td>
+                <td>Olay Dosyası &amp; Haftalık PDF</td>
+                <td class="best">✓ Tek tıkla (SHA-256 özetli)</td>
                 <td>✕ Elle USB'ye video kesme</td>
-                <td>✕ Genelde yok</td>
               </tr>
             </tbody>
           </table>
@@ -1151,9 +1143,9 @@
     <section id="indir" class="alt-bg">
       <div class="container">
         <div class="sec-head reveal">
-          <div class="sec-kicker">İndirme Merkezi • Sürüm 2.4.0</div>
+          <div class="sec-kicker">İndirme Merkezi • Sürüm 2.5.0</div>
           <h2 class="sec-title">Windows veya Linux İçin <span class="grad-text">Hemen İndirin</span></h2>
-          <p class="sec-desc">Python, CUDA veya ek sürücü kurmadan dakikalar içinde çalıştırın. 14 gün kredi kartı gerekmeden tam özellikli ücretsiz deneyin.</p>
+          <p class="sec-desc">Gereken her şey paketin içindedir. 14 gün boyunca kredi kartı vermeden ücretsiz deneyin.</p>
         </div>
 
         <div class="dl-wrap reveal">
@@ -1178,22 +1170,22 @@
                   Tüm Sürümler &amp; Notlar
                 </a>
               </div>
-              <div id="winMeta" style="font-size:0.82rem;color:var(--cyan);font-family:'JetBrains Mono',monospace;">
-                Sürüm: v2.4.0 • Mimari: x64 • Sistem Python'u veya GPU gerekmez
+              <div id="winMeta" style="font-size:0.82rem;color:var(--cyan);font-family:ui-monospace,Consolas,monospace;">
+                Sürüm: v2.5.0 • Mimari: x64 • Sistem Python'u veya GPU gerekmez
               </div>
               <div class="changelog-pills">
-                <span class="cl-pill">⚡ 2.6× Daha Hızlı INT8 + Multi-Stream AI</span>
-                <span class="cl-pill">🖥️ Yeni /kasa Ekranı</span>
+                <span class="cl-pill">🎯 Daha Az Kaçırma</span>
+                <span class="cl-pill">🔒 KVKK Belgeleri &amp; Gizlilik Maskesi</span>
                 <span class="cl-pill">👔 Personel &amp; 🛒 Sepet Filtresi</span>
-                <span class="cl-pill">📄 Haftalık PDF + SHA-256 ZIP</span>
+                <span class="cl-pill">📄 Haftalık PDF + Olay Dosyası</span>
               </div>
             </div>
             <div>
               <h4 style="font-size:0.95rem;color:var(--cyan);margin-bottom:12px;">3 Adımda Mağazada Yayında</h4>
               <ul class="check-list">
-                <li><strong>GhostDetection_Setup.exe</strong> dosyasını çalıştırıp kurulumu bitirin (~45 sn).</li>
+                <li><strong>GhostDetection_Setup.exe</strong> dosyasını çalıştırıp kurulumu bitirin.</li>
                 <li>Otomatik açılan <code>http://localhost:8080/setup</code> sihirbazında USB/ONVIF/RTSP kameralarınızı seçin.</li>
-                <li><strong>Chat ID'yi Otomatik Bul</strong> ile Patron &amp; Kasiyer Telegram gruplarınızı bağlayıp <strong>🩺 Pilot Sağlık Testi</strong> ile doğrulayın.</li>
+                <li><strong>Chat ID'yi Otomatik Bul</strong> ile Patron &amp; Kasiyer Telegram gruplarınızı bağlayıp <strong>kamera denemesini</strong> yapın.</li>
               </ul>
             </div>
           </div>
@@ -1233,8 +1225,8 @@
           <!-- INTERACTIVE HARDWARE SIZING HELPER -->
           <div class="hw-bar">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <strong style="font-size:0.95rem;">💻 Bilgisayarım Kaç Kamera Kaldırır? (Anında Kontrol)</strong>
-              <span class="mono" style="color:var(--cyan);">OpenVINO THROUGHPUT + D3D11VA</span>
+              <strong style="font-size:0.95rem;">💻 Bilgisayarım Kaç Kamera Kaldırır?</strong>
+              <span class="mono" style="color:var(--cyan);">Yaklaşık öneri</span>
             </div>
             <div class="hw-pills">
               <button type="button" class="hw-pill active" onclick="setHwTier('1-4', this)">1 – 4 Kamera</button>
@@ -1243,7 +1235,7 @@
               <button type="button" class="hw-pill" onclick="setHwTier('16+', this)">16 – 32+ Kamera</button>
             </div>
             <div id="hwSpecOut" style="font-size:0.88rem;color:#e0f2fe;line-height:1.55;">
-              <strong>Önerilen PC:</strong> Intel Core i3 / i5 (8. nesil+) veya Ryzen 3/5 • 8 GB RAM • Harici GPU gerekmez. <strong>Profil:</strong> Dengeli (RTSP Main-Stream HD).
+              <strong>Önerilen PC:</strong> Intel Core i5 (8. nesil+) veya Ryzen 5 • 16 GB RAM • Harici ekran kartı gerekmez.
             </div>
           </div>
 
@@ -1263,7 +1255,7 @@
               <button type="button" class="hw-pill" onclick="setCamBrand('usb', this)">USB Kamera</button>
             </div>
             <div id="camBrandOut" style="font-size:0.86rem;color:#e2e8f0;line-height:1.55;">
-              ✅ <strong>Hikvision %100 Uyumlu</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.
+              ✅ <strong>Hikvision</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.
               <div class="code-box" style="margin-top:8px;">
                 <code id="rtspTpl">rtsp://admin:SIFRE@192.168.1.64:554/Streaming/Channels/101</code>
                 <button class="copy-btn" onclick="copyCmd('rtspTpl', this)">Kopyala</button>
@@ -1280,7 +1272,7 @@
         <div class="sec-head reveal">
           <div class="sec-kicker">Şeffaf Lisans Planları</div>
           <h2 class="sec-title">Mağazanıza Uygun Planı Seçin</h2>
-          <p class="sec-desc">14 gün ücretsiz deneyin. Ödeme sonrası imzalı <code>GP2-</code> lisans anahtarınız anında üretilir; Türkiye kartları için <strong>iyzico (TL + Taksit)</strong>, uluslararası kartlar için <strong>Stripe (USD)</strong> desteklenir.</p>
+          <p class="sec-desc">14 gün ücretsiz deneyin. Ödeme <strong>iyzico</strong> ile kartla yapılır, taksit de olur.<span data-dolar hidden> Yurt dışı kartlarıyla <strong>Stripe</strong> üzerinden dolar da ödenebilir.</span> Lisans anahtarınız ödemeden hemen sonra gelir. Fiyatlara KDV dahildir.</p>
         </div>
 
         <div class="bill-controls">
@@ -1288,7 +1280,7 @@
             <button class="seg-btn active" id="cyc-monthly" onclick="setCycle('monthly')">Aylık</button>
             <button class="seg-btn" id="cyc-yearly" onclick="setCycle('yearly')">Yıllık (%20 İndirim)</button>
           </div>
-          <div class="seg-group" role="tablist" aria-label="Para Birimi ve Ödeme">
+          <div class="seg-group" role="tablist" aria-label="Para Birimi ve Ödeme" data-dolar hidden>
             <button class="seg-btn active" id="cur-try" onclick="setProvider('iyzico')">🇹🇷 TL (iyzico)</button>
             <button class="seg-btn" id="cur-usd" onclick="setProvider('stripe')">🌍 USD (Stripe)</button>
           </div>
@@ -1302,24 +1294,24 @@
             <div class="price-cam">4 Kameraya Kadar • STD</div>
             <ul>
               <li>Windows 10/11 &amp; Linux yerel kurulum</li>
-              <li>Sessiz <code>/kasa</code> ekranı + 10 sn KVKK MP4</li>
+              <li><code>/kasa</code> ekranı + 10 saniyelik video (başlar kapalı)</li>
               <li>Patron &amp; Kasiyer Telegram rol dağıtımı</li>
               <li>Personel üniforma + market sepeti filtresi</li>
-              <li>SHA-256 doğrulamalı KVKK Delil ZIP</li>
+              <li>SHA-256 özetli olay dosyası + KVKK belgeleri</li>
             </ul>
             <button class="btn btn-ghost" style="width:100%;" onclick="openCheckout('STD')">Standart Seç</button>
           </div>
 
           <div class="price-card popular">
-            <span class="pop-tag">En Popüler</span>
+            <span class="pop-tag">Önerilen</span>
             <h3>Ghost Detection Pro</h3>
-            <p style="font-size:0.84rem;color:var(--muted);">Orta ve büyük mağazalar için tam koruma</p>
+            <p style="font-size:0.84rem;color:var(--muted);">Orta ve büyük mağazalar için</p>
             <div class="price-val" id="p-PRO">₺2.490 <span class="price-unit">/ay</span></div>
             <div class="price-cam">8 Kameraya Kadar • PRO</div>
             <ul>
-              <li>Çift Katmanlı Yerel + Bulut AI Doğrulama</li>
-              <li>4–12 m Uzak Kamera 2× HD Detay Zoom</li>
-              <li>Çoklu hırsız &amp; ekip elden-ele tespiti</li>
+              <li>İsteğe bağlı ikinci kontrol (Google Gemini)</li>
+              <li>Ayrıntı için otomatik yakınlaştırma</li>
+              <li>Aynı görüntüde birden çok kişiyi izleme</li>
               <li>Haftalık Yönetici PDF + 22:00 Gün Sonu Özeti</li>
               <li>Yönetici Video Lab + Tek Tık Pilot Sağlık Testi</li>
             </ul>
@@ -1336,7 +1328,7 @@
               <li>Merkezi çoklu şube sağlık &amp; sürüm paneli</li>
               <li>RBAC kullanıcı rolleri &amp; tam denetim günlüğü</li>
               <li>Kamera kopma + elektrik kesintisi nöbetçisi</li>
-              <li>Öncelikli SLA &amp; uzaktan kurulum desteği</li>
+              <li>Öncelikli destek &amp; uzaktan kurulum yardımı</li>
             </ul>
             <button class="btn btn-ghost" style="width:100%;" onclick="openCheckout('ENT')">Kurumsal Seç</button>
           </div>
@@ -1369,7 +1361,7 @@
             <p style="margin:0;font-size:0.95rem;color:#cbd5e1;line-height:1.6;">
               <strong>Ghost Detection</strong> satın aldığınız <strong>aynı Google / e-posta hesabı</strong> ile yan ürünümüz
               <strong>GHOST DEFENDER</strong> (Rust + Ring-0 EDR &amp; Antivirüs) otomatik olarak <strong>%50 indirime</strong> düşer.
-              Kupon kopyalamaya gerek yok — Google ile giriş yaptığınızda indirim anında tanımlanır!
+              Ghost Defender sayfasında aynı hesapla giriş yapmanız yeterlidir.
             </p>
             <div class="defender-pill-row">
               <span class="defender-pill">⚡ Rust + Ring-0 WDK/eBPF</span>
@@ -1377,7 +1369,7 @@
               <span class="defender-pill">🌐 1.791+ C2 IP Engelleyici</span>
               <span class="defender-pill">🧬 Base64/PowerShell Çözücü</span>
               <span class="defender-pill">🧠 18 MITRE Sigma + KillChain</span>
-              <span class="defender-pill">✅ Ghost Detection %100 Uyumlu</span>
+              <span class="defender-pill">✅ Ghost Detection ile birlikte çalışır</span>
             </div>
             <div id="defenderEligibilityBar" style="display:none;margin-bottom:14px;padding:11px 14px;border-radius:12px;font-size:0.86rem;font-weight:600;"></div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
@@ -1385,7 +1377,7 @@
                 🛡️ Ghost Defender’ı %50 İndirimle Al →
               </a>
               <button type="button" class="btn btn-ghost" onclick="webGoogleSignIn()">
-                Google ile Giriş Yap &amp; İndirimi Kontrol Et
+                Google ile Giriş Yap
               </button>
             </div>
           </div>
@@ -1415,29 +1407,33 @@
     <section id="kvkk" class="alt-bg">
       <div class="container">
         <div class="sec-head reveal">
-          <div class="sec-kicker">6698 Sayılı KVKK &amp; Adli Bütünlük</div>
-          <h2 class="sec-title">Yüz Tanıma Yok. <span class="grad-text">Tam Hukuki Uyum.</span></h2>
-          <p class="sec-desc">Biyometrik veri işlenmez; kliplerde hareketli kafa takibiyle yüzler dinamik bulanıklaştırılır ve mağazanıza asabileceğiniz A4 KVKK + Personel Rehberi hazır gelir.</p>
+          <div class="sec-kicker">6698 Sayılı KVKK</div>
+          <h2 class="sec-title">Yüz Tanıma Yok. <span class="grad-text">Kararı Siz Verirsiniz.</span></h2>
+          <p class="sec-desc">Kamera görüntüsünden mağaza sorumludur. Program bunu kolaylaştırır: kayıtlarda başları kapatır, eskileri kendiliğinden siler ve gereken belgeleri hazır verir.</p>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px;">
-            <a href="kit/KVKK_AYDINLATMA_METNI.html" target="_blank" rel="noopener" class="btn btn-ghost">📄 KVKK Aydınlatma Metni (A4 Yazdır)</a>
-            <a href="kit/PERSONEL_MUDAHALE_REHBERI.html" target="_blank" rel="noopener" class="btn btn-ghost">🛡️ Personel Müdahale Rehberi (A4 Yazdır)</a>
+            <a href="kit/KVKK_KONTROL_LISTESI.html" target="_blank" rel="noopener" class="btn btn-primary">✅ KVKK Kontrol Listesi</a>
+            <a href="kit/KAMERA_LEVHASI.html" target="_blank" rel="noopener" class="btn btn-ghost">📷 Kamera Levhası</a>
+            <a href="kit/KVKK_AYDINLATMA_METNI.html" target="_blank" rel="noopener" class="btn btn-ghost">📄 Müşteri Aydınlatma Metni</a>
+            <a href="kit/KVKK_CALISAN_AYDINLATMA.html" target="_blank" rel="noopener" class="btn btn-ghost">👔 Çalışan Aydınlatma Metni</a>
+            <a href="kit/PERSONEL_MUDAHALE_REHBERI.html" target="_blank" rel="noopener" class="btn btn-ghost">🛡️ Personel Rehberi</a>
+            <a href="kit/VERI_ISLEYEN_SOZLESMESI.html" target="_blank" rel="noopener" class="btn btn-ghost">🤝 Veri İşleme Sözleşmesi</a>
           </div>
         </div>
         <div class="grid-3 reveal">
           <div class="card">
             <div class="icon-box">🔒</div>
-            <h3>Dinamik Kafa Takipli Sansür</h3>
-            <p>Kişi koridorda yürürken yüz bulanıklaştırma kutusu kafayı kare kare takip eder; biyometrik yüz tanıma kesinlikle yapılmaz.</p>
+            <h3>Kayıtlarda Başlar Kapalı</h3>
+            <p>Videoda ve resimlerde herkesin başı kapatılır; kapatılamazsa video yazılmaz. Arada bir yüz açık kalabilir. Sokak ya da PIN tuşları görünüyorsa üzerine gizlilik maskesi çizersiniz.</p>
           </div>
           <div class="card">
-            <div class="icon-box">📦</div>
-            <h3>SHA-256 Doğrulamalı Delil ZIP</h3>
-            <p>Her onaylı olay için KVKK bulanık klip, olay kareleri, <code>manifest.json</code> ve <code>DOGRULAMA_SHA256.txt</code> tek tıkla paketlenir.</p>
+            <div class="icon-box">🗑️</div>
+            <h3>Kendiliğinden Silinir</h3>
+            <p>Onaylanmayan uyarıların görüntüsü 2 gün, doğrulanan olaylarınki 180 gün sonra silinir. Süreyi siz seçersiniz, tek tek de silebilirsiniz.</p>
           </div>
           <div class="card">
-            <div class="icon-box">💾</div>
-            <h3>DPAPI Şifreleme &amp; Otomatik Silme</h3>
-            <p>RTSP kamera şifreleri Windows DPAPI ile şifrelenir; süresi dolan kayıtlar (varsayılan 14 gün / 2 GB) otomatik temizlenir.</p>
+            <div class="icon-box">🏪</div>
+            <h3>Görüntü Mağazada Kalabilir</h3>
+            <p>Telegram'a video, internetteki ikinci kontrol ve satıcının sunucusunda yedek kapatılabilir. Üçü de kapalıysa hiçbir kamera görüntüsü mağazadan çıkmaz. Kamera şifreleri ve yedekler şifreli saklanır.</p>
           </div>
         </div>
       </div>
@@ -1453,28 +1449,32 @@
         <div class="faq-list reveal">
           <details class="faq" open>
             <summary>Ek telefon uygulaması (APK) gerekiyor mu? Kasiyerler nasıl görüyor?</summary>
-            <p>Hayır, ekstra APK kurmanıza gerek yok. Bildirimler anlık fotoğraf, 10 sn KVKK yüz bulanık MP4 klip ve canlı butonlarla doğrudan <strong>Telegram</strong> gruplarınıza (Patron + Kasiyer ayrı rolleriyle) gider. Ayrıca kasiyer ekranında veya tablette tarayıcıdan <code>/kasa</code> açarak tam ekran sessiz müdahale ekranını kullanabilirsiniz.</p>
+            <p>Hayır, ekstra APK kurmanıza gerek yok. Bildirimler, başları kapatılmış 10 saniyelik video ve düğmelerle <strong>Telegram</strong> gruplarınıza gider; isterseniz yalnız yazı da gidebilir. Ayrıca kasiyer ekranında veya tablette tarayıcıdan <code>/kasa</code> açarak kasa ekranını kullanabilirsiniz.</p>
           </details>
           <details class="faq">
             <summary>Çalışanlarım raf dizerken veya müşteriler market sepetine ürün koyarken yanlış alarm verir mi?</summary>
-            <p>Hayır. Yerleşik <strong>Personel Üniforma Muafiyeti</strong> (yüz tanıma olmadan önlük/yelek renginden veya tek tık "Bu Kişi Personel" kaydından çalışanı ayırır), <strong>Market Sepeti Filtresi</strong> ve <strong>Kendi Eşyası (Telefon/Cüzdan) Muafiyeti</strong> bu hareketleri sessizce eler.</p>
+            <p>Bazen verir. Personel giysisinin rengi, market sepeti ve kişinin kendi eşyası için filtreler vardır ve gereksiz uyarıları azaltır, ama tamamen bitirmez. Program emin olamadığında yine haber verir; videoya bakıp kararı siz verirsiniz.</p>
           </details>
           <details class="faq">
             <summary>Mevcut IP / NVR güvenlik kameralarımla ve uzak koridor açılarıyla çalışır mı?</summary>
-            <p>Evet. RTSP/ONVIF destekli Hikvision, Dahua, Uniview, XMeye, TP-Link/Tapo gibi tüm IP/NVR kameralar ve USB kameralarla çalışır. 4–12 m uzak koridorlar ve 60° tavan / 90° yan açılar için otomatik 2× HD Detay Zoom ve 4-Tile tarama yerleşiktir.</p>
+            <p>Evet. RTSP/ONVIF destekli Hikvision, Dahua, Uniview, XMeye, TP-Link/Tapo gibi tüm IP/NVR kameralar ve USB kameralarla çalışır. Kamera elleri, cepleri ve rafın önünü görmelidir; kişi görüntünün en az üçte birini doldurmalıdır (2,8 mm mercekte yaklaşık 4–5 m). Daha uzakta yakalama düşer. Hangi kameranın yeterli olduğunu programdaki kamera denemesi gösterir.</p>
           </details>
           <details class="faq">
             <summary>Ekran kartı (GPU) gerekiyor mu? İnternet kesilirse sistem durur mu?</summary>
-            <p>Ekran kartı gerekmez; OpenVINO Multi-Stream + Windows D3D11VA donanım decode ile sıradan bir mağaza bilgisayarında akıcı çalışır. İnternet kesilse bile yerel tespit, <code>/kasa</code> ekranı ve yerel kanıt kaydı kesintisiz devam eder.</p>
+            <p>Harici ekran kartı gerekmez; 16 GB bellekli bir bilgisayar önerilir. İnternet kesilince tespit, <code>/kasa</code> ekranı ve kayıt sürer; Telegram bildirimi ve ikinci kontrol internet gelene kadar durur.</p>
           </details>
           <details class="faq">
             <summary>Windows SmartScreen uyarısı çıkarsa ne yapmalıyım?</summary>
-            <p>İlk kurulumda Windows SmartScreen uyarısı çıkarsa <em>"Ek bilgi → Yine de çalıştır"</em> seçeneğiyle devam edebilirsiniz. Tüm kaynak kod ve sürümler GitHub deposunda şeffaf biçimde yayınlanır.</p>
+            <p>İlk kurulumda Windows SmartScreen uyarısı çıkarsa <em>"Ek bilgi → Yine de çalıştır"</em> seçeneğiyle devam edebilirsiniz. Dosyayı yalnız bu siteden ya da GitHub sayfamızdan indirin.</p>
+          </details>
+          <details class="faq">
+            <summary>Program her hırsızlığı yakalar mı?</summary>
+            <p>Hayır, hiçbir program bunu garanti edemez. Kameranın yeri, kalabalık ve bilgisayarın hızı sonucu değiştirir. Program bir yardımcıdır; personelin ve kameranın yerini tutmaz. Bu yüzden önce 14 gün ücretsiz deneyin.</p>
           </details>
         </div>
 
         <div class="cta-band reveal" style="margin-top:64px;">
-          <h2>10 dakikada <span class="grad-text">kendi mağazanızda test edin</span></h2>
+          <h2><span class="grad-text">Kendi mağazanızda</span> deneyin</h2>
           <p>Mevcut kameralarınızı değiştirmeden 14 gün ücretsiz deneyin veya WhatsApp'tan ücretsiz uzaktan pilot kurulum isteyin.</p>
           <div class="hero-cta">
             <a href="#indir" class="btn btn-primary btn-lg">⬇ Hemen Ücretsiz İndir</a>
@@ -1485,36 +1485,61 @@
     </section>
   </main>
 
-  <!-- Checkout Modal -->
+  <!-- Checkout Modal: the names of the inputs are the field names of api/checkout.js -->
   <div class="modal-bg" id="checkoutModal" onclick="if(event.target===this) closeCheckout()">
-    <div class="modal-box">
+    <form class="modal-box" id="ckForm" onsubmit="submitCheckout(event)" novalidate>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
         <h3 id="ckTitle" style="font-size:1.15rem;">Lisans Satın Alma</h3>
-        <button onclick="closeCheckout()" style="background:none;border:0;color:var(--muted);font-size:1.3rem;cursor:pointer;">✕</button>
-      </div>
-      <p id="ckSummary" style="font-size:0.88rem;color:#cbd5e1;margin-bottom:8px;"></p>
-      <p style="font-size:0.78rem;color:var(--emerald);margin-bottom:14px;">✓ Ödeme onaylandığında imzalı <code>GP2-</code> lisans anahtarınız hem ekranda gösterilir hem e-postanıza anında gönderilir.</p>
-      <div class="field">
-        <label for="ckEmail">E-posta Adresi (Lisans Teslimatı)</label>
-        <input id="ckEmail" type="email" placeholder="ornek@magazaniz.com" required />
+        <button type="button" onclick="closeCheckout()" aria-label="Kapat" style="background:none;border:0;color:var(--muted);font-size:1.3rem;cursor:pointer;">✕</button>
       </div>
       <div class="field">
-        <label for="ckStore">Mağaza / İşletme Adı</label>
-        <input id="ckStore" type="text" placeholder="Örn: Yıldız Market Kadıköy" />
+        <label for="ckEmail">E-posta (lisans anahtarı buraya gelir)</label>
+        <input id="ckEmail" name="email" type="email" autocomplete="email" maxlength="100" placeholder="ornek@magazaniz.com" />
+      </div>
+      <div data-tl>
+        <div class="field-row">
+          <div class="field">
+            <label for="ckName">Ad soyad</label>
+            <input id="ckName" name="name" autocomplete="name" maxlength="80" />
+          </div>
+          <div class="field">
+            <label for="ckPhone">Telefon</label>
+            <input id="ckPhone" name="phone" type="tel" autocomplete="tel" maxlength="20" placeholder="05xx xxx xx xx" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ckTaxId">T.C. kimlik no ya da vergi no (fatura ve iyzico için)</label>
+          <input id="ckTaxId" name="tax_id" inputmode="numeric" maxlength="14" placeholder="11 ya da 10 hane" />
+        </div>
+        <div class="field">
+          <label for="ckAddress">Fatura adresi</label>
+          <input id="ckAddress" name="address" autocomplete="street-address" maxlength="200" placeholder="Mahalle, sokak, numara, ilçe" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field" data-tl>
+          <label for="ckCity">İl</label>
+          <input id="ckCity" name="city" autocomplete="address-level1" maxlength="40" />
+        </div>
+        <div class="field">
+          <label for="ckStore">Fatura unvanı (şirketse)</label>
+          <input id="ckStore" name="store_name" autocomplete="organization" maxlength="120" />
+        </div>
       </div>
       <div class="field">
-        <label for="ckTaxId">Vergi No / TCKN (e-Arşiv Fatura İçin — İsteğe Bağlı)</label>
-        <input id="ckTaxId" type="text" inputmode="numeric" maxlength="11" placeholder="10 haneli VKN veya 11 haneli TCKN" />
+        <label for="ckHwid">Cihaz kodu (isteğe bağlı; yazarsanız lisans yalnız o bilgisayarda çalışır)</label>
+        <input id="ckHwid" name="hwid" maxlength="40" placeholder="GHOST-XXXX-XXXX-XXXX" />
       </div>
-      <div class="field">
-        <label for="ckHwid">Bilgisayar HWID (İsteğe Bağlı — Uygulamadan Otomatik Gelir)</label>
-        <input id="ckHwid" type="text" placeholder="Boş bırakırsanız tüm PC'lerde geçerli olur" />
-      </div>
-      <button id="ckSubmitBtn" class="btn btn-primary" style="width:100%;margin-top:4px;" onclick="submitCheckout()">Güvenli Ödemeye Geç</button>
-      <div id="ckMsg" class="pay-msg"></div>
-    </div>
+      <p id="ckTerms" style="font-size:0.86rem;color:#cbd5e1;line-height:1.5;margin:4px 0 10px;"></p>
+      <label style="display:flex;gap:9px;align-items:flex-start;font-size:0.86rem;color:#cbd5e1;margin-bottom:10px;cursor:pointer;">
+        <input id="ckAccept" type="checkbox" style="margin-top:4px;" />
+        <span><a href="satis.html" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:underline;">Ön bilgilendirme formunu ve satış sözleşmesini</a> okudum, kabul ediyorum.</span>
+      </label>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:12px;">Kişisel verileriniz: <a href="gizlilik.html" target="_blank" rel="noopener" style="text-decoration:underline;">gizlilik ve aydınlatma metni</a>. Aşağıdaki düğmeye basınca ödeme yükümlülüğü doğar.</p>
+      <button id="ckSubmitBtn" class="btn btn-primary" style="width:100%;margin:4px 0 12px;">Öde ve satın al</button>
+      <div id="ckMsg" class="pay-msg" role="status"></div>
+    </form>
   </div>
-
   <!-- Demo / WhatsApp Modal -->
   <button class="wa-fab" type="button" onclick="openDemoSupport()" aria-label="WhatsApp ve Canlı Demo Desteği">
     💬 Canlı Demo / WhatsApp
@@ -1527,10 +1552,10 @@
         <button onclick="closeDemoSupport()" style="background:none;border:0;color:var(--muted);font-size:1.3rem;cursor:pointer;">✕</button>
       </div>
       <p style="font-size:0.88rem;color:#cbd5e1;margin-bottom:16px;">
-        Mağazanızdaki mevcut kameralarla 10 dakikalık ücretsiz canlı kurulum, pilot mağaza kalibrasyonu veya deneme lisansı için doğrudan yazabilirsiniz.
+        Ücretsiz uzaktan kurulum yardımı ya da deneme lisansı için doğrudan yazabilirsiniz.
       </p>
       <div style="display:grid;gap:10px;">
-        <a id="waDirectLink" href="https://wa.me/905438816187?text=Merhaba%2C%20Ghost%20Detection%20Pro%20v2.4%20canli%20demo%20ve%20pilot%20magaza%20kurulumu%20hakkinda%20bilgi%20almak%20istiyorum." target="_blank" rel="noopener" class="btn btn-emerald">
+        <a id="waDirectLink" href="https://wa.me/905438816187?text=Merhaba%2C%20Ghost%20Detection%20Pro%20canli%20demo%20ve%20pilot%20magaza%20kurulumu%20hakkinda%20bilgi%20almak%20istiyorum." target="_blank" rel="noopener" class="btn btn-emerald">
           WhatsApp'tan Hemen Sor →
         </a>
         <a href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/issues/new" target="_blank" rel="noopener" class="btn btn-ghost">
@@ -1545,7 +1570,7 @@
 
   <!-- Sticky Floating Quick-Download Bar -->
   <div class="sticky-dl" id="stickyDl">
-    <span class="sticky-dl-txt">⚡ Ghost Detection Pro <span class="mono" style="color:var(--cyan)" id="stickyVer">v2.4.0</span> • 14 Gün Ücretsiz</span>
+    <span class="sticky-dl-txt">⚡ Ghost Detection Pro <span class="mono" style="color:var(--cyan)" id="stickyVer">v2.5.0</span> • 14 Gün Ücretsiz</span>
     <a id="stickyWinBtn" href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases/latest" class="btn btn-primary btn-sm">⬇ Windows İndir</a>
     <button type="button" class="btn btn-ghost btn-sm" onclick="openDemoSupport()">💬 Demo</button>
     <button type="button" class="sticky-dl-x" aria-label="Kapat" onclick="dismissStickyDl()">✕</button>
@@ -1565,17 +1590,24 @@
           <a href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION" target="_blank" rel="noopener">GitHub Deposu</a>
           <a href="https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases" target="_blank" rel="noopener">Sürümler</a>
           <a href="install_linux.sh" download>Linux Betiği</a>
-          <a href="kit/KVKK_AYDINLATMA_METNI.html" target="_blank" rel="noopener">KVKK Metni</a>
-          <a href="#indir">İndir</a>
+          <a href="gizlilik.html">Gizlilik ve Aydınlatma</a>
+          <a href="satis.html">Satış Sözleşmesi ve İade</a>
+          <a href="satis.html#islem-rehberi">İşlem Rehberi</a>
+          <a href="kit/KVKK_KONTROL_LISTESI.html" target="_blank" rel="noopener">Mağazalar İçin KVKK Belgeleri</a>
         </div>
+      </div>
+      <div id="iletisim" style="margin-bottom:22px;">
+        <strong style="color:var(--text);">İletişim</strong>
+        <div data-satici></div>
       </div>
       <div class="disclaimer">
         <strong>Hukuki Sorumluluk Reddi:</strong> Ghost Detection Pro bir uyarı aracıdır; hırsızlık hükmü vermez ve hiçbir hukuki/cezai süreci üstlenmez.
-        Durdurma, ödeme kontrolü ve 6698 sayılı KVKK kapsamındaki aydınlatma yükümlülüğü tamamen mağaza işletmecisine aittir.
+        Uyarılar yanlış olabilir, gerçek bir olay da kaçabilir. Bir kişiyle konuşma kararı ve kamera görüntüsü için KVKK'daki yükümlülükler mağaza işletmecisine aittir.
       </div>
     </div>
   </footer>
 
+  <script src="satici.js"></script>
   <script>
     // Scroll reveal
     const revObs = new IntersectionObserver((entries) => {
@@ -1628,16 +1660,16 @@
           osc.start(ctx.currentTime + start); osc.stop(ctx.currentTime + start + dur);
         };
         tone(880, 0.0, 0.22); tone(1174.66, 0.2, 0.34);
-        kasaDemoFeedback('🔔 Kasa gizli ding-dong çalındı (müşteri rahatsız olmadan kasiyer uyarılır).');
+        kasaDemoFeedback('🔔 Kasa ekranında uyarı gelince çalan ses.');
       } catch (_) {}
     }
 
     // Hardware Sizing Helper
     const HW_SPECS = {
-      '1-4': '<strong>Önerilen PC:</strong> Intel Core i3 / i5 (8. nesil+) veya Ryzen 3/5 • 8 GB RAM • Harici GPU gerekmez. <strong>Profil:</strong> Dengeli (RTSP Main-Stream HD).',
-      '5-8': '<strong>Önerilen PC:</strong> Intel Core i5 / i7 (10. nesil+) veya Ryzen 5 • 16 GB RAM • OpenVINO INT8 Multi-Stream + D3D11VA donanım decode ile 6.3 ms/kamera. <strong>Profil:</strong> Dengeli / Pro.',
-      '9-16': '<strong>Önerilen PC:</strong> Intel Core i7 / Ryzen 7 (8+ çekirdek) • 16 GB RAM • Canlı akışta RTSP Sub-Stream + olay anında otomatik Main-Stream HD Zoom. <strong>Profil:</strong> Enterprise Scheduler.',
-      '16+': '<strong>Önerilen PC:</strong> Çoklu çekirdekli işlemci veya NVIDIA RTX GPU + 32 GB RAM • Otomatik <code>h264_nvenc</code> klip kodlama + 50–100 kamera çoklu işlemci desteği. <strong>Plan:</strong> Kurumsal.',
+      '1-4': '<strong>Önerilen PC:</strong> Intel Core i5 (8. nesil+) veya Ryzen 5 • 16 GB RAM • Harici ekran kartı gerekmez.',
+      '5-8': '<strong>Önerilen PC:</strong> Intel Core i7 (10. nesil+) veya Ryzen 7 • 16 GB RAM. Paneldeki bakış sayısı saniyede 3 değerinin altına düşerse kamera sayısını azaltın.',
+      '9-16': '<strong>Önerilen PC:</strong> 8+ çekirdekli güncel işlemci • 32 GB RAM • kameralar alt akışla (sub stream). Almadan önce deneme süresinde kendi kameralarınızla ölçün.',
+      '16+': '<strong>Önerilen PC:</strong> Kameralar birden çok bilgisayara bölünür; bize yazın. <strong>Plan:</strong> Kurumsal.',
     };
     function setHwTier(tier, btn) {
       document.querySelectorAll('.hw-pill').forEach(b => b.classList.remove('active'));
@@ -1656,7 +1688,9 @@
       document.getElementById('roiCamVal').textContent = `${cams} Kamera`;
 
       const monthlyLoss = rev * rate;
-      const monthlySaved = monthlyLoss * 0.60; // conservative 60% shrinkage prevention
+      const share = Number(document.getElementById('roiShare').value) || 20;
+      document.getElementById('roiShareVal').textContent = `%${share}`;
+      const monthlySaved = monthlyLoss * share / 100; // the visitor's own assumption, not a promise
       let planName = 'Standart Mağaza (4 Kamera)', planCost = 1490;
       if (cams > 8) { planName = 'Kurumsal (32 Kamera)'; planCost = 5990; }
       else if (cams > 4) { planName = 'Ghost Detection Pro (8 Kamera)'; planCost = 2490; }
@@ -1709,59 +1743,65 @@
     }
     function openCheckout(tier) {
       activeTier = tier;
+      const dollars = billProvider === 'stripe';
       const cyc = tier === 'LFT' ? 'lifetime' : billCycle;
-      const cur = billProvider === 'stripe' ? 'usd' : 'try';
-      const price = BILL_PRICES[tier][cyc][cur];
-      const provName = billProvider === 'stripe' ? 'Stripe (Uluslararası Kart)' : 'iyzico (3D Secure / Taksit)';
-      document.getElementById('ckTitle').textContent = `${BILL_PRICES[tier].name} — Ödeme`;
-      document.getElementById('ckSummary').textContent = `Seçilen plan: ${price} (${cyc === 'lifetime' ? 'Ömür Boyu' : cyc === 'yearly' ? 'Yıllık' : 'Aylık'}) • Ödeme: ${provName}`;
-      const msg = document.getElementById('ckMsg');
-      msg.className = 'pay-msg'; msg.textContent = '';
+      const price = BILL_PRICES[tier][cyc][dollars ? 'usd' : 'try'];
+      const cycName = { monthly: 'aylık', yearly: 'yıllık', lifetime: 'ömür boyu' }[cyc];
+      document.getElementById('ckTitle').textContent = `${BILL_PRICES[tier].name}: ${price}`;
+      // Stripe asks for name, address and tax number on its own page.
+      document.querySelectorAll('#ckForm [data-tl]').forEach(el => { el.hidden = dollars; });
+      payMsg('');
+      document.getElementById('ckTerms').textContent = `${BILL_PRICES[tier].name}, ${cycName}: ${price}, KDV dahil. Lisans anahtarı ödemeden hemen sonra ekranda görünür ve e-postayla gelir. `
+        + (dollars && cyc !== 'lifetime' ? 'Abonelik siz iptal edene kadar yenilenir. ' : cyc !== 'lifetime' ? 'Kendiliğinden yenilenmez. ' : '')
+        + '14 gün içinde neden göstermeden vazgeçip paranızı geri alabilirsiniz.';
+      // Selling without the seller's name and address is against the law: the form stays closed until satici.js is filled in.
+      const open = window.saticiHazir();
+      document.getElementById('ckSubmitBtn').disabled = !open;
+      if (!open) payMsg("Siteden satış henüz açılmadı. Lisans için WhatsApp'tan yazın.", 'info');
       document.getElementById('checkoutModal').classList.add('open');
     }
     function closeCheckout() { document.getElementById('checkoutModal').classList.remove('open'); }
-    async function submitCheckout() {
-      const btn = document.getElementById('ckSubmitBtn');
+    // Shows the message right below the input (or the button) that it is about.
+    function payMsg(text, kind = '', at = document.getElementById('ckSubmitBtn')) {
       const msg = document.getElementById('ckMsg');
-      const email = document.getElementById('ckEmail').value.trim();
-      const store_name = document.getElementById('ckStore').value.trim();
-      const tax_id = (document.getElementById('ckTaxId')?.value || '').replace(/\D+/g, '').slice(0, 11);
-      const hwid = document.getElementById('ckHwid').value.trim();
-      if (!email || !email.includes('@')) {
-        msg.className = 'pay-msg err';
-        msg.textContent = 'Lütfen geçerli bir e-posta adresi girin.';
-        return;
-      }
-      btn.disabled = true; btn.textContent = 'Ödeme oturumu hazırlanıyor...';
+      msg.className = `pay-msg ${kind}`;
+      msg.textContent = text;
+      (at.closest('.field, label') || at).after(msg);
+      if (!text) return;
+      at.focus();
+      msg.scrollIntoView({ block: 'nearest' });
+    }
+    async function submitCheckout(event) {
+      event.preventDefault();
+      const form = document.getElementById('ckForm');
+      const btn = document.getElementById('ckSubmitBtn');
+      const accept = document.getElementById('ckAccept');
+      if (!accept.checked) return payMsg('Devam etmek için ön bilgilendirme formunu ve sözleşmeyi onaylayın.', 'err', accept);
+      btn.disabled = true; btn.textContent = 'Ödeme sayfası açılıyor...';
       try {
         const res = await fetch(`${window.GHOST_API_BASE}/api/checkout`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            ...Object.fromEntries(new FormData(form)),
             tier: activeTier,
             cycle: activeTier === 'LFT' ? 'lifetime' : billCycle,
             provider: billProvider,
-            email, store_name, tax_id, hwid,
+            terms_accepted: true,
           }),
         });
         const data = await res.json();
-        if (!res.ok || !data.ok) {
-          msg.className = 'pay-msg err';
-          msg.textContent = data.error || 'Ödeme oturumu oluşturulamadı.';
-        } else if (data.checkout_url) {
+        if (data.ok) {
           window.location.href = data.checkout_url;
         } else {
-          msg.className = 'pay-msg info';
-          msg.textContent = data.message || 'Ödeme altyapısı hazır — canlı anahtarlar tanımlandığında yönlendirme aktif olacaktır.';
+          payMsg(data.error, 'err', form.elements[data.field]);
         }
       } catch (e) {
-        msg.className = 'pay-msg err';
-        msg.textContent = 'Sunucu bağlantısı kurulamadı: ' + e.message;
+        payMsg('Sunucuya ulaşılamadı. İnternetinizi kontrol edip yeniden deneyin; kartınızdan para çekilmedi.', 'err');
       } finally {
-        btn.disabled = false; btn.textContent = 'Güvenli Ödemeye Geç';
+        btn.disabled = false; btn.textContent = 'Öde ve satın al';
       }
     }
-
     function openDemoSupport() { document.getElementById('demoModal').classList.add('open'); }
     function closeDemoSupport() { document.getElementById('demoModal').classList.remove('open'); }
 
@@ -1833,31 +1873,31 @@
     // Camera Brand Compatibility Finder
     const CAM_BRANDS = {
       hikvision: {
-        desc: '✅ <strong>Hikvision %100 Uyumlu</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.',
+        desc: '✅ <strong>Hikvision</strong> — ONVIF otomatik keşif + D3D11VA donanım decode + Main/Sub-Stream geçişi desteklenir.',
         tpl: 'rtsp://admin:SIFRE@192.168.1.64:554/Streaming/Channels/101',
       },
       dahua: {
-        desc: '✅ <strong>Dahua / Amcrest %100 Uyumlu</strong> — Çok kanallı NVR (channel=1..32) + subtype=0/1 akıllı HD geçişi desteklenir.',
+        desc: '✅ <strong>Dahua / Amcrest</strong> — Çok kanallı NVR (channel=1..32) + subtype=0/1 akıllı HD geçişi desteklenir.',
         tpl: 'rtsp://admin:SIFRE@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0',
       },
       uniview: {
-        desc: '✅ <strong>Uniview (UNV) %100 Uyumlu</strong> — ONVIF tek tık bağlantı + 4–12m uzak koridor HD yakınlaştırma tam uyumludur.',
+        desc: '✅ <strong>Uniview (UNV)</strong> — ONVIF ile bulunur ve bağlanır.',
         tpl: 'rtsp://admin:SIFRE@192.168.1.70:554/media/video1',
       },
       tplink: {
-        desc: '✅ <strong>TP-Link Tapo / Vigi %100 Uyumlu</strong> — Tapo uygulamasından kamera hesabı açmanız yeterlidir, anında bağlanır.',
+        desc: '✅ <strong>TP-Link Tapo / Vigi</strong> — Tapo uygulamasından bir kamera hesabı açmanız gerekir.',
         tpl: 'rtsp://kullanici:SIFRE@192.168.1.55:554/stream1',
       },
       xmeye: {
-        desc: '✅ <strong>XMeye / Genel H.264-H.265 DVR %100 Uyumlu</strong> — Eski analog/AHD kayıt cihazlarının RTSP çıkışıyla sorunsuz çalışır.',
+        desc: '✅ <strong>XMeye / Genel H.264-H.265 DVR</strong> — Eski analog/AHD kayıt cihazlarının RTSP çıkışıyla çalışır.',
         tpl: 'rtsp://admin:SIFRE@192.168.1.10:554/user=admin&password=SIFRE&channel=1&stream=0.sdp',
       },
       reolink: {
-        desc: '✅ <strong>Reolink %100 Uyumlu</strong> — Yüksek çözünürlüklü h264Preview_01_main / _sub akışları otomatik tanınır.',
+        desc: '✅ <strong>Reolink</strong> — Yüksek çözünürlüklü h264Preview_01_main / _sub akışları otomatik tanınır.',
         tpl: 'rtsp://admin:SIFRE@192.168.1.80:554/h264Preview_01_main',
       },
       usb: {
-        desc: '✅ <strong>USB Web / Mağaza Kamerası %100 Uyumlu</strong> — Tak-çalıştır! Sihirbazda kamera ID (0, 1, 2) otomatik listelenir.',
+        desc: '✅ <strong>USB Web / Mağaza Kamerası</strong> — Tak-çalıştır! Sihirbazda kamera ID (0, 1, 2) otomatik listelenir.',
         tpl: '0  (Kurulum sihirbazında otomatik seçilir)',
       },
     };
@@ -1874,39 +1914,39 @@
     // 60 FPS Live HTML5 Canvas AI Vision Simulator
     const SIM_MODES = {
       pocket: {
-        title: 'Cebe Ürün Gizleme (Onaylı Alarm)',
-        verdict: '🚨 ALARM → /kasa & Telegram (10 sn KVKK klip)',
+        title: 'Cebe Ürün Gizleme (Uyarı)',
+        verdict: '🚨 UYARI → Kasa ekranı ve Telegram',
         vColor: '#fb7185',
-        p2: 'Geçti', p3: 'Doğrulandı (%94)', p4: 'GÖNDERİLDİ', isAlarm: true,
-        explain: 'Raf bölgesinden alınan ürünün bilek yörüngesi mont cebine girip kaybolduğunda bulut AI 1.4 sn içinde doğrular; yüz otomatik bulanıklaştırılır.',
+        p2: 'Geçti', p3: 'Soruldu', p4: 'GÖNDERİLDİ', isAlarm: true,
+        explain: 'Elde görünen ürün cepte kaybolursa uyarı gelir. Videoda başlar kapatılır; videoyu izleyip kararı siz verirsiniz.',
       },
       bag: {
-        title: 'Açık Çantaya Ürün Bırakma (Onaylı Alarm)',
-        verdict: '🚨 ALARM → Açık Çanta Gizleme (%91)',
+        title: 'Açık Çantaya Ürün Bırakma (Uyarı)',
+        verdict: '🚨 UYARI → Kasa ekranı ve Telegram',
         vColor: '#fb7185',
-        p2: 'Sepet Değil (Çanta)', p3: 'Doğrulandı (%91)', p4: 'GÖNDERİLDİ', isAlarm: true,
-        explain: 'El ürünü yan taraftaki kişisel sırt çantasının açık ağzına bıraktığında OpenBagDrop + Bulut VLM olayı onaylayıp kasa ekranına düşürür.',
+        p2: 'Sepet Değil (Çanta)', p3: 'Soruldu', p4: 'GÖNDERİLDİ', isAlarm: true,
+        explain: 'Ürün kişinin kendi çantasına girerse uyarı gelir. Kasada ödenecekse bir şey yapmanız gerekmez.',
       },
       basket: {
-        title: 'Market Sepetine Ürün Koyma (Sessiz Muafiyet)',
-        verdict: '✅ SESSİZ — Market Sepeti Filtresi Muaf Tuttu',
+        title: 'Market Sepetine Ürün Koyma',
+        verdict: '✅ SESSİZ — Market sepeti',
         vColor: '#34d399',
-        p2: 'Sepet Algılandı ✓', p3: 'VLM Çağrısı Yok', p4: 'ALARM YOK', isAlarm: false,
-        explain: 'ShoppingBasketFilter müşterinin yanındaki mağaza sepetini <0.25 ms sürede tanır; sepete ürün bırakılması asla yanlış alarm üretmez.',
+        p2: 'Sepet Algılandı ✓', p3: 'Gerekmedi', p4: 'ALARM YOK', isAlarm: false,
+        explain: 'Program mağaza sepetini tanır; sepete konan ürün için çoğu zaman uyarı vermez.',
       },
       staff: {
-        title: 'Mağaza Personeli Raf Dizimi (KVKK Muaf)',
-        verdict: '👔 MUAF — ID:2 | Personel (Üniforma Rengi)',
+        title: 'Mağaza Personeli Raf Dizimi',
+        verdict: '👔 SESSİZ — Personel (giysi rengi)',
         vColor: '#38bdf8',
-        p2: 'Personel Önlüğü ✓', p3: 'Atlandı (0 ms)', p4: 'ALARM YOK', isAlarm: false,
-        explain: 'Yüz tanıma yapmadan yalnızca üst gövde üniforma renginden çalışanı tanır; raf düzenlerken tek bir yanlış alarm bile çıkmaz.',
+        p2: 'Personel Önlüğü ✓', p3: 'Gerekmedi', p4: 'ALARM YOK', isAlarm: false,
+        explain: 'Çalışan yüzünden değil, kaydettiğiniz giysi renginden ayrılır. Benzer renk giyen müşteriyle karışabilir.',
       },
       phone: {
-        title: 'Kendi Telefonunu Cebine Koyma (Sessiz)',
-        verdict: '✅ SESSİZ — KENDİNDEN (Kendi Eşyası)',
+        title: 'Kendi Telefonunu Cebine Koyma',
+        verdict: '✅ SESSİZ — Kendi eşyası',
         vColor: '#34d399',
         p2: 'Kendi Eşyası ✓', p3: 'Atlandı', p4: 'ALARM YOK', isAlarm: false,
-        explain: 'Telefon müşterinin kendi cebinden çıkıp kulağında/elinde kullanıldıktan sonra geri cebine konduğunda sistem bunun mağaza ürünü olmadığını bilir.',
+        explain: 'Eşyanın kişinin kendi cebinden çıktığı görüldüyse, geri konunca uyarı verilmez.',
       },
     };
     let simMode = 'pocket';
@@ -1957,7 +1997,7 @@
         ctx.strokeRect(28, 52, 185, 315);
         ctx.setLineDash([]);
         ctx.fillStyle = '#38bdf8';
-        ctx.font = '700 11px JetBrains Mono, monospace';
+        ctx.font = '700 11px ui-monospace, Consolas, monospace';
         ctx.fillText('RAF BÖLGESİ (ROI)', 40, 44);
 
         // Shelf products
@@ -2012,13 +2052,13 @@
         if (isBag) {
           ctx.fillStyle = '#334155'; ctx.strokeStyle = phaseAlert ? '#fb7185' : '#fbbf24'; ctx.lineWidth = 2;
           ctx.fillRect(px + 54, 244, 56, 72); ctx.strokeRect(px + 54, 244, 56, 72);
-          ctx.fillStyle = '#fde68a'; ctx.font = '700 10px JetBrains Mono, monospace';
+          ctx.fillStyle = '#fde68a'; ctx.font = '700 10px ui-monospace, Consolas, monospace';
           ctx.fillText('AÇIK ÇANTA', px + 50, 238);
         }
         if (isBasket) {
           ctx.fillStyle = 'rgba(16,185,129,0.28)'; ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2.5;
           ctx.fillRect(px + 52, 266, 68, 50); ctx.strokeRect(px + 52, 266, 68, 50);
-          ctx.fillStyle = '#6ee7b7'; ctx.font = '700 10px JetBrains Mono, monospace';
+          ctx.fillStyle = '#6ee7b7'; ctx.font = '700 10px ui-monospace, Consolas, monospace';
           ctx.fillText('MARKET SEPETİ ✓', px + 42, 260);
         }
 
@@ -2028,23 +2068,23 @@
         ctx.fillStyle = '#1e293b';
         ctx.fillRect(px - 26, hipY, 20, 108); ctx.fillRect(px + 6, hipY, 20, 108);
 
-        // KVKK Dynamic Head Blur Halo
+        // Hidden head
         const hGrad = ctx.createRadialGradient(px, headY, 4, px, headY, 28);
         hGrad.addColorStop(0, 'rgba(203,213,225,0.55)'); hGrad.addColorStop(1, 'rgba(148,163,184,0.06)');
         ctx.fillStyle = hGrad; ctx.beginPath(); ctx.arc(px, headY, 28, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = 'rgba(52,211,153,0.75)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
         ctx.strokeRect(px - 26, headY - 26, 52, 52); ctx.setLineDash([]);
-        ctx.fillStyle = '#6ee7b7'; ctx.font = '700 9px JetBrains Mono, monospace';
-        ctx.fillText('KVKK SANSÜR', px - 30, headY - 31);
+        ctx.fillStyle = '#6ee7b7'; ctx.font = '700 9px ui-monospace, Consolas, monospace';
+        ctx.fillText('BAŞ KAPALI', px + 62, headY + 3);
 
         // Person bounding box
         const boxColor = phaseAlert ? '#fb7185' : (isStaff ? '#38bdf8' : '#34d399');
         ctx.strokeStyle = boxColor; ctx.lineWidth = phaseAlert ? 3 : 2;
         ctx.strokeRect(px - 56, 86, 114, 290);
         ctx.fillStyle = phaseAlert ? 'rgba(225,29,72,0.92)' : (isStaff ? 'rgba(37,99,235,0.9)' : 'rgba(5,150,105,0.88)');
-        const lbl = phaseAlert ? '🚨 ID:4 • ONAYLI ALARM (%94)' : (isStaff ? '👔 ID:2 | Personel (Muaf)' : (isBasket ? '🛒 ID:4 | Sepet Muaf' : (isPhone ? '📱 ID:4 | Kendi Eşyası' : 'ID:4 | İzleniyor')));
+        const lbl = phaseAlert ? '🚨 Ürün gizlenmiş olabilir' : (isStaff ? '👔 Personel' : (isBasket ? '🛒 Market sepeti' : (isPhone ? '📱 Kendi eşyası' : 'İzleniyor')));
         ctx.fillRect(px - 56, 62, 212, 22);
-        ctx.fillStyle = '#fff'; ctx.font = '700 11px Inter, sans-serif';
+        ctx.fillStyle = '#fff'; ctx.font = '700 11px system-ui, sans-serif';
         ctx.fillText(lbl, px - 49, 77);
 
         // Wrist trajectory trail
@@ -2079,119 +2119,82 @@
         ctx.lineWidth = 1.8;
         ctx.fillRect(556, 36, 182, 134); ctx.strokeRect(556, 36, 182, 134);
         ctx.fillStyle = phaseAlert ? '#fda4af' : '#bae6fd';
-        ctx.font = '700 10px JetBrains Mono, monospace';
-        ctx.fillText('2× EL / CEP CANLI ZOOM', 568, 56);
+        ctx.font = '700 10px ui-monospace, Consolas, monospace';
+        ctx.fillText('EL VE CEP', 568, 56);
         ctx.strokeStyle = phaseAlert ? '#fb7185' : '#34d399';
         ctx.beginPath(); ctx.arc(647, 108, 28, 0, Math.PI * 2); ctx.stroke();
-        ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px Inter, sans-serif';
-        const zTxt = phaseAlert ? 'GİZLEME ONAYLANDI' : (isStaff ? 'Üniforma Eşleşti' : (isBasket ? 'Sepete Bırakıldı' : (isPhone ? 'Kendi Telefonu' : 'Bilek Takibi')));
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px system-ui, sans-serif';
+        const zTxt = phaseAlert ? 'Ürün görünmüyor' : (isStaff ? 'Personel giysisi' : (isBasket ? 'Sepete Bırakıldı' : (isPhone ? 'Kendi Telefonu' : 'Bilek Takibi')));
         ctx.fillText(zTxt, 580, 155);
 
         // Live telemetry footer
         ctx.fillStyle = 'rgba(5, 8, 20, 0.85)';
         ctx.fillRect(0, H - 32, W, 32);
-        ctx.fillStyle = '#94a3b8'; ctx.font = '600 11px JetBrains Mono, monospace';
-        ctx.fillText('OPENVINO INT8: 6.3 ms/kam  •  D3D11VA HW DECODE  •  KVKK SANSÜR: AÇIK  •  2-STAGE AI: AKTİF', 16, H - 12);
+        ctx.fillStyle = '#94a3b8'; ctx.font = '600 11px ui-monospace, Consolas, monospace';
+        ctx.fillText('ÇİZİMLE CANLANDIRMA  •  GERÇEK KAMERA GÖRÜNTÜSÜ DEĞİLDİR', 16, H - 12);
 
         requestAnimationFrame(drawFrame);
       }
       requestAnimationFrame(drawFrame);
+      // The two "screens" of the page show the same drawing; no recording of a real person is published here.
+      if (cv.captureStream) {
+        const live = cv.captureStream(25);
+        document.querySelectorAll('.sim-view').forEach(v => { v.srcObject = live; v.play().catch(() => {}); });
+      }
     })();
   </script>
 
-  <!-- Firebase Google Sign-In & Same-Email %50 Ghost Defender Bundle Sync (ghost-detection-2413b) -->
+  <!-- Google sign-in. Google's code is loaded only when the visitor presses the button, or is still signed in from then; no visitor statistics. -->
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
-    import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-analytics.js";
-    import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+    const SIGNED_IN = 'gd_google';  // only a mark that this browser has signed in before
+    const $ = id => document.getElementById(id);
+    let google = null;
 
-    const firebaseConfig = {
-      apiKey: "AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw",
-      authDomain: "ghost-detection-2413b.firebaseapp.com",
-      projectId: "ghost-detection-2413b",
-      storageBucket: "ghost-detection-2413b.firebasestorage.app",
-      messagingSenderId: "163181667243",
-      appId: "1:163181667243:web:1748b4ef2f748dfe4328ee",
-      measurementId: "G-5K0FJ4G4W1"
-    };
-
-    const fbApp = initializeApp(firebaseConfig);
-    try { getAnalytics(fbApp); } catch (_) {}
-    const auth = getAuth(fbApp);
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
-
-    async function checkDefenderDiscount(email) {
-      const bar = document.getElementById("defenderEligibilityBar");
-      const cta = document.getElementById("defenderCtaLink");
-      if (!email) {
-        if (bar) bar.style.display = "none";
-        if (cta) cta.href = "https://cfrmstf3-ctrl.github.io/GHOST-DEFENDER/#fiyatlandirma";
-        return;
-      }
-      if (cta) {
-        cta.href = `https://cfrmstf3-ctrl.github.io/GHOST-DEFENDER/?email=${encodeURIComponent(email)}#fiyatlandirma`;
-      }
-      if (!bar) return;
-      try {
-        const res = await fetch(`${window.GHOST_API_BASE}/api/bundle/check-email?email=${encodeURIComponent(email)}`);
-        const d = res.ok ? await res.json() : null;
-        if (d && d.eligible) {
-          bar.style.display = "block";
-          bar.style.background = "rgba(16, 185, 129, 0.18)";
-          bar.style.border = "1px solid rgba(52, 211, 153, 0.5)";
-          bar.style.color = "#a7f3d0";
-          bar.textContent = `🎉 Harika! ${email} hesabınızda Ghost Detection lisansı doğrulandı — Ghost Defender %50 indirim hakkınız AKTİF!`;
-        } else {
-          bar.style.display = "block";
-          bar.style.background = "rgba(99, 102, 241, 0.14)";
-          bar.style.border = "1px solid rgba(129, 140, 248, 0.35)";
-          bar.style.color = "#c7d2fe";
-          bar.textContent = `✓ ${email} ile giriş yapıldı. Ghost Detection planı aldığınız anda Ghost Defender %50 indirimi bu e-postaya otomatik tanımlanır.`;
-        }
-      } catch (_) {
-        bar.style.display = "block";
-        bar.style.background = "rgba(99, 102, 241, 0.14)";
-        bar.style.border = "1px solid rgba(129, 140, 248, 0.35)";
-        bar.style.color = "#c7d2fe";
-        bar.textContent = `✓ ${email} ile giriş yapıldı. Aynı e-posta ile alışverişte Ghost Defender %50 indirimi otomatik uygulanır.`;
-      }
+    async function loadGoogle() {
+      if (google) return google;
+      const [{ initializeApp }, auth] = await Promise.all([
+        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js'),
+        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js'),
+      ]);
+      const app = initializeApp({
+        apiKey: 'AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw',
+        authDomain: 'ghost-detection-2413b.firebaseapp.com',
+        projectId: 'ghost-detection-2413b',
+        appId: '1:163181667243:web:1748b4ef2f748dfe4328ee',
+      });
+      google = { ...auth, session: auth.getAuth(app) };
+      google.onAuthStateChanged(google.session, showUser);
+      return google;
     }
 
-    onAuthStateChanged(auth, (user) => {
-      const btn = document.getElementById("navGoogleLoginBtn");
-      const chip = document.getElementById("navUserChip");
-      const nameEl = document.getElementById("navUserName");
-      const avEl = document.getElementById("navUserAvatar");
-      const ckEmail = document.getElementById("ckEmail");
-      if (user) {
-        if (btn) btn.style.display = "none";
-        if (chip) chip.style.display = "inline-flex";
-        if (nameEl) nameEl.textContent = user.displayName || user.email || "Hesabım";
-        if (avEl && user.photoURL) avEl.src = user.photoURL;
-        if (ckEmail && user.email && !ckEmail.value) ckEmail.value = user.email;
-        checkDefenderDiscount(user.email || "");
-      } else {
-        if (btn) btn.style.display = "inline-flex";
-        if (chip) chip.style.display = "none";
-        checkDefenderDiscount("");
-      }
-    });
+    function showUser(user) {
+      if (user) localStorage.setItem(SIGNED_IN, '1'); else localStorage.removeItem(SIGNED_IN);
+      $('navGoogleLoginBtn').style.display = user ? 'none' : 'inline-flex';
+      $('navUserChip').style.display = user ? 'inline-flex' : 'none';
+      const bar = $('defenderEligibilityBar');
+      bar.style.display = user ? 'block' : 'none';
+      if (!user) return;
+      $('navUserName').textContent = user.displayName || user.email || 'Hesabım';
+      if (user.photoURL) $('navUserAvatar').src = user.photoURL;
+      if (user.email && !$('ckEmail').value) $('ckEmail').value = user.email;
+      Object.assign(bar.style, { background: 'rgba(99, 102, 241, 0.14)', border: '1px solid rgba(129, 140, 248, 0.35)', color: '#c7d2fe' });
+      bar.textContent = "✓ Giriş yapıldı. Ghost Detection'ı bu e-postayla aldıysanız Ghost Defender sayfasında da aynı hesapla giriş yapın; %50 indirim orada uygulanır.";
+    }
 
     window.webGoogleSignIn = async () => {
       try {
-        await signInWithPopup(auth, provider);
+        const g = await loadGoogle();
+        const provider = new g.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await g.signInWithPopup(g.session, provider);
       } catch (err) {
-        const code = err?.code || "";
-        if (code !== "auth/popup-closed-by-user") {
-          alert("Google ile giriş yapılamadı (" + (code || err.message) + "). Firebase Authentication → Authorized domains listesinde bu alan adının eklendiğinden emin olun.");
-        }
+        if (err?.code !== 'auth/popup-closed-by-user') alert('Google ile giriş yapılamadı. Biraz sonra yeniden deneyin.');
       }
     };
-
     window.webGoogleSignOut = async () => {
-      try { await signOut(auth); } catch (_) {}
+      try { const g = await loadGoogle(); await g.signOut(g.session); } catch (_) {}
     };
+    if (localStorage.getItem(SIGNED_IN)) loadGoogle().catch(() => {});
   </script>
 </body>
 </html>

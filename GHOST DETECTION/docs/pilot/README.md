@@ -9,6 +9,8 @@ Ghost Detection'ı bir mağazada 4–8 hafta ücretsiz çalıştırıp, modeller
 | [GONULLU_ACIK_RIZA_FORMU.md](GONULLU_ACIK_RIZA_FORMU.md) | Sahnelenmiş hırsızlıkta rol alan her gönüllü | Çekimden önce |
 | [PILOT_VERI_TOPLAMA_REHBERI.md](PILOT_VERI_TOPLAMA_REHBERI.md) | Geliştirici + mağaza personeli | Pilot boyunca |
 
-Mevcut genel tabela metni [../KVKK_AYDINLATMA_METNI.html](../KVKK_AYDINLATMA_METNI.html) "görüntüler üçüncü kişilere aktarılmaz" der. Pilotta eğitim paketi yazılım sağlayıcısına verildiği için o metin tek başına yetmez; **ek aydınlatma metni de asılmalıdır.**
+Genel metin [../KVKK_AYDINLATMA_METNI.html](../KVKK_AYDINLATMA_METNI.html) eğitim paketini anlatmaz. Paket verilecekse **ek aydınlatma metni de asılmalıdır.**
+
+> **Önce avukata sorun:** müşterilerin görüntüsüyle model eğitmek, mağaza güvenliğinden ayrı bir amaçtır ve KVKK'da ayrı bir hukuki dayanak ister. Yanıt gelene kadar yalnız rıza formunu imzalamış gönüllülerin çekimlerini kullanın. Programın kendisi eğitim gerektirmez; pilot, eğitim paketi verilmeden de yapılabilir.
 
 > Bu belgeler şablondur, hukuki danışmanlık değildir. `[KÖŞELİ PARANTEZ]` alanlarını doldurun ve imzadan önce bir avukata veya KVKK danışmanına okutun.

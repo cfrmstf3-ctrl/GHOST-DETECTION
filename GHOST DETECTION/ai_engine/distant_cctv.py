@@ -27,10 +27,13 @@ import os
 import re
 import threading
 import time
-from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import cv2
 import numpy as np
+
+from evidence_pipeline import _detect_faces_fast, head_box, heads_in, hide_heads, load_yunet_detector
 
 NormRect = Tuple[float, float, float, float]
 BBox = Tuple[int, int, int, int]
@@ -470,28 +473,30 @@ class OverheadBehaviorMonitor:
         return OverheadCue(triggered=False, dwell_sec=round(dwell_sec, 2), torso_burst=round(peak_burst, 2))
 
 
+def _context_area(bbox: BBox, rw: int, rh: int) -> BBox:
+    """The surroundings of a distant person (~3.8x their size) in a picture of `rw` x `rh`."""
+    x1, y1, x2, y2 = bbox
+    bw, bh = max(8, x2 - x1), max(8, y2 - y1)
+    w = int(min(rw, max(bw * 4.0, bh * 2.4, 240)))
+    h = int(min(rh, max(bh * 3.0, bw * 2.6, 200)))
+    left = max(0, min(rw - w, int(0.5 * (x1 + x2) - 0.5 * w)))
+    top = max(0, min(rh - h, int(0.5 * (y1 + y2) - 0.5 * h)))
+    return left, top, min(rw, left + w), min(rh, top + h)
+
+
 def build_distant_context_crop(
     hi_frame: np.ndarray,
     hi_bbox: BBox,
     *,
     blur_face: bool = True,
     max_side: int = 384,
+    heads: Sequence[BBox] = (),
 ) -> Optional[np.ndarray]:
-    """Build a wide aisle/shelf context crop (~3.8x person size) with target marker + KVKK head blur."""
+    """Build a wide aisle/shelf context crop (~3.8x person size) with target marker + KVKK head blur (`heads`: of everybody)."""
     if hi_frame is None or hi_frame.size == 0:
         return None
-    rh, rw = hi_frame.shape[:2]
     x1, y1, x2, y2 = hi_bbox
-    bw = max(8, x2 - x1)
-    bh = max(8, y2 - y1)
-    cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
-
-    ctx_w = int(min(rw, max(bw * 4.0, bh * 2.4, 240)))
-    ctx_h = int(min(rh, max(bh * 3.0, bw * 2.6, 200)))
-    cx1 = max(0, min(rw - ctx_w, int(cx - 0.5 * ctx_w)))
-    cy1 = max(0, min(rh - ctx_h, int(cy - 0.5 * ctx_h)))
-    cx2 = min(rw, cx1 + ctx_w)
-    cy2 = min(rh, cy1 + ctx_h)
+    cx1, cy1, cx2, cy2 = _context_area(hi_bbox, hi_frame.shape[1], hi_frame.shape[0])
     if (cx2 - cx1) < 32 or (cy2 - cy1) < 32:
         return None
 
@@ -499,12 +504,8 @@ def build_distant_context_crop(
     rx1, ry1 = max(0, x1 - cx1), max(0, y1 - cy1)
     rx2, ry2 = min(patch.shape[1] - 1, x2 - cx1), min(patch.shape[0] - 1, y2 - cy1)
 
-    if blur_face and (rx2 - rx1) >= 6 and (ry2 - ry1) >= 8:
-        head_y2 = min(ry2, ry1 + max(6, int((ry2 - ry1) * 0.28)))
-        roi = patch[ry1:head_y2, rx1:rx2]
-        if roi.size > 0:
-            k = max(9, (min(roi.shape[0], roi.shape[1]) // 2) | 1)
-            patch[ry1:head_y2, rx1:rx2] = cv2.GaussianBlur(roi, (k, k), 0)
+    if blur_face:
+        patch = hide_heads(patch, heads_in(heads or [head_box(hi_bbox)], (cx1, cy1, cx2, cy2), patch.shape[:2]))
 
     # Subtle green target marker so Gemini immediately knows which shopper in the wide aisle is tracked
     cv2.rectangle(patch, (rx1, ry1), (rx2, ry2), (60, 235, 110), 2)
@@ -927,11 +928,14 @@ class MainStreamHDGrabber:
         norm_bbox: NormRect,
         *,
         blur_face: bool = True,
+        prepare: Optional[Callable[[np.ndarray], np.ndarray]] = None,  # mirror and privacy masks of the camera
     ) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
         """Grab a crisp 1080p/4K main-stream frame and slice both person crop + wide shelf context."""
         hd = self.grab_frame(sub_source)
         if hd is None or hd.size == 0:
             return None
+        if prepare is not None:
+            hd = prepare(hd)
         rh, rw = hd.shape[:2]
         x1 = max(0, int(norm_bbox[0] * rw))
         y1 = max(0, int(norm_bbox[1] * rh))
@@ -942,9 +946,13 @@ class MainStreamHDGrabber:
         bw, bh = x2 - x1, y2 - y1
         ex1, ey1 = max(0, x1 - bw // 2), max(0, y1 - bh // 3)
         ex2, ey2 = min(rw, x2 + bw // 2), min(rh, y2 + bh // 3)
+        if blur_face:  # no pose is known here, and they may have moved: the crop's upper part, and every face around them
+            left, top, right, bottom = _context_area((x1, y1, x2, y2), rw, rh)
+            yunet = load_yunet_detector(Path(__file__).resolve().parent / "models", least=0.5)
+            faces = _detect_faces_fast(hd[top:bottom, left:right], yunet=yunet)
+            hd = hide_heads(hd, [(ex1, ey1, ex2, y1 + int(0.30 * bh)), *((a + left, b + top, c + left, d + top) for a, b, c, d in faces)])
         pcrop = hd[ey1:ey2, ex1:ex2].copy()
         if max(pcrop.shape[:2]) > 512:
             sc = 512.0 / float(max(pcrop.shape[:2]))
             pcrop = cv2.resize(pcrop, (max(16, int(pcrop.shape[1] * sc)), max(16, int(pcrop.shape[0] * sc))), interpolation=cv2.INTER_AREA)
-        ctx = build_distant_context_crop(hd, (x1, y1, x2, y2), blur_face=blur_face, max_side=400)
-        return pcrop, ctx
+        return pcrop, build_distant_context_crop(hd, (x1, y1, x2, y2), blur_face=False, max_side=400)

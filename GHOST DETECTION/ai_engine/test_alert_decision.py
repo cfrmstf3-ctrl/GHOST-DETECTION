@@ -18,6 +18,7 @@ from alert_decision import (
     SustainedScore,
     alert_level,
     covered_share,
+    harmless,
     phone_escalation,
     select_trigger,
     temporal_confirm,
@@ -279,6 +280,29 @@ def test_a_sure_crop_model_without_a_hand_inside_is_only_a_doubt() -> None:
         cue = PersistentCue(last_fired=10.0)
         cue.update(replace(sure, now=10.0 + since), "visual_sustained")
         assert not cue.update(replace(sure, now=10.4 + since), "visual_hit") and cue.doubt is doubt, since
+
+
+def test_a_hand_that_stays_inside_is_a_cue_of_its_own() -> None:
+    """No single look has to be the right one: two models see a theft, and for three seconds the hand is where things disappear."""
+    stays = replace(QUIET, s_peak=0.68, shop_ema=0.57, skel_prob=0.45, height_frac=0.95, hand_there=True)
+
+    def says(every=0.2, seconds=4.0, at_look=lambda k: {}, **change):
+        cue = PersistentCue()
+        return [cue.update(replace(stays, **{"now": 10.0 + every * k, **change, **at_look(k)}), "") for k in range(round(seconds / every))]
+
+    said = says()
+    assert said.index("hand_stays") * 0.2 >= 2.4 and sum(map(bool, said)) == 1  # not before it has lasted, and one note for it
+    assert any(says(every=0.32)) and not any(says(every=0.5))  # a slow computer, and one that sees next to nothing
+    assert any(says(at_look=lambda k: {"hand_there": k % 5 != 0})) and not any(says(at_look=lambda k: {"hand_there": k % 2 == 0}))
+    for change in (
+        {"s_peak": 0.60}, {"shop_ema": 0.50}, {"skel_prob": 0.30}, {"height_frac": 0.70}, {"covered": 0.5}, {"phone_ok": False},
+        {"in_cashier": True}, {"skel_hard_neg": True}, {"cooldown_ok": False}, {"t_place": 0.65}, {"conf_t": None},
+    ):
+        assert not any(says(**change)), change
+    assert not any(says(at_look=lambda k: {"empty_hands": k == 9}))  # nothing in the hand, seen in the middle of it
+    # A hand that only moves about in the pocket looks to the skeleton like one that brings back something of their own. Whether
+    # it is their own, the hands tell before the note goes out (`harmless`).
+    assert any(says(own_ok=False)) and any(says(at_look=lambda k: {"own_ok": k < 9})) and harmless(stays, "own")
 
 
 def test_crop_only_note_needs_a_picture_of_one_person() -> None:

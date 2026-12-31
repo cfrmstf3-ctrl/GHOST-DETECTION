@@ -1,4 +1,4 @@
-"""Verified Backup & Cross-PC Atomic Restore for Ghost Detection Pro.
+"""Encrypted, Verified Backup & Cross-PC Atomic Restore for Ghost Detection Pro.
 
 Backs up and restores:
   - Store settings (`settings.json`, exported in portable form so restoring on a brand-new PC
@@ -8,22 +8,37 @@ Backs up and restores:
   - Calibration state & feedback history (`store_calibration.json`, `store_feedback_log.jsonl`)
   - RBAC users, audit log, paired devices, issued licenses, and fleet registry
   - SHA-256 manifest verifying every archived file before restore + automatic pre-restore safety snapshot!
+
+A backup holds every password of the shop and who did what when, so it is encrypted with a password the administrator
+chooses. The copy this computer makes of itself before a restore has a password nobody knows, kept by Windows (DPAPI): it
+opens on this computer only. Copies in `backups/` go after 30 days.
 """
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
 import io
 import json
 from pathlib import Path
+import secrets
 import sqlite3
 import tempfile
+import time
 from typing import Any, Dict, List, Optional
 import zipfile
 
-from app_storage import ConfigStore, ensure_data_dirs
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from app_storage import ConfigStore, dpapi_protect, dpapi_unprotect, ensure_data_dirs
 from version import APP_VERSION, CONFIG_SCHEMA_VERSION
+
+MAGIC = b"GHOST-YEDEK-1\n"  # then a line of JSON (salt, nonce, `pc_key` if Windows keeps the password), then the encrypted ZIP
+SUFFIX = ".ghostyedek"
+MIN_PASSWORD_LEN = 10
+KEEP_DAYS, KEEP_COUNT = 30.0, 10
 
 _CONFIG_FILES = (
     "shelves.json",
@@ -42,6 +57,36 @@ _CONFIG_FILES = (
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _key(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+def seal_backup(zip_bytes: bytes, password: str = "") -> bytes:
+    """Without a password it opens on this computer only."""
+    head: Dict[str, str] = {}
+    if not password:
+        password = secrets.token_hex(32)
+        head["pc_key"] = dpapi_protect(password)
+    salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    head.update(salt=base64.b64encode(salt).decode("ascii"), nonce=base64.b64encode(nonce).decode("ascii"))
+    top = MAGIC + json.dumps(head).encode("ascii") + b"\n"
+    return top + AESGCM(_key(password, salt)).encrypt(nonce, zip_bytes, top)
+
+
+def open_backup(data: bytes, password: str = "") -> bytes:
+    """The ZIP in a backup. Those of versions before 2.5 are one already. ValueError: wrong password or damaged."""
+    if not data.startswith(MAGIC):
+        return data
+    try:
+        line, sealed = data[len(MAGIC) :].split(b"\n", 1)
+        head = json.loads(line)
+        password = password or dpapi_unprotect(str(head.get("pc_key") or ""))
+        salt, nonce = base64.b64decode(head["salt"]), base64.b64decode(head["nonce"])
+        return AESGCM(_key(password, salt)).decrypt(nonce, sealed, data[: len(data) - len(sealed)])
+    except (InvalidTag, OSError, RuntimeError, KeyError, AttributeError, ValueError) as exc:
+        raise ValueError("Yedek açılamadı: şifre yanlış, dosya bozuk ya da bu yedek başka bir bilgisayara ait.") from exc
 
 
 def _sqlite_snapshot_bytes(db_path: Path) -> bytes:
@@ -77,13 +122,14 @@ class BackupRestoreManager:
         include_media: bool = False,
         source_hwid: str = "",
         note: str = "",
+        password: str = "",
     ) -> Dict[str, Any]:
-        """Build a verified ZIP backup in memory and also save a copy to `backups/`."""
+        """Build a verified, encrypted backup in memory and also save a copy to `backups/`. `password`: see `seal_backup`."""
         cfg_store = ConfigStore(data_root=self.dirs["root"])
         portable_cfg = cfg_store.load()
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        filename = f"ghost_backup_{stamp}.zip"
+        filename = f"ghost_backup_{stamp}{SUFFIX}"
 
         files_payload: Dict[str, bytes] = {
             "config/settings_portable.json": json.dumps(portable_cfg, ensure_ascii=False, indent=2).encode("utf-8"),
@@ -134,7 +180,7 @@ class BackupRestoreManager:
             zf.writestr("backup_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
             for arc, data in sorted(files_payload.items()):
                 zf.writestr(arc, data)
-        zbytes = buf.getvalue()
+        zbytes = seal_backup(buf.getvalue(), password)
 
         # Persist archive copy locally so admin can inspect/re-download recent backups
         out_path = self.backups_dir / filename
@@ -151,9 +197,34 @@ class BackupRestoreManager:
             "bytes": zbytes,
         }
 
+    def _copies(self) -> List[Path]:
+        files = [p for pattern in (f"*{SUFFIX}", "*.zip") for p in self.backups_dir.glob(pattern)]
+        return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+    def clean(self, now: Optional[float] = None) -> int:
+        """Encrypts what older versions left open (it opens on this computer only) and deletes old copies."""
+        now = time.time() if now is None else float(now)
+        removed = 0
+        for old in self.backups_dir.glob("*.zip"):
+            try:
+                sealed = old.with_suffix(SUFFIX)
+                sealed.write_bytes(seal_backup(old.read_bytes()))
+                old.unlink()
+            except OSError as exc:
+                if self._logger is not None:
+                    self._logger.warning("Eski yedek sifrelenemedi (%s): %s", old.name, exc)
+        for i, p in enumerate(self._copies()):
+            if i >= KEEP_COUNT or now - p.stat().st_mtime > KEEP_DAYS * 86400.0:
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    continue
+        return removed
+
     def list_backups(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        for p in sorted(self.backups_dir.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)[:30]:
+        for p in self._copies()[:30]:
             st = p.stat()
             out.append(
                 {
@@ -197,10 +268,15 @@ class BackupRestoreManager:
 
     def restore_backup_zip(
         self,
-        zip_bytes: bytes,
+        data: bytes,
         create_safety_backup: bool = True,
+        password: str = "",
     ) -> Dict[str, Any]:
-        """Verify ZIP, snapshot current state, atomically restore files & re-encrypt DPAPI secrets."""
+        """Open and verify a backup, snapshot current state, atomically restore files & re-encrypt DPAPI secrets."""
+        try:
+            zip_bytes = open_backup(data, password)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         check = self.verify_backup_zip(zip_bytes)
         if not check.get("ok"):
             return check

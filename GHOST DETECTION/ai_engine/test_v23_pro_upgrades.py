@@ -1,7 +1,7 @@
 """Verification suite for v2.3 Pro upgrades:
 1. Interactive Telegram Command Center (inline buttons + /durum /ozet /sustur /ac + auth guard)
 2. Zero-cost Pose-based KVKK Face Blur (photo + MP4 clip)
-3. 1-Click Official Turkish Police/Legal Evidence ZIP (RESMI_VAKA_TUTANAGI.html + SHA-256)
+3. 1-Click Official Turkish Police/Legal Evidence ZIP (OLAY_TUTANAGI.html + SHA-256)
 4. Camera Tamper / Blackout / Signal-Loss Guard + Auto Low-Light Enhancement
 5. FastAPI route registration & setup wizard checks
 """
@@ -40,7 +40,7 @@ def test_telegram_inline_buttons_and_commands():
     feedbacks: list = []
 
     class DummyDet:
-        stats = {"fps": 58.4, "connected_cameras": 4, "camera_count": 4}
+        stats = {"running": True, "fps": 58.4, "connected_cameras": 4, "camera_count": 4}
         slots = [1, 2, 3, 4]
         alerts_history = [
             {"id": "abc12345", "status": "caught"},
@@ -85,8 +85,11 @@ def test_telegram_inline_buttons_and_commands():
     # Slash commands
     r_durum = bot.execute_command("/durum", [])
     assert "Merkez Market" in r_durum and "4/4" in r_durum
+    det.stats = {**det.stats, "running": False}  # for example an expired licence: the last speed is still there
+    r_durum = bot.execute_command("/durum", [])
+    assert "izlenmiyor" in r_durum and "58.4" not in r_durum
     r_ozet = bot.execute_command("/ozet", [])
-    assert "Doğrulanan Hırsızlık: 1" in r_ozet and "Yanlış Alarm: 1" in r_ozet
+    assert "Doğrulanan: 1" in r_ozet and "Yanlış Alarm: 1" in r_ozet
     r_mute = bot.execute_command("/sustur", ["25"])
     assert "25 dakika" in r_mute and bot.is_muted() and det.muted_until > time.time()
     r_unmute = bot.execute_command("/ac", [])
@@ -129,7 +132,7 @@ def test_kvkk_pose_face_blur_photo_and_video(tmp_path: Path):
     assert dst_mp4.is_file() and dst_mp4.stat().st_size > 1024
 
 
-def test_official_turkish_evidence_zip_with_sha256(tmp_path: Path):
+def test_evidence_zip_with_checksums(tmp_path: Path):
     cfg_dir = tmp_path / "cfg"
     alerts_dir = tmp_path / "alerts"
     cfg_dir.mkdir()
@@ -161,16 +164,16 @@ def test_official_turkish_evidence_zip_with_sha256(tmp_path: Path):
 
     with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
         names = set(zf.namelist())
-        assert "RESMI_VAKA_TUTANAGI.html" in names
-        assert "SHA256_BUTUNLUK_IMZALARI.txt" in names
-        assert "vaka_tutanagi.txt" in names
+        assert "OLAY_TUTANAGI.html" in names
+        assert "SHA256_OZETLERI.txt" in names
+        assert "olay_tutanagi.txt" in names
         assert "01_kanit_video_a1b2c3d4.mp4" in names
         assert "01_odak_foto_a1b2c3d4.jpg" in names
         assert "01_tam_kare_a1b2c3d4.jpg" in names
 
         expected_clip_sha = hashlib.sha256(clip.read_bytes()).hexdigest()
-        sha_txt = zf.read("SHA256_BUTUNLUK_IMZALARI.txt").decode("utf-8")
-        html_txt = zf.read("RESMI_VAKA_TUTANAGI.html").decode("utf-8")
+        sha_txt = zf.read("SHA256_OZETLERI.txt").decode("utf-8")
+        html_txt = zf.read("OLAY_TUTANAGI.html").decode("utf-8")
         assert expected_clip_sha in sha_txt
         assert expected_clip_sha in html_txt
         assert "Test Market" in html_txt and "Mağaza Yetkilisi" in html_txt

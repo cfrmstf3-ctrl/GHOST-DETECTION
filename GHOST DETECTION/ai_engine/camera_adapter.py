@@ -15,6 +15,7 @@ import collections
 import logging
 import math
 import os
+import re
 import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -74,6 +75,42 @@ def restart_engine() -> None:
         os._exit(1)
 
 
+def derive_sub_stream_url(url: str) -> Optional[str]:
+    """Derive a low-bandwidth NVR/IPC sub-stream URL (D1/640x360) from a 1080p/4K RTSP main-stream URL.
+
+    Supports Hikvision, Dahua/Amcrest, Uniview/UNV, Reolink, Axis, and generic mainstream URLs.
+    Returns None if not an RTSP main-stream or already a sub-stream.
+    """
+    src = str(url or "").strip()
+    if not src.lower().startswith("rtsp://"):
+        return None
+    # Hikvision / HiLook: /Streaming/Channels/101 -> 102, 201 -> 202, 1201 -> 1202
+    m = re.search(r"(/Streaming/Channels/\d+)01(\b|[/?#])", src, flags=re.IGNORECASE)
+    if m:
+        return src[: m.start()] + m.group(1) + "02" + m.group(2) + src[m.end() :]
+    # Dahua / Amcrest / Lorex: subtype=0 -> subtype=1
+    if re.search(r"([?&]subtype=)0(\b|&|$)", src, flags=re.IGNORECASE):
+        return re.sub(r"([?&]subtype=)0(\b|&|$)", r"\g<1>1\2", src, count=1, flags=re.IGNORECASE)
+    # Uniview / UNV: /media/video1 -> /media/video2
+    if re.search(r"(/media/video)1(\b|[/?#]|$)", src, flags=re.IGNORECASE):
+        return re.sub(r"(/media/video)1(\b|[/?#]|$)", r"\g<1>2\2", src, count=1, flags=re.IGNORECASE)
+    # Reolink: h264Preview_01_main -> h264Preview_01_sub
+    if re.search(r"(_\d+_)main(\b|[/?#]|$)", src, flags=re.IGNORECASE):
+        return re.sub(r"(_\d+_)main(\b|[/?#]|$)", r"\g<1>sub\2", src, count=1, flags=re.IGNORECASE)
+    # Axis: streamprofile=high -> streamprofile=low
+    if re.search(r"([?&]streamprofile=)high(\b|&|$)", src, flags=re.IGNORECASE):
+        return re.sub(r"([?&]streamprofile=)high(\b|&|$)", r"\g<1>low\2", src, count=1, flags=re.IGNORECASE)
+    # Generic: /mainstream -> /substream or /stream1 -> /stream2
+    if re.search(r"/mainstream(\b|[/?#]|$)", src, flags=re.IGNORECASE):
+        return re.sub(r"/mainstream(\b|[/?#]|$)", r"/substream\1", src, count=1, flags=re.IGNORECASE)
+    return None
+
+
+def build_ffmpeg_rtsp_options() -> str:
+    """Low-latency TCP RTSP options for OpenCV FFmpeg backend (avoids UDP packet loss & 3s buffer lag)."""
+    return "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|stimeout;3000000"
+
+
 class LegacyCameraAdapter:
     """Universal camera reader (Producer stage) with health telemetry."""
 
@@ -92,8 +129,21 @@ class LegacyCameraAdapter:
         frame_filter: Any = None,
         compressed_buffer: bool = True,
         buffer_jpeg_quality: int = 78,
+        sub_stream_source: str = "",
+        auto_sub_stream: Optional[bool] = None,
     ):
         self.source = source.strip()
+        self.main_source = self.source
+        explicit_sub = str(sub_stream_source or "").strip()
+        want_auto_sub = (
+            os.environ.get("GHOST_DUAL_STREAM", "0").strip() == "1"
+            if auto_sub_stream is None
+            else bool(auto_sub_stream)
+        )
+        derived_sub = explicit_sub or (derive_sub_stream_url(self.source) if want_auto_sub else None)
+        self.sub_stream_source: Optional[str] = derived_sub if (derived_sub and derived_sub != self.source) else None
+        self.analysis_source: str = self.sub_stream_source or self.source
+        self.dual_stream_active: bool = bool(self.sub_stream_source)
         self._frame_filter = frame_filter
         self.mirror = False  # flip left-right right after reading, so view, analysis and clips all agree
         self.frame: Optional[np.ndarray] = None
@@ -129,13 +179,21 @@ class LegacyCameraAdapter:
         self.pre_seconds = max(1, int(pre_seconds))
         self.compressed_buffer = bool(compressed_buffer)
         self.buffer_jpeg_quality = max(45, min(95, int(buffer_jpeg_quality)))
-        # Stores either compressed JPEG bytes (~35 KB/frame, ~95% RAM savings for 50-100 cameras)
-        # or raw BGR ndarray if compressed_buffer=False. Snapshot methods transparently return BGR arrays.
+        # Retain at least 24s (or pre_seconds + 18s) of compressed JPEGs (~6.5 MB/cam) so even after
+        # LastLook/ClipAI/Cloud-VLM waits, the exact [theft - pre, theft + post] window is NEVER evicted.
+        self._ring_retention_sec = max(24, self.pre_seconds + 18)
         self.ring_buffer: Deque[Tuple[float, Any]] = collections.deque(
-            maxlen=max(16, (self.pre_seconds + 2) * self.buffer_fps)
+            maxlen=max(32, self._ring_retention_sec * self.buffer_fps)
         )
         self._ring_bytes: int = 0
         self._last_buf_time = 0.0
+
+    def clear_ring_buffer(self) -> None:
+        """Flush buffered frames (e.g. after toggling camera mirror orientation so clips never mix orientations)."""
+        with self.lock:
+            self.ring_buffer.clear()
+            self._ring_bytes = 0
+            self._last_buf_time = 0.0
 
     def set_activity_hint(self, active: bool, hold_sec: float = 6.0, now: Optional[float] = None) -> None:
         """Keep ring buffer at full 8 FPS when people/motion are present; throttle to 2 FPS in empty aisles."""
@@ -145,16 +203,12 @@ class LegacyCameraAdapter:
         elif ts > self._active_until:
             self._active_until = ts - 1.0
 
-    def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
+    def prepare_frame(self, frame: np.ndarray) -> np.ndarray:
+        """The picture as the whole program sees it: mirrored if wanted, and black behind the privacy masks."""
         out = self._normalize_frame(frame)
-        if self._frame_filter is not None:
-            try:
-                res = self._frame_filter(out)
-                if res is not None:
-                    out = res
-            except Exception:
-                pass
-        return out
+        if self.mirror:
+            out = cv2.flip(out, 1)
+        return out if self._frame_filter is None else self._frame_filter(out)
 
     def _mark_disconnected(self, err_msg: str, now_ts: Optional[float] = None) -> None:
         now = float(now_ts if now_ts is not None else time.time())
@@ -210,13 +264,10 @@ class LegacyCameraAdapter:
                 self._close(cap)
         return None
 
-    def _open_stream(self) -> Optional[cv2.VideoCapture]:
-        params: List[int] = []
-        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
-            params += [int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), 3000]
-        if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
-            params += [int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), 3000]
-        is_net = self.source.lower().startswith(("rtsp://", "http://", "https://"))
+    def _open_one_stream_url(self, target_url: str, params: List[int]) -> Tuple[Optional[cv2.VideoCapture], bool]:
+        is_net = target_url.lower().startswith(("rtsp://", "http://", "https://"))
+        if target_url.lower().startswith("rtsp://") and not os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS"):
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = build_ffmpeg_rtsp_options()
         hw_ok = False
         ffmpeg_api = getattr(cv2, "CAP_FFMPEG", 1900)
         cap = None
@@ -230,7 +281,7 @@ class LegacyCameraAdapter:
             for hw_mode in hw_modes:
                 try:
                     hw_params = list(params) + [int(cv2.CAP_PROP_HW_ACCELERATION), hw_mode]
-                    cand = cv2.VideoCapture(self.source, ffmpeg_api, hw_params)
+                    cand = cv2.VideoCapture(target_url, ffmpeg_api, hw_params)
                     if cand and cand.isOpened():
                         cap = cand
                         hw_ok = True
@@ -241,20 +292,74 @@ class LegacyCameraAdapter:
                     cap = None
         if cap is None:
             try:
-                cap = cv2.VideoCapture(self.source, ffmpeg_api, params) if params else cv2.VideoCapture(self.source, ffmpeg_api)
+                cap = cv2.VideoCapture(target_url, ffmpeg_api, params) if params else cv2.VideoCapture(target_url, ffmpeg_api)
             except (cv2.error, TypeError) as exc:
                 if self._logger is not None:
                     self._logger.debug("FFmpeg parametreli acilis desteklenmedi, standart acilisa geciliyor: %s", exc)
-                cap = cv2.VideoCapture(self.source, ffmpeg_api)
+                cap = cv2.VideoCapture(target_url, ffmpeg_api)
         if (not cap or not cap.isOpened()) and not is_net:
-            cap = cv2.VideoCapture(self.source)
+            cap = cv2.VideoCapture(target_url)
         if not cap or not cap.isOpened():
-            return None
+            return None, False
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap, hw_ok
+
+    def _open_stream(self) -> Optional[cv2.VideoCapture]:
+        params: List[int] = []
+        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), 3000]
+        if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), 3000]
+
+        cap: Optional[cv2.VideoCapture] = None
+        hw_ok = False
+        used_sub = False
+        if self.sub_stream_source:
+            cap, hw_ok = self._open_one_stream_url(self.sub_stream_source, params)
+            if cap is not None:
+                used_sub = True
+            elif self._logger is not None:
+                self._logger.info("Alt akis (sub-stream) acilamadi, ana akisa geciliyor: %s", redact_secrets(self.main_source))
+        if cap is None:
+            cap, hw_ok = self._open_one_stream_url(self.main_source, params)
+        if cap is None:
+            return None
         if self._mine():
             self.hw_decode_active = bool(hw_ok)
-            self.backend_name = "FFMPEG-HW" if hw_ok else "FFMPEG"
+            self.dual_stream_active = bool(used_sub)
+            self.analysis_source = self.sub_stream_source if used_sub and self.sub_stream_source else self.main_source
+            tag = "FFMPEG-HW" if hw_ok else "FFMPEG"
+            self.backend_name = f"{tag}+SUB" if used_sub else tag
         return cap
+
+    def grab_hd_evidence_frame(self, timeout_sec: float = 2.0) -> Optional[np.ndarray]:
+        """On-demand 1080p/4K main-stream evidence snapshot when 24/7 AI runs on a lightweight sub-stream."""
+        if not self.dual_stream_active or not self.main_source.lower().startswith("rtsp://"):
+            with self.lock:
+                return self.frame.copy() if self.frame is not None else None
+        params: List[int] = []
+        ms = max(800, int(timeout_sec * 1000))
+        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), ms]
+        if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+            params += [int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), ms]
+        cap = None
+        try:
+            cap, _ = self._open_one_stream_url(self.main_source, params)
+            if cap is not None:
+                ok, raw = cap.read()
+                if ok and raw is not None and raw.size > 0:
+                    return self.prepare_frame(raw)
+        except Exception:
+            pass
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+        with self.lock:
+            return self.frame.copy() if self.frame is not None else None
 
     def _open_capture(self) -> Optional[cv2.VideoCapture]:
         """Open the source; None (with the reason in `error`) when it cannot be opened."""
@@ -352,9 +457,7 @@ class LegacyCameraAdapter:
         return self._given_up >= 3 and self.frames_read > 0
 
     def _publish(self, raw: np.ndarray, now: float, ring: bool = True) -> None:
-        frame = self._normalize_frame(raw)
-        if self.mirror:
-            frame = cv2.flip(frame, 1)
+        frame = self.prepare_frame(raw)
         buf_item: Any = None
         eff_buf_fps = float(self.buffer_fps) if now <= self._active_until else float(self.idle_buffer_fps)
         want_buf = ring and (now - self._last_buf_time >= 1.0 / max(1.0, eff_buf_fps))
@@ -488,6 +591,9 @@ class LegacyCameraAdapter:
         last_age = round(now - self.last_frame_ts, 2) if self.last_frame_ts > 0 else None
         return {
             "source_safe": redact_secrets(self.source),
+            "analysis_source_safe": redact_secrets(self.analysis_source),
+            "dual_stream_active": bool(self.dual_stream_active),
+            "hw_decode_active": bool(self.hw_decode_active),
             "connected": bool(self.connected),
             "backend": self.backend_name,
             "error": self.error,
@@ -550,9 +656,22 @@ class LegacyCameraAdapter:
                 out.append((ts, img))
         return out
 
-    def snapshot_ring_buffer_after(self, alert_ts: float) -> List[Tuple[float, np.ndarray]]:
+    def snapshot_ring_buffer_window(self, start_ts: float, end_ts: float) -> List[Tuple[float, np.ndarray]]:
+        """Extract exact contiguous [start_ts, end_ts] ring-buffer frames for theft-centered clips."""
+        lo, hi = float(start_ts), float(end_ts)
         with self.lock:
-            raw_items = [(ts, f) for ts, f in self.ring_buffer if ts > float(alert_ts)]
+            raw_items = [(ts, f) for ts, f in self.ring_buffer if lo <= ts <= hi]
+        out: List[Tuple[float, np.ndarray]] = []
+        for ts, item in raw_items:
+            img = self._decode_buf_item(item, copy_array=False)
+            if img is not None:
+                out.append((ts, img))
+        return out
+
+    def snapshot_ring_buffer_after(self, alert_ts: float, end_ts: Optional[float] = None) -> List[Tuple[float, np.ndarray]]:
+        hi = float("inf") if end_ts is None else float(end_ts)
+        with self.lock:
+            raw_items = [(ts, f) for ts, f in self.ring_buffer if float(alert_ts) < ts <= hi]
         out: List[Tuple[float, np.ndarray]] = []
         for ts, item in raw_items:
             img = self._decode_buf_item(item, copy_array=False)

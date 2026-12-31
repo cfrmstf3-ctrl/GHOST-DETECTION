@@ -1,7 +1,7 @@
 """Automated Windows Deployment & Release Acceptance Check for Ghost Detection Pro.
 
 Runs as part of every release build to verify:
-  1) Required native Windows binaries (`core_engine.exe`, `updater_service.exe`, `GhostDetection.exe`,
+  1) Required native Windows binaries (`core_engine.exe`, `updater_service.exe`,
      `cloudflared.exe`, `ghost_native_core.dll`) and embedded CPython runtime exist.
   2) Clean isolated Windows deployment lifecycle (no system PATH):
      - Service boot & `/health` version match (`2.3.0`)
@@ -52,9 +52,9 @@ def run_windows_acceptance() -> dict:
         APP_ROOT / "LICENSE.txt",
         APP_ROOT / "runtime" / "python.exe",
         APP_ROOT / "cloudflared.exe",
+        APP_ROOT / "vc_redist.x64.exe",
         APP_ROOT / "ghost_detection_cpp" / "build" / "core_engine.exe",
         APP_ROOT / "ghost_detection_cpp" / "build" / "updater_service.exe",
-        APP_ROOT / "ghost_detection_cpp" / "build" / "GhostDetection.exe",
         ENGINE_DIR / "ghost_native_core.dll",
         ENGINE_DIR / "web_ui" / "index.html",
         ENGINE_DIR / "web_ui" / "setup.html",

@@ -4,7 +4,7 @@ Provides bidirectional Telegram operations with 0 TL infrastructure cost (no inb
 or public server required):
   1. Inline alert buttons on every photo & 10s MP4 clip:
        - "👁️ Ben İlgileniyorum"   -> claims alert/case and announces staff name to store group
-       - "🚨 Hırsızlık Doğrulandı" -> locks clip from KVKK auto-delete + confirms incident
+       - "✅ Doğru"                -> confirms the incident; its pictures are kept longer
        - "❌ Yanlış Alarm"         -> logs hard-negative & updates local store calibrator
   2. Store group slash commands:
        - /durum         -> live FPS, active cameras, CPU/RAM, today's alerts, mute status
@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import secrets
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -42,12 +44,128 @@ def build_alert_inline_keyboard(alert_id: str) -> str:
                 {"text": "👁️ Ben İlgileniyorum", "callback_data": f"claim:{aid}"},
             ],
             [
-                {"text": "🚨 Hırsızlık Doğrulandı", "callback_data": f"confirm:{aid}"},
+                {"text": "✅ Doğru", "callback_data": f"confirm:{aid}"},
                 {"text": "❌ Yanlış Alarm", "callback_data": f"false:{aid}"},
             ],
         ]
     }
     return json.dumps(markup, ensure_ascii=False)
+
+
+def make_license_pair_token(license_id: str = "", hwid: str = "") -> str:
+    """Create a unique per-license Telegram deep-link pairing token (`GHOST_<TAG><RAND>`).
+
+    Each license/store gets its own isolated token so scanning the QR binds ONLY that
+    store's dedicated private chat or store group — never mixing alerts across licenses.
+    """
+    raw_tag = re.sub(r"[^A-Z0-9]", "", str(license_id or hwid or "").upper())[:4]
+    rnd = secrets.token_hex(5).upper()
+    return f"GHOST_{raw_tag}{rnd}"
+
+
+def build_telegram_qr_links(bot_username: str, pair_token: str) -> Dict[str, str]:
+    """Build Telegram deep-link URLs for private DM (?start=) and dedicated store group (?startgroup=)."""
+    bot = str(bot_username or "").strip().lstrip("@")
+    tok = str(pair_token or "").strip().upper()
+    if not bot or not tok:
+        return {"private_url": "", "group_url": ""}
+    return {
+        "private_url": f"https://t.me/{bot}?start={tok}",
+        "group_url": f"https://t.me/{bot}?startgroup={tok}",
+    }
+
+
+def get_telegram_bot_username(bot_token: str, timeout: float = 6.0) -> Dict[str, Any]:
+    """Fetch bot @username via Telegram getMe for instant QR deep-link generation."""
+    tok = str(bot_token or "").strip()
+    if not tok or ":" not in tok:
+        return {"ok": False, "bot_username": "", "error": "Geçerli bir Telegram Bot Token girin."}
+    try:
+        import requests
+
+        resp = requests.get(f"https://api.telegram.org/bot{tok}/getMe", timeout=timeout)
+        if resp.status_code >= 400:
+            return {"ok": False, "bot_username": "", "error": f"Bot Token geçersiz (HTTP {resp.status_code})."}
+        data = resp.json()
+        if not data.get("ok"):
+            return {"ok": False, "bot_username": "", "error": "Bot doğrulanamadı."}
+        info = data.get("result") or {}
+        uname = str(info.get("username") or "").strip().lstrip("@")
+        return {"ok": bool(uname), "bot_username": uname, "bot_name": str(info.get("first_name") or "")}
+    except Exception as exc:
+        return {"ok": False, "bot_username": "", "error": f"Telegram bağlantı hatası: {redact_secrets(str(exc))}"}
+
+
+def poll_telegram_qr_pair(
+    bot_token: str,
+    pair_token: str,
+    *,
+    store_name: str = "Mağaza",
+    license_id: str = "",
+    timeout: float = 6.0,
+) -> Dict[str, Any]:
+    """Check recent Telegram updates for THIS license's unique QR pair token (`/start GHOST_...`).
+
+    Strictly isolates per license: ignores chats/messages that do not contain `pair_token`.
+    Sends a welcome confirmation message to the matched private chat or store group.
+    """
+    tok = str(bot_token or "").strip()
+    ptok = str(pair_token or "").strip().upper()
+    if not tok or ":" not in tok:
+        return {"ok": False, "paired": False, "error": "Telegram Bot Token eksik."}
+    if not ptok:
+        return {"ok": False, "paired": False, "error": "QR eşleşme kodu eksik."}
+    try:
+        import requests
+
+        resp = requests.get(
+            f"https://api.telegram.org/bot{tok}/getUpdates",
+            params={"limit": 60, "timeout": 1},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return {"ok": False, "paired": False, "error": f"Telegram API yanıtı: HTTP {resp.status_code}"}
+        data = resp.json()
+        for item in reversed(data.get("result") or []):
+            msg = item.get("message") or item.get("channel_post") or {}
+            text = str(msg.get("text") or "").strip()
+            if ptok not in text.upper():
+                continue
+            chat = msg.get("chat") or {}
+            cid = str(chat.get("id") or "").strip()
+            if not cid:
+                continue
+            title = (
+                chat.get("title")
+                or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x).strip()
+                or chat.get("username")
+                or cid
+            )
+            chat_type = str(chat.get("type") or "private")
+            lic_note = f" (Lisans: {license_id})" if license_id else ""
+            confirm = (
+                f"✅ Ghost Detection Pro — {store_name}{lic_note} Telegram bağlantısı QR ile kuruldu!\n"
+                f"Bu sohbet yalnızca bu lisansın/mağazanın alarmlarına özeldir.\n"
+                f"Komutlar: /durum · /ozet · /sustur 30 · /ac"
+            )
+            try:
+                requests.post(
+                    f"https://api.telegram.org/bot{tok}/sendMessage",
+                    json={"chat_id": cid, "text": confirm},
+                    timeout=timeout,
+                )
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "paired": True,
+                "chat_id": cid,
+                "chat_title": str(title),
+                "chat_type": chat_type,
+            }
+        return {"ok": True, "paired": False}
+    except Exception as exc:
+        return {"ok": False, "paired": False, "error": f"Telegram eşleşme kontrol hatası: {redact_secrets(str(exc))}"}
 
 
 def discover_telegram_chat_id(bot_token: str, timeout: float = 8.0) -> Dict[str, Any]:
@@ -314,8 +432,8 @@ class TelegramCommandBot:
                 det = self._get_detector()
                 res = det.record_alert_feedback(alert_id, "confirmed") if det is not None else None
             learned = self._learned_text(res)
-            toast_text = "🚨 Hırsızlık doğrulandı, kanıt kilitlendi"
-            reply_text = f"🚨 *{actor}* olayı **Hırsızlık Doğrulandı** olarak işaretledi (Olay `#{alert_id}` — klip KVKK silinmesinden korundu)." + learned
+            toast_text = "✅ Doğru olarak kaydedildi"
+            reply_text = f"✅ *{actor}* uyarıyı *Doğru* işaretledi (Olay `#{alert_id}`)." + learned
         elif action == "false":
             if self._on_feedback is not None:
                 res = self._on_feedback(alert_id, "false_alarm", "telegram_personel")
@@ -324,7 +442,7 @@ class TelegramCommandBot:
                 res = det.record_alert_feedback(alert_id, "false_alarm", false_alarm_reason="telegram_personel") if det is not None else None
             learned = self._learned_text(res)
             toast_text = "❌ Yanlış alarm kaydedildi"
-            reply_text = f"❌ *{actor}* olayı **Yanlış Alarm** işaretledi (Olay `#{alert_id}`)." + learned
+            reply_text = f"❌ *{actor}* uyarıyı *Yanlış Alarm* işaretledi (Olay `#{alert_id}`)." + learned
         else:
             return {"ok": False, "ignored": "unknown_action"}
 
@@ -373,12 +491,13 @@ class TelegramCommandBot:
             ram_str = f"%{psutil.virtual_memory().percent:.0f}" if psutil is not None else "-"
             mute_rem = max(0, int((self.muted_until - time.time()) / 60))
             mute_line = f"🔇 Sessizde ({mute_rem} dk kaldı)" if self.is_muted() else "🔔 Aktif"
-            kvkk_line = "Açık (Yüzler bulanık)" if cfg.get("kvkk_blur_faces", True) else "Kapalı"
+            kvkk_line = "Açık" if cfg.get("kvkk_blur_faces", True) else "Kapalı"
+            watch_line = f"Kamera: {cams}/{total_cams} bağlı | Hız: {fps:.1f} FPS" if stats.get("running") else "⛔ Kameralar şu an izlenmiyor. Nedeni panelde yazıyor."
             return (
                 f"🛡️ Ghost Detection Pro v{APP_VERSION} — {store}\n"
-                f"Kamera: {cams}/{total_cams} bağlı | Hız: {fps:.1f} FPS\n"
+                f"{watch_line}\n"
                 f"Sistem: CPU {cpu_str} | RAM {ram_str}\n"
-                f"Bildirim: {mute_line} | KVKK Yüz Maskesi: {kvkk_line}\n"
+                f"Bildirim: {mute_line} | Yüz kapatma: {kvkk_line}\n"
                 f"Son kayıtlı alarm: {len(alerts)}"
             )
 
@@ -395,7 +514,7 @@ class TelegramCommandBot:
             return (
                 f"📊 Günlük Özet — {store}\n"
                 f"Toplam İncelenen Uyarı: {len(alerts)}\n"
-                f"🚨 Doğrulanan Hırsızlık: {confirmed}\n"
+                f"✅ Doğrulanan: {confirmed}\n"
                 f"❌ Yanlış Alarm: {false_a}\n"
                 f"⏳ İnceleme Bekleyen: {pending}"
             )

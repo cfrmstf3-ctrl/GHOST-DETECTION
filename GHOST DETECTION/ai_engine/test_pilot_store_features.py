@@ -1,13 +1,9 @@
-"""End-to-end unit tests for all 6 Pilot Store Production features (`pilot_store_features.py`)."""
+"""The filters and reports for a shop (`pilot_store_features.py`)."""
 
 from __future__ import annotations
 
-import hashlib
-import io
-import json
 from pathlib import Path
 import tempfile
-import zipfile
 
 import cv2
 import numpy as np
@@ -15,7 +11,6 @@ import numpy as np
 from pilot_store_features import (
     ShoppingBasketFilter,
     StaffUniformFilter,
-    build_verified_evidence_zip,
     build_weekly_executive_summary_text,
     compute_executive_metrics,
     generate_loss_prevention_pdf,
@@ -113,36 +108,7 @@ def test_4_executive_pdf_report_and_weekly_summary() -> None:
     assert len(pdf) > 1200
 
 
-def test_5_sha256_verified_kvkk_evidence_zip_pack() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        p_vid = Path(td) / "clip_x1.mp4"
-        p_body = Path(td) / "body_x1.jpg"
-        p_vid.write_bytes(b"FAKE_MP4_BYTES_FOR_HASH_CHECK_123456")
-        p_body.write_bytes(b"FAKE_JPEG_BYTES_KVKK_BLURRED_7890")
-        al = {
-            "id": "x1",
-            "timestamp": "28.12.2026 16:45:00",
-            "camera_name": "Reyon 2",
-            "level": "alarm",
-            "status": "confirmed",
-            "confidence": 92.5,
-            "reason": "Urun cebine gizlendi",
-            "video_path": str(p_vid),
-            "suspect_image_path": str(p_body),
-        }
-        zbytes = build_verified_evidence_zip(al, store_name="Pilot Market")
-        with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
-            names = set(zf.namelist())
-            assert {"kanit_video_x1.mp4", "kanit_kisi_x1.jpg", "manifest.json", "DOGRULAMA_SHA256.txt"}.issubset(names)
-            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-            assert manifest["kvkk_anonymized"] is True
-            assert manifest["files_sha256"]["kanit_video_x1.mp4"] == hashlib.sha256(p_vid.read_bytes()).hexdigest()
-            assert manifest["files_sha256"]["kanit_kisi_x1.jpg"] == hashlib.sha256(p_body.read_bytes()).hexdigest()
-            txt = zf.read("DOGRULAMA_SHA256.txt").decode("utf-8")
-            assert manifest["files_sha256"]["kanit_video_x1.mp4"] in txt
-
-
-def test_6_pilot_preflight_diagnostics_and_kasa_page_present() -> None:
+def test_5_pilot_preflight_diagnostics_and_kasa_page_present() -> None:
     # Build synthetic textured camera frame for quality inspection
     view = np.full((360, 640, 3), 120, dtype=np.uint8)
     for x in range(20, 620, 40):
@@ -173,7 +139,6 @@ def test_6_pilot_preflight_diagnostics_and_kasa_page_present() -> None:
         "telegram_chat_id": "8107833354",
         "telegram_staff_chat_ids": "-1001234567890",
         "kvkk_blur_faces": True,
-        "save_face_crops": False,
         "retention_hours": 48,
         "staff_uniform_enabled": True,
         "staff_uniform_color": "kirmizi",
@@ -190,7 +155,7 @@ def test_6_pilot_preflight_diagnostics_and_kasa_page_present() -> None:
     assert kasa_html.is_file() and "KASA MÜDAHALE EKRANI" in kasa_html.read_text(encoding="utf-8")
 
 
-def test_7_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster() -> None:
+def test_6_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster() -> None:
     from pilot_store_features import PeakHourAutoBooster, RepeatIncidentClothingMemory
 
     rc = RepeatIncidentClothingMemory(min_sim=0.85, min_gap_sec=20.0)
@@ -230,9 +195,8 @@ def run_all() -> None:
         test_2_shopping_basket_filter_detects_retail_basket_and_vetoes_bag_overlap,
         test_3_multi_recipient_telegram_role_routing,
         test_4_executive_pdf_report_and_weekly_summary,
-        test_5_sha256_verified_kvkk_evidence_zip_pack,
-        test_6_pilot_preflight_diagnostics_and_kasa_page_present,
-        test_7_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster,
+        test_5_pilot_preflight_diagnostics_and_kasa_page_present,
+        test_6_repeat_clothing_kvkk_midnight_reset_and_peak_hour_booster,
     ]
     for fn in tests:
         fn()

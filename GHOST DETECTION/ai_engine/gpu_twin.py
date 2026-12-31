@@ -23,6 +23,9 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 
 import numpy as np
 
+# Before the first `import openvino`: otherwise it reports every start of the program to its maker by way of Google Analytics.
+os.environ.setdefault("OPENVINO_TELEMETRY_OPTOUT", "1")
+
 CHIP_SETTINGS = {
     "PERFORMANCE_HINT": "LATENCY",
     "INFERENCE_PRECISION_HINT": "f32",

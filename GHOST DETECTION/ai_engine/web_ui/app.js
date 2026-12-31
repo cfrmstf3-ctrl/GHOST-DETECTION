@@ -3,6 +3,7 @@
 
 const S = {
   alerts: [],
+  kept: [],  // confirmed incidents, however old; `alerts` holds the latest hundred of all kinds
   cases: [],
   faReasons: [
     'Müşteri kendi telefonunu/eşyasını koydu',
@@ -58,6 +59,7 @@ function showCover({ title, text, note = '', button = '', onClick = null, later 
 async function api(url, opts = {}) {
   let r;
   try { r = await fetch(url, opts); } catch (e) { return { ok: false, status: 0, data: { error: 'Program yanıt vermiyor.' } }; }
+  if (r.status === 401 && S.cfg.panel_login && !url.startsWith('/api/auth/')) location.reload();  // the session has ended: log in again
   const ct = r.headers.get('content-type') || '';
   if (ct.includes('application/json')) {
     const j = await r.json();
@@ -86,18 +88,17 @@ const TITLES = {
   health: 'Sistem durumu',
   reports: 'Raporlar',
   settings: 'Ayarlar',
-  admin: 'Yönetim',
 };
 
 function switchSection(sec) {
+  if (!TITLES[sec]) sec = 'live';
   document.querySelectorAll('.section').forEach(el => el.classList.toggle('active', el.id === 'sec-' + sec));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.sec === sec));
   $('pageTitle').textContent = TITLES[sec] || sec;
   if (sec === 'incidents') loadIncidents();
-  if (sec === 'health') { loadHealth(); runDiagnostics(); }
+  if (sec === 'health') { loadHealth(); runDiagnostics(); loadTrials(); }
   if (sec === 'reports') { loadPerformanceReport(); loadCalibrationProposal(); }
   if (sec === 'settings') loadSettings();
-  if (sec === 'admin') refreshAdminSession();
 }
 
 document.querySelectorAll('.nav-btn').forEach(b => {
@@ -105,8 +106,8 @@ document.querySelectorAll('.nav-btn').forEach(b => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.altKey && e.key >= '1' && e.key <= '6') {
-    const order = ['live', 'incidents', 'health', 'reports', 'settings', 'admin'];
+  if (e.altKey && e.key >= '1' && e.key <= '5') {
+    const order = ['live', 'incidents', 'health', 'reports', 'settings'];
     switchSection(order[Number(e.key) - 1]);
   }
 });
@@ -286,15 +287,19 @@ $('btnLiveSettings').onclick = () => {
   if (open) $('liveSettings').scrollIntoView({ block: 'nearest' });
 };
 
-$('btnMirror').onclick = async () => {
+async function toggleLiveMirror() {
   const cam = S.cameras.find(c => c.name === liveCam());
   if (!cam) return;
   const r = await postJson('/cameras/mirror', { camera_name: cam.name, mirror: !cam.mirror });
   if (!r.ok || !r.data?.ok) { toast('Ayna ayarı kaydedilemedi.'); return; }
   cam.mirror = r.data.mirror;
+  toast(cam.mirror ? 'Görüntü yatay çevrildi (kaydedildi).' : 'Görüntü normal yöne alındı (kaydedildi).');
   renderLiveSettings();
-};
+}
+$('btnMirror').onclick = toggleLiveMirror;
+if ($('btnStageMirror')) $('btnStageMirror').onclick = toggleLiveMirror;
 
+const DRAW_HINT = { shelf: ' Rafların tamamını kaplayın.', privacy: ' Bu alan her yerde siyah görünür: canlı görüntüde, kayıtlarda, gönderilen resimlerde. Orada kimse izlenmez.' };
 function startDraw(kind) {
   if (!liveCam()) { toast('Önce bölge çizeceğiniz kameraya tıklayın.'); return; }
   fitStage();
@@ -307,7 +312,7 @@ function startDraw(kind) {
   cv.height = $('zoomBox').offsetHeight;
   $('drawBar').style.display = 'flex';
   $('liveStage').scrollIntoView({ block: 'nearest' });
-  $('roiHint').textContent = `${ZONE_NAMES[kind]}: köşelere tıklayın (en az 3 nokta).${kind === 'shelf' ? ' Rafların tamamını kaplayın.' : ''}`;
+  $('roiHint').textContent = `${ZONE_NAMES[kind]}: köşelere tıklayın (en az 3 nokta).${DRAW_HINT[kind] || ''}`;
   redrawRoi();
 }
 
@@ -376,36 +381,38 @@ function renderLiveAlerts() {
   $('nbPending').textContent = pend;
 
   if (!S.alerts.length) {
-    box.innerHTML = '<div class="card-sub">Uyarı yok. İzleme sürüyor.</div>';
+    const watching = { true: 'İzleme sürüyor.', false: 'Kameralar şu an izlenmiyor.' }[S.running] || '';  // not known for a moment
+    box.innerHTML = `<div class="card-sub">Uyarı yok. ${watching}</div>`;
     return;
   }
   box.innerHTML = S.alerts.slice(0, 6).map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}" onclick="openIncident('${esc(a.id)}')">
       <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(String(a.timestamp || '').split(' ').pop().slice(0, 5))}</span></div>
-      <div class="card-sub">${esc(a.camera_name || 'Kamera')}${clipChecked(a) ? ' • Yapay zekâ klibi izledi, doğruladı' : ''}${a.status && a.status !== 'pending' ? ` • ${statusText(a.status)}` : ''}</div>
+      <div class="card-sub">${esc(a.camera_name || 'Kamera')}${clipChecked(a) ? CLIP_AGREES : ''}${a.status && a.status !== 'pending' ? ` • ${statusText(a)}` : ''}</div>
       ${!a.status || a.status === 'pending' ? `
       <div class="alert-actions">
         <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','confirmed')">Doğru</button>
         <button class="btn btn-sm" onclick="event.stopPropagation();sendFeedback('${esc(a.id)}','false_alarm','')">Yanlış</button>
-        <button class="btn btn-sm" title="KVKK uyumlu üniforma renginden personel kaydet" onclick="event.stopPropagation();enrollStaffFromAlert('${esc(a.id)}')">👔 Personel</button>
+        <button class="btn btn-sm" title="Üniformasının rengini personel olarak kaydet" onclick="event.stopPropagation();enrollStaffFromAlert('${esc(a.id)}')">👔 Personel</button>
       </div>` : ''}
     </div>
   `).join('');
 }
 
-const statusText = s => ({ caught: 'Doğrulandı', confirmed: 'Doğrulandı', false_alarm: 'Yanlış alarm', keep_evidence: 'Saklandı' }[s] || 'Bekliyor');
+const statusText = a => (a.keep_evidence || a.status === 'keep_evidence' ? 'Saklanıyor' : { caught: 'Doğrulandı', confirmed: 'Doğrulandı', false_alarm: 'Yanlış alarm' }[a.status] || 'Bekliyor');
 
-// 'alarm' goes to the phone, 'suspect' stays on the panel.
+// What the program has seen, never what somebody has done: that is for people to decide.
 function alertTitle(a) {
   const type = a.event_type || 'theft';
   if (type === 'fall' || /bay[ıi]lma/i.test(a.reason || '')) return 'Düşme / bayılma';
   if (type === 'camera_tamper' || /^KAMERA SABOTAJ/.test(a.reason || '')) return 'Kamera sabotajı';
   if (type !== 'theft') return a.reason || 'Uyarı';
-  return a.level === 'suspect' ? 'Şüpheli hareket' : 'Ürün gizlendi';
+  return a.level === 'suspect' ? 'Şüpheli hareket' : 'Ürün gizleme şüphesi';
 }
 
 // `CONFIRMED_NOTE` in detector.py: the AI on this computer has watched the clip and agrees.
-const clipChecked = a => /klibi izledi ve dogruladi/.test(a.reason || '');
+const clipChecked = a => /klibi izledi ve do[gğ]rulad[iı]/.test(a.reason || '');
+const CLIP_AGREES = ' • Klibi izleyen yapay zekâ da aynı görüşte';
 
 function levelPill(a) {
   return `<span class="pill ${a.level === 'suspect' ? 'pill-amber' : 'pill-red'}">${esc(alertTitle(a))}</span>`;
@@ -418,8 +425,11 @@ function openIncident(alertId) {
 }
 
 async function loadIncidents() {
-  const [alRes, csRes] = await Promise.all([api('/alerts'), api('/api/cases')]);
+  const [alRes, csRes, keptRes] = await Promise.all([
+    api('/alerts'), api('/api/cases'), $('incStatusFilter').value === 'caught' ? api('/alerts?kept=1') : {},
+  ]);
   if (alRes.ok) S.alerts = alRes.data.alerts || [];
+  if (keptRes.ok) S.kept = keptRes.data.alerts || [];
   if (csRes.ok) {
     S.cases = csRes.data.cases || [];
     if (csRes.data.false_alarm_reasons) S.faReasons = csRes.data.false_alarm_reasons;
@@ -431,12 +441,9 @@ function renderIncidentsFiltered() {
   const box = $('incidentsList');
   const q = ($('incSearch')?.value || '').trim().toLowerCase();
   const st = $('incStatusFilter')?.value || 'all';
-  const filtered = (S.alerts || []).filter(a => {
-    if (st !== 'all') {
-      const aSt = a.status || 'pending';
-      if (st === 'caught' && aSt !== 'caught' && aSt !== 'confirmed') return false;
-      if (st !== 'caught' && aSt !== st) return false;
-    }
+  const all = st === 'caught' ? S.kept : S.alerts;
+  const filtered = all.filter(a => {
+    if (st !== 'all' && st !== 'caught' && (a.status || 'pending') !== st) return false;
     if (q) {
       const hay = `${a.camera_name || ''} ${a.reason || ''} ${a.id || ''} ${a.timestamp || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -444,13 +451,13 @@ function renderIncidentsFiltered() {
     return true;
   });
   if (!filtered.length) {
-    box.innerHTML = `<div style="color:var(--muted);padding:12px">${S.alerts.length ? 'Filtreye uygun olay yok.' : 'Kayıtlı olay yok.'}</div>`;
+    box.innerHTML = `<div style="color:var(--muted);padding:12px">${all.length ? 'Filtreye uygun olay yok.' : 'Kayıtlı olay yok.'}</div>`;
     return;
   }
   box.innerHTML = filtered.map(a => `
     <div class="alert-item ${esc(a.status || 'pending')}${a.level === 'suspect' ? ' suspect' : ''}${S.selectedAlertId === a.id ? ' selected' : ''}" data-id="${esc(a.id)}" onclick="renderInspector('${esc(a.id)}')">
       <div class="alert-line"><b>${esc(alertTitle(a))}</b><span>${esc(a.timestamp)}</span></div>
-      <div class="card-sub">${esc(a.camera_name)} • ${statusText(a.status)}${a.claimed_by ? ` • ${esc(a.claimed_by)} ilgileniyor` : ''}</div>
+      <div class="card-sub">${esc(a.camera_name)} • ${statusText(a)}${a.claimed_by ? ` • ${esc(a.claimed_by)} ilgileniyor` : ''}</div>
     </div>
   `).join('');
   if (S.selectedAlertId && filtered.some(x => x.id === S.selectedAlertId)) renderInspector(S.selectedAlertId);
@@ -460,7 +467,7 @@ function renderIncidentsFiltered() {
 function renderInspector(alertId) {
   S.selectedAlertId = alertId;
   document.querySelectorAll('#incidentsList .alert-item').forEach(el => el.classList.toggle('selected', el.dataset.id === alertId));
-  const a = S.alerts.find(x => x.id === alertId);
+  const a = S.alerts.find(x => x.id === alertId) || S.kept.find(x => x.id === alertId);
   if (!a) return;
   // The player is rebuilt only for another clip: a refresh of the list must not stop a playing video.
   const key = `${a.id}|${a.video_status === 'recording' ? 'recording' : 'done'}`;
@@ -478,12 +485,12 @@ function renderInspector(alertId) {
     <div class="ins-head">
       <div>
         <h2 class="card-title">${esc(alertTitle(a))}</h2>
-        <div class="card-sub">${esc(a.camera_name)} • ${esc(a.timestamp)} • Güven %${esc(a.confidence)} • ${statusText(a.status)}${clipChecked(a) ? ' • Yapay zekâ klibi izledi, doğruladı' : ''}</div>
+        <div class="card-sub">${esc(a.camera_name)} • ${esc(a.timestamp)} • Programın puanı %${esc(a.confidence)} • ${statusText(a)}${clipChecked(a) ? CLIP_AGREES : ''}</div>
       </div>
       <div class="alert-actions">
         <button class="btn btn-success btn-sm" onclick="sendFeedback('${id}','confirmed')">Doğru</button>
         <button class="btn btn-danger btn-sm" onclick="sendFeedback('${id}','false_alarm',document.getElementById('insFaReason').value)">Yanlış</button>
-        <button class="btn btn-sm" title="Yüz tanıma olmadan üniforma renginden personel muafiyeti ekle" onclick="enrollStaffFromAlert('${id}')">👔 Bu Kişi Personel</button>
+        <button class="btn btn-sm" title="Üniformasının rengini personel olarak kaydet; yüz tanıma kullanılmaz" onclick="enrollStaffFromAlert('${id}')">👔 Bu Kişi Personel</button>
       </div>
     </div>
     <details class="ins-more">
@@ -503,22 +510,29 @@ function renderInspector(alertId) {
       <div class="alert-actions">
         <button class="btn btn-sm" onclick="claimAlert('${id}')">Ben ilgileniyorum</button>
         <button class="btn btn-sm" onclick="sendFeedback('${id}','keep_evidence')">Kanıtı sakla</button>
-        <a class="btn btn-sm" href="/api/alerts/${url}/evidence-pack.zip">📦 SHA-256 KVKK Delil (ZIP)</a>
-        <a class="btn btn-sm" href="${zip}">Kanıt ve tutanak (ZIP)</a>
+        <a class="btn btn-sm" href="${zip}">Olay dosyası (ZIP)</a>
         ${a.case_id ? `<a class="btn btn-sm" target="_blank" rel="noopener" href="/api/cases/${encodeURIComponent(a.case_id)}/report">Tutanak (PDF)</a>` : ''}
+        ${!S.session || S.session.role === 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteAlert('${id}')">Kaydı sil</button>` : ''}
       </div>
     </details>
   `;
 }
 
+const NO_VIDEO = {
+  expired: 'Saklama süresi doldu. Bu olayın resimleri ve videosu silindi.',
+  failed: 'Bu olayın videosu kaydedilemedi.',
+};
+
 function renderEventVideo(a) {
   const box = $('insVideo'), url = encodeURIComponent(a.id);
+  if (a.video_status === 'expired') { box.innerHTML = `<div class="video-note">${NO_VIDEO.expired}</div>`; return; }
   if (a.video_status === 'recording') {
     box.innerHTML = `<img src="/media/alert/${url}/body.jpg" alt="Olay anı"><div class="video-note">Video hazırlanıyor…</div>`;
     clearTimeout(S.videoTimer);
     S.videoTimer = setTimeout(() => { if (S.selectedAlertId === a.id && $('sec-incidents').classList.contains('active')) loadIncidents(); }, 3000);
     return;
   }
+  if (a.video_status === 'failed') { box.innerHTML = `<img src="/media/alert/${url}/body.jpg" alt="Olay anı"><div class="video-note">${NO_VIDEO.failed}</div>`; return; }
   box.innerHTML = `<video controls playsinline preload="metadata" src="/clips/${url}.mp4" poster="/media/alert/${url}/body.jpg"></video>`;
   box.querySelector('video').onerror = () => {
     box.innerHTML = `<img src="/media/alert/${url}/body.jpg" alt="Olay anı"><div class="video-note">Bu olayın videosu yok veya silinmiş.</div>`;
@@ -541,17 +555,43 @@ async function sendFeedback(id, verdict, reason = '') {
   }
 }
 
+/* For good: pictures, video, copies and the row, here and at the server. */
+async function deleteAlert(id) {
+  if (!confirm("Bu olayın kaydı, resimleri ve videosu silinsin mi? Geri getirilemez. Telegram'a gitmiş mesajı ayrıca Telegram'dan silmeniz gerekir.")) return;
+  const film = $('insVideo')?.querySelector('video');
+  if (film) { film.removeAttribute('src'); film.load(); }  // a video that is open cannot be deleted
+  S.inspectorKey = '';
+  const r = await api(`/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!r.ok) { toast(r.data?.error || 'Kayıt silinemedi.'); renderInspector(id); return; }
+  forgetAlert(id);
+  toast({
+    deleted: 'Kayıt silindi, sunucudaki kopyası da silindi.',
+    unreachable: 'Kayıt silindi. Sunucuya ulaşılamadı; orada kopyası varsa en geç 30 gün içinde kendiliğinden silinir.',
+  }[r.data.server_copy] || 'Kayıt silindi.');
+}
+
+function forgetAlert(id) {
+  S.alerts = S.alerts.filter(a => a.id !== id);
+  S.kept = S.kept.filter(a => a.id !== id);
+  if (S.selectedAlertId === id) {
+    S.selectedAlertId = S.inspectorKey = '';
+    $('inspectorBody').textContent = 'Listeden bir olay seçin.';
+  }
+  renderLiveAlerts();
+  renderIncidentsFiltered();
+}
+
 async function enrollStaffFromAlert(id) {
   const r = await api(`/api/pilot/staff-uniforms/enroll-alert/${encodeURIComponent(id)}`, { method: 'POST' });
   if (r.ok && r.data?.ok) {
-    toast('👔 Personel üniforma rengi kaydedildi (KVKK uyumlu) — bu çalışan artık muaf.');
+    toast('Üniformanın rengi kaydedildi; bu renkte giyinen personel için artık uyarı gelmez.');
     loadIncidents();
   } else {
     toast(r.data?.error || 'Personel kaydı yapılamadı (olay görseli bulunamadı).');
   }
 }
 
-$('btnRefreshIncidents').onclick = loadIncidents;
+$('btnRefreshIncidents').onclick = $('incStatusFilter').onchange = loadIncidents;
 
 /* ==================== HEALTH & STEP-BY-STEP DIAGNOSTICS ==================== */
 async function loadHealth() {
@@ -614,6 +654,109 @@ async function runDiagnostics() {
 
 $('btnRefreshHealth').onclick = loadHealth;
 $('btnRunDiag').onclick = runDiagnostics;
+
+/* ==================== CAMERA TRIAL ==================== */
+/* Somebody hides ten products in front of a camera; after each one the program is asked whether it has told the staff. */
+const TRIAL_GAP_SEC = 10; // an alert so soon after the last one is still about the same product
+const trial = { camera: '', tries: 0, wait: 0, starts: [], noticed: [], looking: false };
+
+async function loadTrials() {
+  const r = await api('/api/camera-trial');
+  if (!r.ok) return;
+  const cams = S.cameras;
+  $('trialRows').innerHTML = cams.map((c, i) => {
+    const last = r.data.results[c.name];
+    const said = last ? `${last.day}: ${r.data.tries} denemenin ${last.caught} tanesi görüldü${last.enough ? '.' : ', yetersiz.'}` : 'Henüz denenmedi.';
+    return `
+      <div class="set-row">
+        <span><b>${esc(c.name)}</b> <span class="card-sub">${esc(said)}</span></span>
+        <button class="btn btn-sm" data-trial="${i}"${c.connected ? '' : ' disabled'}>${last ? 'Yeniden dene' : 'Denemeyi başlat'}</button>
+      </div>`;
+  }).join('') || '<div class="card-sub">Önce bir kamera ekleyin.</div>';
+  $('trialRows').querySelectorAll('[data-trial]').forEach(b => { b.onclick = () => startTrial(cams[Number(b.dataset.trial)].name); });
+}
+
+async function startTrial(camera) {
+  const r = await api('/api/camera-trial');
+  if (!r.ok) { toast('Program yanıt vermiyor.'); return; }
+  Object.assign(trial, { camera, tries: r.data.tries, wait: r.data.wait, starts: [r.data.now], noticed: [], looking: false });
+  $('trialImg').src = `/video_feed?camera=${encodeURIComponent(camera)}&_t=${Date.now()}`;
+  $('trialResult').style.display = 'none';
+  $('trialRows').style.display = 'none';
+  $('trialRun').style.display = 'block';
+  showTrial();
+}
+
+/* The level of the alert about each product. One that comes late still counts for the product it is about. */
+function trialLevels() {
+  return trial.starts.map((start, i) => {
+    const end = trial.starts[i + 1] ?? Infinity;
+    const levels = trial.noticed.filter(([at]) => at >= start && at < end).map(([, level]) => level);
+    return levels.includes('alarm') ? 'alarm' : levels[0] || '';
+  });
+}
+
+function showTrial() {
+  const now = trial.starts.length;
+  const levels = trialLevels();
+  const pill = { alarm: ['pill-green', 'alarm'], suspect: ['pill-amber', 'not'], '': ['pill-red', 'kaçtı'] };
+  $('trialDots').innerHTML = Array.from({ length: trial.tries }, (_, i) => (i < now - 1
+    ? `<span class="pill ${pill[levels[i]][0]}">${i + 1} ${pill[levels[i]][1]}</span>`
+    : `<span class="pill">${i + 1}</span>`)).join('');
+  $('trialText').textContent = trial.looking
+    ? `${now}. deneme: program bakıyor, en çok ${trial.wait} saniye sürer.`
+    : `${now}. deneme: ${now > 1 ? 'cebinizi kameranın görmediği bir yerde boşaltın. Sonra ' : ''}raftan bir ürün alıp cebinize ya da çantanıza koyun, görüntüden çıkın ve düğmeye basın.`;
+  $('btnTrialHidden').disabled = trial.looking;
+}
+
+async function askTrial(camera, starts) {
+  const r = await api(`/api/camera-trial/noticed?camera=${encodeURIComponent(camera)}&since=${starts[0]}`);
+  if (r.ok) trial.noticed = r.data.noticed;
+  return r.ok ? r.data.now : 0;
+}
+
+async function checkTrial() {
+  const { camera, starts } = trial;
+  const ended = () => !trial.camera || trial.starts !== starts;
+  trial.looking = true;
+  showTrial();
+  let now = 0;
+  for (const end = Date.now() + trial.wait * 1000; Date.now() < end;) {
+    now = await askTrial(camera, starts) || now;
+    if (ended()) return;
+    if (trialLevels().at(-1)) break;
+    await new Promise(done => { setTimeout(done, 1000); });
+    if (ended()) return;
+  }
+  trial.looking = false;
+  if (!now) toast('Program yanıt vermiyor, bu deneme sayılmadı.');
+  else if (starts.length === trial.tries) { finishTrial(); return; }
+  else starts.push(now + (trialLevels().at(-1) ? TRIAL_GAP_SEC : 0));
+  showTrial();
+}
+
+function closeTrial() {
+  trial.camera = '';
+  $('trialImg').removeAttribute('src');
+  $('trialRun').style.display = 'none';
+  $('trialRows').style.display = 'block';
+}
+
+async function finishTrial() {
+  const { camera, tries } = trial;
+  const caught = trialLevels().filter(Boolean).length;
+  closeTrial();
+  const r = await postJson('/api/camera-trial', { camera_name: camera, caught });
+  $('trialResult').className = `banner ${r.data?.enough ? 'banner-ok' : 'banner-warn'}`;
+  $('trialResult').style.display = 'block';
+  $('trialResult').textContent = !r.ok ? 'Sonuç kaydedilemedi.' : `${camera}: ${tries} denemenin ${caught} tanesi görüldü. ` + (r.data.enough
+    ? 'Bu kamera iyi görüyor.'
+    : 'Bu kamera az görüyor. Elleri, cepleri ve rafın önünü daha yakından gören bir yere alın, ışığı kontrol edin ve yeniden deneyin.');
+  loadTrials();
+}
+
+$('btnTrialHidden').onclick = checkTrial;
+$('btnTrialEnd').onclick = closeTrial;
 
 /* ==================== REPORTS & REVIEWABLE CALIBRATION ==================== */
 async function loadPerformanceReport() {
@@ -700,6 +843,8 @@ function showConfig(cfg) {
   $('rowHours').style.display = cfg.after_hours_alert_enabled ? 'flex' : 'none';
   $('storeNamePill').textContent = cfg.store_name || 'Mağaza 1';
   if (!$('tgPanelChatId').value) $('tgPanelChatId').value = cfg.telegram_chat_id || '';
+  // Shops that had the second check before the question existed: it goes on as it was until the owner has answered.
+  $('privacyBanner').style.display = cfg.setup_completed && !cfg.vlm_consent ? 'block' : 'none';
 }
 
 async function saveSetting(key, value) {
@@ -707,11 +852,33 @@ async function saveSetting(key, value) {
   const saved = Boolean(r.ok && r.data?.config);
   showConfig(saved ? r.data.config : S.cfg);
   toast(saved ? 'Kaydedildi.' : (r.data?.error || 'Kaydedilemedi.'));
+  return saved;
 }
+
+/* Settings that have to be asked about first, or that need more than being saved. */
+const BEFORE_CHANGE = {
+  kvkk_blur_faces: async on => {
+    if (on || confirm("Yeni kayıtlarda ve Telegram'a giden videolarda herkesin yüzü görünür. KVKK açısından önerilmez. Yine de kapatılsın mı?")) await saveSetting('kvkk_blur_faces', on);
+  },
+  active_learning_enabled: async on => {
+    if (on) {
+      if (!confirm('İşaretlediğiniz olayların kopyaları, saklama süresi dolduktan sonra da 90 gün saklanır. Bunu aydınlatma metninizde yazmanız gerekir. Açılsın mı?')) return;
+      await saveSetting('active_learning_enabled', true);
+    } else {
+      await saveSetting('active_learning_enabled', false);
+      if (S.trainingClips) await deleteTrainingCopies();
+    }
+    loadPrivacy();
+  },
+  panel_login: async on => {
+    if (on && !confirm('Panel bundan sonra bu bilgisayarda da şifreyle açılır. Kasa ekranı da personel şifresini ister. Açılsın mı?')) return;
+    if (await saveSetting('panel_login', on)) location.reload();
+  },
+};
 
 document.querySelectorAll('[data-cfg]').forEach(el => {
   const key = el.dataset.cfg;
-  if (el.tagName === 'BUTTON') el.onclick = () => saveSetting(key, !S.cfg[key]);
+  if (el.tagName === 'BUTTON') el.onclick = () => (BEFORE_CHANGE[key] ? BEFORE_CHANGE[key](!S.cfg[key]) : saveSetting(key, !S.cfg[key]));
   else el.onchange = () => saveSetting(key, el.value.trim());
 });
 
@@ -719,9 +886,33 @@ async function loadSettings() {
   loadTelegram();
   loadDefenderOffer();
   renderCameraRows();
+  loadPrivacy();
   const r = await api('/config');
   if (r.ok) showConfig(r.data);
 }
+
+/* ---------- Privacy (KVKK) ---------- */
+async function loadPrivacy() {
+  const r = await api('/api/privacy');
+  if (!r.ok) return;
+  const { training, held } = r.data;
+  S.trainingClips = training.clips;
+  $('trainingNow').textContent = training.clips
+    ? ` Şu an ${training.clips} klibin kopyası var (${training.mb} MB)${training.deleted_on ? `; ${training.deleted_on} tarihinde kendiliğinden silinir` : ''}.` : '';
+  $('btnTrainingDelete').style.display = training.clips ? 'inline-flex' : 'none';
+  $('heldNow').textContent = held.count
+    ? ` Süresiz saklanan ${held.count} olay var; en eskisi ${held.oldest_days} günlük. Gerekmeyeni Olaylar sayfasından silin.` : '';
+}
+
+async function deleteTrainingCopies() {
+  if (!confirm('Eğitim için saklanan kopyalar silinsin mi? Geri getirilemez.')) return;
+  const r = await postJson('/api/privacy/training-copies/delete', {});
+  toast(r.ok ? 'Kopyalar silindi.' : (r.data?.error || 'Silinemedi.'));
+  loadPrivacy();
+}
+$('btnTrainingDelete').onclick = deleteTrainingCopies;
+$('btnCloudYes').onclick = () => saveSetting('vlm_consent', 'yes');
+$('btnCloudNo').onclick = () => saveSetting('vlm_consent', 'no');
 
 /* ---------- Cameras ---------- */
 function renderCameraRows() {
@@ -789,6 +980,44 @@ function tgMessage(text, color) {
   $('tgPanelMsg').style.color = `var(--${color})`;
 }
 
+let panelQrData = null, panelQrMode = 'group', panelQrTimer = null;
+function renderPanelTgQr() {
+  if (!panelQrData) return;
+  const url = panelQrMode === 'group' ? (panelQrData.group_url || panelQrData.private_url) : panelQrData.private_url;
+  if ($('btnPanelQrGrp')) $('btnPanelQrGrp').className = 'btn btn-sm ' + (panelQrMode === 'group' ? 'btn-primary' : 'btn-ghost');
+  if ($('btnPanelQrPriv')) $('btnPanelQrPriv').className = 'btn btn-sm ' + (panelQrMode === 'private' ? 'btn-primary' : 'btn-ghost');
+  if ($('tgPanelQrLink')) $('tgPanelQrLink').innerHTML = url ? `<a href="${esc(url)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(url)}</a>` : '';
+  if (url && typeof window.drawQrCode === 'function') window.drawQrCode($('tgPanelQrCanvas'), url, 168);
+}
+if ($('btnPanelQrGrp')) $('btnPanelQrGrp').onclick = () => { panelQrMode = 'group'; renderPanelTgQr(); };
+if ($('btnPanelQrPriv')) $('btnPanelQrPriv').onclick = () => { panelQrMode = 'private'; renderPanelTgQr(); };
+if ($('btnPanelTgQr')) {
+  $('btnPanelTgQr').onclick = async () => {
+    tgMessage('Lisansa özel QR hazırlanıyor…', 'text-soft');
+    const r = await postJson('/api/telegram/qr-pair/start', { telegram_bot_token: $('tgPanelToken').value.trim() });
+    const d = r.data || {};
+    if (!d.ok) { tgMessage(d.error || 'QR hazırlanamadı.', 'red'); return; }
+    panelQrData = d;
+    $('tgPanelQrBox').style.display = 'block';
+    $('tgPanelQrTitle').textContent = `Bu Lisansa Özel Telegram QR (@${d.bot_username})`;
+    renderPanelTgQr();
+    tgMessage('QR hazır! Telefonunuzdan okutup Başlat deyin; otomatik bağlanacak.', 'green');
+    clearInterval(panelQrTimer);
+    panelQrTimer = setInterval(async () => {
+      const pr = await postJson('/api/telegram/qr-pair/poll', { telegram_bot_token: $('tgPanelToken').value.trim() });
+      const pd = pr.data || {};
+      if (pd.paired && pd.chat_id) {
+        clearInterval(panelQrTimer);
+        $('tgPanelChatId').value = pd.chat_id;
+        $('tgPanelQrStatus').innerHTML = `<b style="color:var(--green)">✅ Bağlandı: ${esc(pd.chat_title || pd.chat_id)}</b>`;
+        tgMessage(`QR ile bağlandı: ${pd.chat_title || pd.chat_id}`, 'green');
+        toast('Telegram QR bağlantısı tamamlandı!');
+        loadTelegram();
+      }
+    }, 3000);
+  };
+}
+
 $('btnPanelDiscoverChat').onclick = async () => {
   tgMessage('Sohbetler aranıyor…', 'text-soft');
   const r = await postJson('/api/telegram/discover-chat', { telegram_bot_token: $('tgPanelToken').value.trim() });
@@ -851,462 +1080,31 @@ $('btnCloseApp').onclick = async () => {
   });
 };
 
-/* ==================== ADMIN PANEL AUTH & SUB-TABS ==================== */
+/* ==================== SESSION BADGE (local admin panel removed — managed via Central Hub web panel) ==================== */
 async function refreshAdminSession() {
   const r = await api('/api/auth/me');
   S.session = r.ok && r.data.authenticated ? r.data.session : null;
-  const mustChange = !!(S.session && S.session.must_change_password);
-  const isAdmin = S.session && S.session.role === 'admin' && !mustChange;
-  $('pwChangeCard').style.display = mustChange ? 'block' : 'none';
-  $('adminLoginCard').style.display = (isAdmin || mustChange) ? 'none' : 'block';
-  $('adminWorkspace').style.display = isAdmin ? 'block' : 'none';
-  if (!S.session) loadLoginInitHint();
-  if (S.session) {
-    $('authBadge').className = 'pill pill-green';
-    $('authBadge').innerHTML = `<span class="dot"></span>${esc(S.session.display_name)} (${esc(S.session.role)})`;
-  } else {
-    $('authBadge').className = 'pill';
-    $('authBadge').innerHTML = '<span class="dot"></span>Yerel Konsol';
+  if ($('authBadge')) {
+    if (S.session) {
+      $('authBadge').className = 'pill pill-green';
+      $('authBadge').innerHTML = `<span class="dot"></span>${esc(S.session.display_name)} (${esc(S.session.role)})`;
+    } else {
+      $('authBadge').className = 'pill';
+      $('authBadge').innerHTML = '<span class="dot"></span>Yerel Konsol';
+    }
   }
-  $('rowSession').style.display = S.session ? 'flex' : 'none';
-  $('sessionName').textContent = S.session ? `${S.session.display_name} olarak açık.` : '';
-  if (isAdmin) {
-    $('adminWelcome').textContent = `Hoş geldiniz, ${S.session.display_name} (${S.session.username})`;
-    loadVideoLabSamples();
-    loadLicenses();
-    loadSigningStatus();
-    loadBackups();
-    loadUpdates();
-    loadFleet();
-    loadUsersAndAudit();
-  }
+  if ($('rowSession')) $('rowSession').style.display = S.session ? 'flex' : 'none';
+  if ($('sessionName')) $('sessionName').textContent = S.session ? `${S.session.display_name} olarak açık.` : '';
 }
 
-$('btnAdminLogin').onclick = async () => {
-  $('loginErr').textContent = '';
-  const r = await api('/api/auth/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: $('loginUser').value.trim() || 'admin', password: $('loginPass').value }),
-  });
-  if (!r.ok || !r.data.ok) {
-    $('loginErr').textContent = r.data?.error || 'Giriş başarısız.';
-    return;
-  }
-  $('loginPass').value = '';
-  if (r.data.session.must_change_password) {
-    toast('İlk giriş: lütfen yeni bir şifre belirleyin.');
-  } else if (r.data.session.role !== 'admin') {
-    toast('Personel oturumu açıldı. Yönetici araçları için admin hesabı gerekir.');
-  } else {
-    toast('Oturum açıldı.');
-  }
-  refreshAdminSession();
-};
-$('loginPass').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnAdminLogin').click(); });
-
-async function loadLoginInitHint() {
-  const r = await api('/api/setup/initial-credentials');
-  const c = (r.ok && r.data.credentials) || {};
-  if (!c.admin) { $('loginInitHint').style.display = 'none'; return; }
-  $('loginInitHint').innerHTML = `İlk kurulum yönetici şifresi: <b>${esc(c.admin)}</b> (yalnızca bu bilgisayarda görünür; ilk girişte değiştirilecek)`;
-  $('loginInitHint').style.display = 'block';
-}
-
-$('btnPwChange').onclick = async () => {
-  $('pwErr').textContent = '';
-  if ($('pwNew').value !== $('pwNew2').value) { $('pwErr').textContent = 'Yeni şifreler eşleşmiyor.'; return; }
-  const r = await api('/api/auth/change-password', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ old_password: $('pwOld').value, new_password: $('pwNew').value }),
-  });
-  if (!r.ok || !r.data.ok) { $('pwErr').textContent = r.data?.error || 'Şifre değiştirilemedi.'; return; }
-  ['pwOld', 'pwNew', 'pwNew2'].forEach(id => { $(id).value = ''; });
-  toast('Şifre güncellendi.');
-  refreshAdminSession();
-};
-
-$('btnAdminLogout').onclick = $('btnSessionLogout').onclick = async () => {
-  await api('/api/auth/logout', { method: 'POST' });
-  toast('Oturum kapatıldı.');
-  refreshAdminSession();
-};
-
-document.querySelectorAll('.tab-btn').forEach(b => {
-  b.onclick = () => {
-    document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x === b));
-    document.querySelectorAll('.admin-tab').forEach(p => { p.style.display = p.id === 'atab-' + b.dataset.atab ? 'block' : 'none'; });
+if ($('btnSessionLogout')) {
+  $('btnSessionLogout').onclick = async () => {
+    await api('/api/auth/logout', { method: 'POST' });
+    if (S.cfg.panel_login) { location.reload(); return; }
+    toast('Oturum kapatıldı.');
+    refreshAdminSession();
   };
-});
-
-/* ==================== LICENSE SIGNING KEY (vendor PC only) ==================== */
-async function loadSigningStatus() {
-  const r = await api('/api/admin/licenses/signing-status');
-  if (!r.ok) return;
-  const d = r.data;
-  const pill = $('signingPill');
-  if (d.can_sign) {
-    pill.className = 'pill pill-green';
-    pill.innerHTML = '<span class="dot"></span>Lisans üretilebilir';
-    $('signingStatusText').textContent = d.panel_key_installed
-      ? 'İmza anahtarı bu bilgisayarda yüklü. Lisansları aşağıdan üretebilirsiniz.'
-      : 'İmza anahtarı bu bilgisayarın satıcı klasöründen okunuyor.';
-  } else {
-    pill.className = 'pill pill-amber';
-    pill.innerHTML = '<span class="dot"></span>Lisans üretilemez';
-    $('signingStatusText').textContent = 'Bu bilgisayarda imza anahtarı yok. Lisans üretmek için satıcı anahtarını bir kez yükleyin.';
-  }
-  $('signingImport').style.display = d.can_sign ? 'none' : 'block';
-  $('signingInstalled').style.display = d.panel_key_installed ? 'block' : 'none';
-  $('btnIssueLic').disabled = !d.can_sign;
 }
-
-$('btnInstallSigningKey').onclick = async () => {
-  const key = $('signingKeyInput').value.trim();
-  if (!key) return;
-  const r = await api('/api/admin/licenses/signing-key', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ private_key: key }),
-  });
-  $('signingKeyInput').value = '';
-  if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Anahtar yüklenemedi.'); return; }
-  toast('İmza anahtarı yüklendi.');
-  loadSigningStatus();
-};
-
-$('btnRemoveSigningKey').onclick = async () => {
-  if (!confirm('İmza anahtarı bu bilgisayardan kaldırılsın mı? Yedeğiniz yoksa yeni lisans üretemezsiniz.')) return;
-  await api('/api/admin/licenses/signing-key', { method: 'DELETE' });
-  toast('İmza anahtarı kaldırıldı.');
-  loadSigningStatus();
-};
-
-/* ==================== ADMIN 1: LIVE VIDEO THEFT TEST LAB ==================== */
-async function loadVideoLabSamples() {
-  const r = await api('/api/admin/video-lab/samples');
-  if (!r.ok) return;
-  const cams = await api('/cameras');
-  const camSel = $('vlabCam');
-  if (cams.ok && camSel) {
-    const keep = camSel.value;
-    camSel.innerHTML = '<option value="">Bağımsız test (bölge ve kalibrasyon yok)</option>' +
-      (cams.data.cameras || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)} — canlı ayarlarla</option>`).join('');
-    camSel.value = keep;
-  }
-  const sel = $('vlabSample');
-  sel.innerHTML = '<option value="">— Hazır örnek seçin (isteğe bağlı) —</option>' +
-    (r.data.samples || []).map(s => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join('');
-}
-
-$('vlabCam').onchange = () => {
-  // A live camera brings its own sensitivity; the manual choice only applies to an independent test.
-  $('vlabSens').disabled = !!$('vlabCam').value;
-};
-$('btnVlabStart').onclick = async () => {
-  const f = $('vlabFile').files[0];
-  const sp = $('vlabSample').value;
-  if (!f && !sp) { toast('Lütfen bir video seçin veya örnek video belirleyin.'); return; }
-  const fd = new FormData();
-  if (f) fd.append('file', f);
-  else fd.append('sample_path', sp);
-  fd.append('playback_speed', '1.0');
-  fd.append('sensitivity', $('vlabSens').value);
-  fd.append('camera_name', $('vlabCam').value);
-
-  $('btnVlabStart').disabled = true;
-  $('vlabBadge').className = 'pill pill-cyan'; $('vlabBadge').textContent = 'Başlatılıyor…';
-  try {
-    const r = await api('/api/admin/video-lab/start', { method: 'POST', body: fd });
-    if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Video testi başlatılamadı'); return; }
-    S.vlabJobId = r.data.job.job_id;
-    $('vlabEmpty').style.display = 'none';
-    $('vlabImg').style.display = 'block';
-    $('vlabImg').src = `/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stream?_t=${Date.now()}`;
-    $('btnVlabStop').style.display = 'inline-flex';
-    $('vlabResultBanner').innerHTML = '';
-    $('vlabAlertsGrid').innerHTML = '';
-    pollVlab();
-  } finally {
-    $('btnVlabStart').disabled = false;
-  }
-};
-
-$('btnVlabStop').onclick = async () => {
-  if (!S.vlabJobId) return;
-  await api(`/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/stop`, { method: 'POST' });
-  toast('Video testi durduruldu.');
-};
-
-function pollVlab() {
-  clearInterval(S.vlabTimer);
-  S.vlabTimer = setInterval(async () => {
-    if (!S.vlabJobId) return;
-    const r = await api(`/api/admin/video-lab/${encodeURIComponent(S.vlabJobId)}/status`);
-    if (!r.ok || !r.data.ok) return;
-    const j = r.data.job;
-    $('vlabProgressText').textContent = `${j.filename} • ${j.current_sec}s / ${j.duration_sec}s (Kare ${j.processed_frames}/${j.total_frames}) • %${j.progress_pct}`;
-    $('vlabProgressBar').style.width = `${j.progress_pct}%`;
-
-    if (j.detected_theft) {
-      $('vlabBadge').className = 'pill pill-red';
-      $('vlabBadge').textContent = `HIRSIZLIK TESPİT EDİLDİ (${j.alert_count})`;
-    } else if (j.status === 'running') {
-      $('vlabBadge').className = 'pill pill-cyan';
-      $('vlabBadge').textContent = 'Canlı İzleniyor…';
-    } else {
-      $('vlabBadge').className = 'pill pill-green';
-      $('vlabBadge').textContent = 'Tamamlandı (Normal)';
-    }
-
-    $('vlabTimelineLog').innerHTML = (j.timeline || []).slice(-12).reverse().map(t => `
-      <div style="display:flex;justify-content:space-between;padding:4px 6px;border-bottom:1px solid var(--border);color:${t.alert ? 'var(--red)' : 'var(--text-soft)'}">
-        <span>${t.sec}s • ${esc(t.state)} (${t.persons} kişi)</span>
-        <b>%${t.score_pct}</b>
-      </div>
-    `).join('');
-
-    $('vlabAlertsGrid').innerHTML = (j.alerts || []).map(a => `
-      <div class="alert-item pending">
-        ${a.snapshot_base64 ? `<img src="data:image/jpeg;base64,${a.snapshot_base64}" style="width:100%;height:140px;object-fit:cover;border-radius:8px;margin-bottom:6px">` : ''}
-        <b>Uyarı: ${a.video_sec}. saniye • %${a.confidence}</b> ${levelPill(a)}
-        <div style="font-size:0.8rem;color:var(--muted)">${esc(a.reason)}</div>
-      </div>
-    `).join('');
-
-    if (['completed', 'stopped', 'error'].includes(j.status)) {
-      clearInterval(S.vlabTimer);
-      $('btnVlabStop').style.display = 'none';
-      if (j.status === 'error') {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">Hata: ${esc(j.error)}</div>`;
-      } else if (j.detected_theft) {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-error">SONUÇ: Video içinde <b>${j.alert_count} şüpheli olay</b> tespit edildi (Maksimum skor: %${j.max_conf_seen}).</div>`;
-      } else {
-        $('vlabResultBanner').innerHTML = `<div class="banner banner-ok">SONUÇ: Video tamamlandı. Şüpheli olay uyarısı tetiklenmedi (Maksimum skor: %${j.max_conf_seen}).</div>`;
-      }
-    }
-  }, 550);
-}
-
-/* ==================== ADMIN 2: LICENSE KEY GENERATOR ==================== */
-$('licTier').onchange = () => {
-  const map = { TRL: [14, 2], STD: [365, 4], PRO: [365, 8], ENT: [365, 32], LFT: [36500, 16] };
-  const [d, c] = map[$('licTier').value] || [365, 8];
-  $('licDays').value = d; $('licCams').value = c;
-};
-
-$('btnIssueLic').onclick = async () => {
-  const hwid = $('licHwid').value.trim().toUpperCase();
-  if (hwid && !/^GHOST-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(hwid)) {
-    toast('Cihaz kimliği GHOST-XXXX-XXXX-XXXX biçiminde olmalı.'); return;
-  }
-  if (!hwid && !confirm('Cihaz kimliği girilmedi. Bu anahtar sınırsız sayıda bilgisayarda çalışır. Yine de üretilsin mi?')) return;
-  $('licHwid').value = hwid;
-  const r = await api('/api/admin/licenses/issue', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      customer_name: $('licCust').value.trim() || 'Müşteri',
-      store_name: $('licStore').value.trim() || 'Mağaza 1',
-      tier: $('licTier').value,
-      days: Number($('licDays').value) || 365,
-      max_cameras: Number($('licCams').value) || 8,
-      hwid_bind: $('licHwid').value.trim(),
-      notes: $('licNotes').value.trim(),
-    }),
-  });
-  if (!r.ok || !r.data.ok) { toast(r.data?.error || 'Lisans üretilemedi.'); return; }
-  const lic = r.data.license;
-  S.lastLicKey = lic.license_key;
-  S.lastHandover = lic.handover_text;
-  $('issuedLicKey').textContent = lic.license_key;
-  $('issuedLicBox').style.display = 'block';
-  toast('Lisans anahtarı üretildi.');
-  loadLicenses();
-};
-
-$('btnCopyLicKey').onclick = async () => { await navigator.clipboard.writeText(S.lastLicKey); toast('Anahtar kopyalandı.'); };
-$('btnCopyHandover').onclick = async () => { await navigator.clipboard.writeText(S.lastHandover); toast('Müşteri mesajı kopyalandı.'); };
-
-async function loadLicenses() {
-  const r = await api('/api/admin/licenses');
-  if (!r.ok) return;
-  $('licTableRows').innerHTML = (r.data.licenses || []).map(l => `
-    <tr>
-      <td><b>${esc(l.customer_name)}</b><div style="font-size:0.78rem;color:var(--muted)">${esc(l.store_name)}</div></td>
-      <td><code style="font-size:0.78rem;font-family:var(--mono)" title="${esc(l.license_key)}">${esc(String(l.license_key).slice(0, 27))}…</code>${l.hwid_bound ? `<div style="font-size:0.75rem;color:var(--muted)">${esc(l.hwid_bound)}</div>` : '<div style="font-size:0.75rem;color:var(--amber)">Cihaza kilitli değil</div>'}</td>
-      <td>${esc(l.tier)}, ${l.max_cameras} kamera</td>
-      <td>${esc(fmtYmd(l.expires_ymd))}</td>
-      <td><span class="pill ${l.status === 'active' ? 'pill-green' : 'pill-red'}">${l.status === 'active' ? 'Aktif' : 'İptal'}</span></td>
-      <td>
-        <button class="btn btn-ghost btn-sm" onclick="copyText('${esc(l.license_key)}')">Kopyala</button>
-        ${l.status === 'active' ? `<button class="btn btn-danger btn-sm" onclick="revokeLic('${esc(l.license_id)}')">İptal</button>` : ''}
-      </td>
-    </tr>
-  `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz lisans üretilmedi.</td></tr>';
-}
-async function copyText(t) { await navigator.clipboard.writeText(t); toast('Kopyalandı.'); }
-async function revokeLic(id) { await api(`/api/admin/licenses/${encodeURIComponent(id)}/revoke`, { method: 'POST' }); toast('Lisans iptal edildi.'); loadLicenses(); }
-$('btnRefreshLics').onclick = loadLicenses;
-
-/* ==================== ADMIN 3: BACKUP & RESTORE ==================== */
-async function loadBackups() {
-  const r = await api('/api/admin/backups');
-  if (!r.ok) return;
-  $('backupListBox').innerHTML = (r.data.backups || []).slice(0, 8).map(b => `
-    <div style="display:flex;justify-content:space-between;padding:6px 10px;background:#0c1428;border:1px solid var(--border);border-radius:8px;margin-bottom:5px;font-size:0.84rem">
-      <span>${esc(b.filename)}</span>
-      <span style="color:var(--muted)">${b.size_kb} KB • ${esc(b.modified_utc)}</span>
-    </div>
-  `).join('') || '<div style="color:var(--muted);font-size:0.84rem">Henüz yedek alınmadı.</div>';
-}
-
-$('btnCreateBackup').onclick = async () => {
-  const inc = $('bakIncludeMedia').checked ? 'true' : 'false';
-  const r = await fetch(`/api/admin/backups/create?include_media=${inc}`, { method: 'POST' });
-  if (!r.ok) { toast('Yedek oluşturulamadı.'); return; }
-  const blob = await r.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = `ghost_backup_${Date.now()}.zip`; a.click();
-  URL.revokeObjectURL(url);
-  toast('Yedek indirildi.');
-  loadBackups();
-};
-
-$('btnTrainingPackage').onclick = async () => {
-  const r = await fetch('/api/admin/training-package');
-  if (!r.ok) { toast('Eğitim paketi hazırlanamadı.'); return; }
-  const name = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/);
-  const url = URL.createObjectURL(await r.blob());
-  const a = document.createElement('a');
-  a.href = url; a.download = name ? name[1] : 'ghost_egitim_paketi.zip'; a.click();
-  URL.revokeObjectURL(url);
-  toast('Eğitim paketi indirildi.');
-};
-
-$('btnRestoreBackup').onclick = async () => {
-  const f = $('restoreFile').files[0];
-  if (!f) { toast('Lütfen bir .zip yedek dosyası seçin.'); return; }
-  const fd = new FormData();
-  fd.append('file', f);
-  const r = await api('/api/admin/backups/restore', { method: 'POST', body: fd });
-  const d = r.data || {};
-  $('restoreResultBox').innerHTML = d.ok
-    ? `<div class="banner banner-ok">Geri yükleme doğrulandı: ${d.restored_count} dosya geri yüklendi (Veritabanı vaka sayısı: ${d.post_restore_verification?.alerts_count ?? 0}). Önceki güvenlik yedeği: ${esc(d.safety_backup)}</div>`
-    : `<div class="banner banner-error">Geri yükleme başarısız: ${esc(d.error || 'Bilinmeyen hata')}</div>`;
-  loadBackups();
-};
-
-/* ==================== ADMIN 4: UPDATES & ROLLBACK ==================== */
-async function loadUpdates() {
-  const r = await api('/api/admin/updates/status');
-  if (!r.ok) return;
-  const u = r.data.updates || {};
-  $('updKpis').innerHTML = `
-    <div class="kpi"><div class="kpi-label">Uygulama Sürümü</div><div class="kpi-val">v${esc(u.current_version)}</div><div class="kpi-hint">Ayar Şeması: v${u.config_schema_version}</div></div>
-    <div class="kpi"><div class="kpi-label">Model Manifest</div><div class="kpi-val">${esc(u.model_manifest_version)}</div><div class="kpi-hint">Son kontrol: ${esc(u.last_update_utc || '—')}</div></div>
-    <div class="kpi"><div class="kpi-label">Durum</div><div class="kpi-val" style="font-size:1rem">${esc(u.last_status || 'Güncel')}</div></div>
-  `;
-  $('updSnapRows').innerHTML = (u.snapshots || []).map(s => `
-    <tr>
-      <td><code>${esc(s.snapshot_id)}</code></td>
-      <td>${esc(s.created_utc)}</td>
-      <td>v${esc(s.app_version)}</td>
-      <td>v${s.config_schema_version}</td>
-      <td>${Object.keys(s.files || {}).length} dosya</td>
-      <td><button class="btn btn-warn btn-sm" onclick="rollbackUpdate('${esc(s.snapshot_id)}')">Bu Sürüme Dön</button></td>
-    </tr>
-  `).join('') || '<tr><td colspan="6" style="color:var(--muted)">Henüz anlık görüntü yok.</td></tr>';
-}
-$('btnTakeSnap').onclick = async () => { await api('/api/admin/updates/snapshot', { method: 'POST' }); toast('Çalışan sürüm anlık görüntüsü alındı.'); loadUpdates(); };
-async function rollbackUpdate(sid) {
-  const r = await api('/api/admin/updates/rollback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshot_id: sid }) });
-  toast(r.ok ? 'Önceki sürüme dönüldü.' : (r.data?.error || 'Geri alma başarısız'));
-  loadUpdates();
-}
-
-/* ==================== ADMIN 5: MULTI-STORE FLEET ==================== */
-async function loadFleet() {
-  const r = await api('/api/admin/fleet/stores');
-  if (!r.ok) return;
-  $('fleetRows').innerHTML = (r.data.stores || []).map(s => `
-    <tr>
-      <td><b>${esc(s.store_name)}</b> ${s.is_local ? '<span class="pill pill-cyan">Bu PC</span>' : ''}<div style="font-size:0.78rem;color:var(--muted)">${esc(s.store_id)} • ${esc(s.location || '')}</div></td>
-      <td><span class="pill ${s.status === 'online' ? 'pill-green' : (s.status === 'degraded' ? 'pill-amber' : 'pill-red')}">${esc(s.status)}</span></td>
-      <td>v${esc(s.version)}</td>
-      <td>${s.cameras_online}/${s.cameras_total}</td>
-      <td>${s.analyze_fps} FPS</td>
-      <td><span class="pill pill-green">Yalnız Yerel (KVKK)</span></td>
-      <td>
-        <select id="flSens_${esc(s.store_id)}" style="width:auto;padding:5px">
-          <option value="low">Düşük</option><option value="medium" selected>Orta</option><option value="high">Yüksek</option>
-        </select>
-        <button class="btn btn-primary btn-sm" onclick="pushFleetCfg('${esc(s.store_id)}')">Gönder</button>
-      </td>
-    </tr>
-  `).join('') || '<tr><td colspan="7" style="color:var(--muted)">Kayıtlı mağaza yok.</td></tr>';
-}
-$('btnAddFleetStore').onclick = async () => {
-  const r = await api('/api/admin/fleet/stores', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ store_id: $('flStoreId').value.trim(), store_name: $('flStoreName').value.trim(), location: $('flLocation').value.trim() }),
-  });
-  if (r.ok) {
-    $('flStoreId').value = ''; $('flStoreName').value = '';
-    const tok = r.data?.store?.fleet_token || '';
-    if (tok) {
-      // Shown once: the remote store enters this as "heartbeat_token" in its settings.
-      window.prompt('Mağaza eklendi. Bu Filo Anahtarını uzak mağazanın ayarlarına (heartbeat_token) girin. Bir daha gösterilmeyecek:', tok);
-    } else {
-      toast('Mağaza filoya eklendi.');
-    }
-    loadFleet();
-  }
-  else toast(r.data?.error || 'Eklenemedi.');
-};
-async function pushFleetCfg(sid) {
-  const tier = document.getElementById('flSens_' + sid)?.value || 'medium';
-  const r = await api(`/api/admin/fleet/stores/${encodeURIComponent(sid)}/config`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ patch: { sensitivity_tier: tier } }),
-  });
-  if (r.ok) { toast(`Mağaza ayarı kuyruğa alındı (rev ${r.data.desired_config_rev}).`); loadFleet(); }
-}
-$('btnRefreshFleet').onclick = loadFleet;
-
-/* ==================== ADMIN 6: USERS & AUDIT LOG ==================== */
-async function loadUsersAndAudit() {
-  const [ur, ar] = await Promise.all([api('/api/admin/users'), api('/api/admin/audit?limit=120')]);
-  if (ur.ok) {
-    $('usersRows').innerHTML = (ur.data.users || []).map(u => `
-      <tr>
-        <td><b>${esc(u.username)}</b></td>
-        <td>${esc(u.display_name)}</td>
-        <td><span class="pill ${u.role === 'admin' ? 'pill-red' : 'pill-cyan'}">${esc(u.role)}</span></td>
-        <td>${u.active ? 'Aktif' : 'Pasif'}</td>
-        <td>${u.username !== 'admin' ? `<button class="btn btn-ghost btn-sm" onclick="delUser('${esc(u.username)}')">Sil</button>` : '—'}</td>
-      </tr>
-    `).join('');
-  }
-  if (ar.ok) {
-    $('auditRows').innerHTML = (ar.data.entries || []).map(a => `
-      <tr>
-        <td style="white-space:nowrap;font-size:0.8rem">${esc(a.utc)}</td>
-        <td><b>${esc(a.actor)}</b> <span style="color:var(--muted)">(${esc(a.role)})</span></td>
-        <td><code>${esc(a.action)}</code></td>
-        <td>${esc(a.summary)}</td>
-      </tr>
-    `).join('') || '<tr><td colspan="4" style="color:var(--muted)">Henüz işlem kaydı yok.</td></tr>';
-  }
-}
-$('btnSaveUser').onclick = async () => {
-  const r = await api('/api/admin/users', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: $('uName').value.trim(), display_name: $('uDisplay').value.trim(), role: $('uRole').value, password: $('uPass').value || null }),
-  });
-  if (r.ok) { $('uName').value = ''; $('uDisplay').value = ''; $('uPass').value = ''; toast('Kullanıcı kaydedildi.'); loadUsersAndAudit(); }
-  else toast(r.data?.error || 'Kaydedilemedi.');
-};
-async function delUser(u) { await api(`/api/admin/users/${encodeURIComponent(u)}`, { method: 'DELETE' }); loadUsersAndAudit(); }
-$('btnRefreshAudit').onclick = loadUsersAndAudit;
 
 /* ==================== LIVE WEBSOCKET & BOOT ==================== */
 function connectWS() {
@@ -1332,6 +1130,8 @@ function connectWS() {
       if (msg.data.level !== 'suspect') toast(`${msg.data.camera_name}: ${msg.data.reason}`);
     } else if (msg.type === 'devices') {
       loadTelegram();
+    } else if (msg.type === 'alert_deleted') {
+      forgetAlert(msg.id);
     } else if (msg.type === 'claim' || msg.type === 'feedback' || msg.type === 'video_ready') {
       loadIncidents().then(renderLiveAlerts);
     }
@@ -1357,10 +1157,18 @@ function updateStats(st) {
   $('clipAiPill').style.display = st.clip_ai === 'watching' ? 'inline-flex' : 'none';
   $('clipAiNow').textContent = CLIP_AI_TEXT[st.clip_ai] || '';
   if (st.version) $('sbVersion').textContent = `Sürüm ${st.version}`;
-  $('fpsPill').textContent = st.too_slow
-    ? 'Bilgisayar yetişemiyor, hırsızlık kaçabilir. Açık oyunu ya da ağır programı kapatın.'
-    : `Görüntü ${Math.round(st.fps ?? 0)} kare/sn, yapay zekâ saniyede ${Math.round(st.analyze_fps ?? 0)} kez bakıyor`;
-  $('fpsPill').style.color = st.too_slow ? 'var(--amber)' : '';
+  if (S.running !== st.running) {
+    if (S.running !== undefined) loadLicenseBanner();  // the reason is mostly the licence
+    S.running = st.running;
+    renderLiveAlerts();
+  }
+  const slow = st.running && st.too_slow;  // once stopped, the numbers of the last second stay as they were
+  $('fpsPill').textContent = st.running === false
+    ? 'Kameralar şu an izlenmiyor.'
+    : slow
+      ? 'Bilgisayar yetişemiyor, hırsızlık kaçabilir. Açık oyunu ya da ağır programı kapatın.'
+      : `Görüntü ${Math.round(st.fps ?? 0)} kare/sn, yapay zekâ saniyede ${Math.round(st.analyze_fps ?? 0)} kez bakıyor`;
+  $('fpsPill').style.color = slow ? 'var(--amber)' : '';
   if ($('lowLightPill')) {
     $('lowLightPill').style.display = st.low_light_active ? 'inline-flex' : 'none';
   }
@@ -1368,7 +1176,7 @@ function updateStats(st) {
     const prevKey = S.cameras.map(c => c.name + c.connected).join('|');
     const nextKey = st.camera_statuses.map(c => c.name + c.connected).join('|');
     S.cameras = st.camera_statuses;
-    if (prevKey !== nextKey) renderCamButtons();
+    if (prevKey !== nextKey) { renderCamButtons(); if ($('sec-health').classList.contains('active')) loadTrials(); }
     const names = S.cameras.map(c => c.name).join('|');
     if (names !== S.camNames) {
       S.camNames = names;
@@ -1389,7 +1197,12 @@ async function loadLicenseBanner() {
   const until = d.expires_ymd === '20991231' ? 'süresiz' : `${fmtYmd(d.expires_ymd)} tarihine kadar`;
   $('licState').textContent = d.active && d.expires_ymd ? `${d.edition || 'Etkin'}, ${until}${d.max_cameras ? `, en fazla ${d.max_cameras} kamera` : ''}.` : (d.active ? 'Etkin.' : 'Etkin lisans yok.');
   let html = '';
-  if (!d.active && d.reason === 'expired') {
+  const again = '<button class="btn btn-sm" onclick="askLicence(this)">Yeniden kontrol et</button>';
+  if (d.revoked === 'closed') {
+    html = `<div class="banner banner-error"><span>Satıcınız bu lisansı iptal etti. Analiz durduruldu. Bir yanlışlık varsa satıcınızla görüşün, düzeltilince yeniden kontrol edin.</span><span class="set-ctl">${again}<a class="btn btn-sm" href="/setup">Lisans gir</a></span></div>`;
+  } else if (d.active && d.revoked === 'soon') {
+    html = `<div class="banner banner-warn"><span>Satıcınız bu lisansı iptal etti. Analiz bir gün içinde duracak. Bir yanlışlık varsa hemen satıcınızla görüşün.</span>${again}</div>`;
+  } else if (!d.active && d.reason === 'expired') {
     html = `<div class="banner banner-error"><span>Lisans süresi ${fmtYmd(d.expires_ymd)} tarihinde doldu. Analiz durduruldu. Yeni lisans anahtarını kurulum sihirbazından girin.</span><a class="btn btn-sm" href="/setup">Lisans gir</a></div>`;
   } else if (!d.active) {
     html = '<div class="banner banner-error"><span>Etkin lisans yok. Analiz çalışmıyor.</span><a class="btn btn-sm" href="/setup">Lisans gir</a></div>';
@@ -1398,6 +1211,13 @@ async function loadLicenseBanner() {
   }
   box.innerHTML = html;
   box.style.display = html ? 'block' : 'none';
+}
+async function askLicence(btn) {
+  btn.disabled = true;
+  const r = await api('/api/billing/sync', { method: 'POST' });
+  toast(!r.data?.ok ? r.data?.error || 'Satıcıya sorulamadı.' : r.data.revoked ? 'Satıcınızda lisans hâlâ iptal edilmiş görünüyor.' : 'Lisansınız geçerli.');
+  btn.disabled = false;
+  loadLicenseBanner();
 }
 function fmtYmd(v) { v = String(v || ''); return v.length === 8 ? `${v.slice(6, 8)}.${v.slice(4, 6)}.${v.slice(0, 4)}` : v; }
 

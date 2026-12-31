@@ -3,9 +3,10 @@
 Supports managing multiple Ghost Detection Pro store installations from one screen:
   - Registers stores and ingests lightweight heartbeat status (version, model version,
     online cameras, FPS, CPU/RAM/disk, daily alert counts).
-  - Never transports live video streams or raw CCTV footage to the central hub (KVKK compliant).
+  - Never transports live video streams or raw CCTV footage to the central hub, and what leaves a store
+    (second check, copies of videos) is not in ALLOWED_STORE_CONFIG_KEYS: only the store itself decides that.
   - Lets an administrator set store-specific configuration overrides (sensitivity tier,
-    performance profile, retention hours, cooldown, face-crop flag) with traceable revision numbers
+    performance profile, retention hours, cooldown) with traceable revision numbers
     that remote stores fetch on heartbeat.
 """
 
@@ -28,7 +29,6 @@ ALLOWED_STORE_CONFIG_KEYS = (
     "performance_profile",
     "retention_hours",
     "cooldown_seconds",
-    "save_face_crops",
     "fall_detection_enabled",
     "focus_zoom_enabled",
 )

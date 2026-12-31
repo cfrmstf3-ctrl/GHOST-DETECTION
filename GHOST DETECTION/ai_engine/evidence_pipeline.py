@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from detector_models import KP_L_EAR, KP_L_EYE, KP_NOSE, KP_R_EAR, KP_R_EYE
+from detector_models import KP_L_EAR, KP_L_EYE, KP_L_HIP, KP_L_SHOULDER, KP_NOSE, KP_R_EAR, KP_R_EYE, KP_R_HIP, KP_R_SHOULDER
 
 
 def _is_polygon(v: Any) -> bool:
@@ -152,82 +152,18 @@ def compose_slot_views(slots: List[Any], placeholder_fn: Callable[[str], np.ndar
     return grid
 
 
-def load_yunet_detector(models_dir: Path, logger: Any = None) -> Any:
+def load_yunet_detector(models_dir: Path, logger: Any = None, least: float = 0.6) -> Any:
     if not hasattr(cv2, "FaceDetectorYN"):
         return None
     path = models_dir / "face_detection_yunet_2023mar.onnx"
     if not path.is_file():
         return None
     try:
-        return cv2.FaceDetectorYN.create(str(path), "", (320, 320), 0.6, 0.3, 5000)
+        return cv2.FaceDetectorYN.create(str(path), "", (320, 320), least, 0.3, 5000)
     except (cv2.error, OSError) as exc:
         if logger is not None:
             logger.warning("YuNet yuz tespit modeli yuklenemedi: %s", exc)
         return None
-
-
-def extract_face_crop_safe(
-    body_crop: np.ndarray,
-    infer_pose_fn: Callable[[np.ndarray], Optional[Tuple[np.ndarray, np.ndarray]]],
-    kp_ok_fn: Callable[[np.ndarray, np.ndarray, int, float], bool],
-    yunet: Any = None,
-    face_cascade: Any = None,
-) -> np.ndarray:
-    bh, bw = body_crop.shape[:2]
-    got = infer_pose_fn(body_crop)
-    if got is not None:
-        kps, confs = got
-        pts = []
-        for idx in (KP_NOSE, KP_L_EYE, KP_R_EYE, KP_L_EAR, KP_R_EAR):
-            if kp_ok_fn(kps, confs, idx, 0.35):
-                pts.append((float(kps[idx][0]), float(kps[idx][1])))
-        if len(pts) >= 2:
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            span_x = max(24.0, max(xs) - min(xs))
-            span_y = max(24.0, max(ys) - min(ys))
-            pad_x = span_x * 0.55
-            pad_y = span_y * 0.90
-            x1 = int(max(0, min(xs) - pad_x))
-            y1 = int(max(0, min(ys) - pad_y))
-            x2 = int(min(bw, max(xs) + pad_x))
-            y2 = int(min(bh, max(ys) + pad_y * 1.2))
-            crop = body_crop[y1:y2, x1:x2]
-            if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
-                return crop
-    upper_h = max(32, int(bh * 0.45))
-    upper = body_crop[0:upper_h, 0:bw]
-    if yunet is not None and bw >= 20 and bh >= 20:
-        try:
-            yunet.setInputSize((bw, bh))
-            _, faces = yunet.detect(body_crop)
-            if faces is not None and len(faces) > 0:
-                fx, fy, fw, fh = max(faces, key=lambda f: float(f[14]) if len(f) > 14 else float(f[2] * f[3]))[:4]
-                pad_x, pad_y = int(fw * 0.25), int(fh * 0.25)
-                x1, y1 = max(0, int(fx) - pad_x), max(0, int(fy) - pad_y)
-                x2, y2 = min(bw, int(fx + fw) + pad_x), min(bh, int(fy + fh) + pad_y)
-                crop = body_crop[y1:y2, x1:x2]
-                if crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
-                    return crop
-        except (cv2.error, ValueError):
-            pass
-    try:
-        if face_cascade is not None and not face_cascade.empty():
-            gray = cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY)
-            faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(28, 28))
-            if len(faces) > 0:
-                fx, fy, fw, fh = max(faces, key=lambda f: f[2] * f[3])
-                x1, y1 = max(0, fx - int(fw * 0.35)), max(0, fy - int(fh * 0.35))
-                x2, y2 = min(bw, fx + fw + int(fw * 0.35)), min(upper_h, fy + fh + int(fh * 0.35))
-                crop = upper[y1:y2, x1:x2]
-                if crop.size > 0:
-                    return crop
-    except (cv2.error, ValueError):
-        pass
-    cx1, cx2 = int(bw * 0.15), int(bw * 0.85)
-    head_h = max(32, int(bh * 0.38))
-    fb = body_crop[0:head_h, cx1:cx2]
-    return fb if fb.size > 0 else upper
 
 
 def build_signal_timeline(
@@ -244,7 +180,7 @@ def build_signal_timeline(
     events: List[Dict[str, Any]] = []
     if float(f.get("yolo_shop", 0.0)) > 0:
         events.append({
-            "signal": "Hırsızlık Görsel Modeli",
+            "signal": "Gizleme Görsel Modeli",
             "key": "yolo_shop",
             "score": round(float(f["yolo_shop"]) * 100.0, 1),
             "detail": "Kişi kırpıntısında şüpheli gizleme paterni saptandı.",
@@ -288,7 +224,7 @@ def build_signal_timeline(
         "signal": "Uyarı Kararı",
         "key": "final_decision",
         "score": round(float(confidence) * 100.0, 1),
-        "detail": reason or "Ürün bedene alındı. Çıkışta kontrol edin.",
+        "detail": reason or "Ürün gizlenmiş olabilir. Videoyu izleyin.",
         "timestamp": ts_str,
     })
     return events
@@ -347,6 +283,75 @@ def estimate_head_box_pixels(
     if hx2 - hx1 < 6 or hy2 - hy1 < 6:
         return None
     return (hx1, hy1, hx2, hy2)
+
+
+def head_box(
+    bbox: Tuple[float, float, float, float],
+    kps: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+) -> Tuple[int, int, int, int]:
+    """Where somebody's head is, with a margin, in the pixels of `bbox`: for pictures that leave this computer.
+
+    How big it is follows from the shoulders and the torso as well: from the side or from above few points of a head are
+    in view, and those alone gave a box that left the chin out."""
+    x1, y1, x2, y2 = (float(v) for v in bbox)
+    w, h = max(1.0, x2 - x1), max(1.0, y2 - y1)
+
+    def points(which: Tuple[int, ...], least: float) -> List[np.ndarray]:
+        return [
+            np.asarray(kps[i][:2], dtype=np.float64)
+            for i in which
+            if kps is not None and i < len(kps) and (confs is None or float(confs[i]) >= least) and float(kps[i][0]) + float(kps[i][1]) > 1.0
+        ]
+
+    head = points((KP_NOSE, KP_L_EYE, KP_R_EYE, KP_L_EAR, KP_R_EAR), 0.12)
+    shoulders, hips = points((KP_L_SHOULDER, KP_R_SHOULDER), 0.30), points((KP_L_HIP, KP_R_HIP), 0.30)
+    # Where no head is seen: the top of the box, but no hands that hold something in front of the chest
+    ends = y1 + 0.28 * h
+    if shoulders:
+        ends = min(ends, float(np.mean(shoulders, axis=0)[1]))
+    elif kps is not None and y1 <= 0.02 * h:  # cut off by the picture's edge below the shoulders
+        ends = y1 + 0.12 * h
+    band = (x1 + 0.08 * w, y1 - 0.03 * h, x2 - 0.08 * w, ends)
+    if not head:
+        return tuple(int(round(v)) for v in band)
+    low, high = np.min(head, axis=0), np.max(head, axis=0)
+    half = max(0.95 * (high[0] - low[0]), 1.15 * (high[1] - low[1]), 0.08 * h, 0.14 * w, 8.0)
+    if len(shoulders) == 2:
+        half = max(half, 0.42 * float(np.hypot(*(shoulders[0] - shoulders[1]))))
+    if shoulders and hips:
+        half = max(half, 0.30 * float(np.hypot(*(np.mean(shoulders, axis=0) - np.mean(hips, axis=0)))))
+    cx, cy = 0.5 * (low + high)
+    box = (cx - half, cy - 1.25 * half, cx + half, cy + 1.25 * half)
+    if not points((KP_NOSE, KP_L_EYE, KP_R_EYE, KP_L_EAR, KP_R_EAR), 0.35):  # guessed: the top of the box as well
+        box = (min(box[0], band[0]), min(box[1], band[1]), max(box[2], band[2]), max(box[3], band[3]))
+    return tuple(int(round(v)) for v in box)
+
+
+def heads_in(
+    heads: List[Tuple[int, int, int, int]], crop: Tuple[int, int, int, int], size: Tuple[int, int]
+) -> List[Tuple[int, int, int, int]]:
+    """The heads that can be seen in a part of the picture (`crop`: its corners), in the pixels of that part resized to `size`
+    (height, width)."""
+    x1, y1, x2, y2 = crop
+    sx, sy = size[1] / float(max(1, x2 - x1)), size[0] / float(max(1, y2 - y1))
+    return [
+        (int((a - x1) * sx), int((b - y1) * sy), int(math.ceil((c - x1) * sx)), int(math.ceil((d - y1) * sy)))
+        for a, b, c, d in heads
+        if a < x2 and c > x1 and b < y2 and d > y1
+    ]
+
+
+def hide_heads(img: np.ndarray, heads: List[Tuple[int, int, int, int]]) -> np.ndarray:
+    """A copy of `img` in which nobody can be recognised by the head: at most 8 x 8 patches of colour are left of each."""
+    out = img.copy()
+    h, w = img.shape[:2]
+    for x1, y1, x2, y2 in heads:
+        x1, y1, x2, y2 = max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2))
+        if x2 - x1 >= 2 and y2 - y1 >= 2:
+            patches = cv2.resize(out[y1:y2, x1:x2], (min(8, x2 - x1), min(8, y2 - y1)), interpolation=cv2.INTER_AREA)
+            out[y1:y2, x1:x2] = cv2.resize(patches, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR)
+    return out
 
 
 def blur_faces_for_kvkk(
@@ -608,6 +613,14 @@ def _load_video_face_detectors() -> Tuple[Any, Any, Any]:
         except Exception:
             pass
     return yunet, haar_front, haar_profile
+
+
+def heads_of_everybody(
+    frame: np.ndarray, person_paths: Optional[List[List[Tuple[float, Tuple[float, float, float, float]]]]], ts: float
+) -> List[Tuple[int, int, int, int]]:
+    """The heads in one picture taken at `ts`: of all people who were being followed, and any other face that can be found."""
+    fh, fw = frame.shape[:2]
+    return _interpolate_person_heads_at(person_paths, ts, fw, fh) + _detect_faces_fast(frame, *_load_video_face_detectors())
 
 
 def compute_dynamic_kvkk_head_boxes(

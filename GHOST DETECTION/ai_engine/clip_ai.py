@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.request
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
@@ -361,6 +361,7 @@ class Check:
     wait: float = WAIT_SEC
     sure_only: bool = False  # the rules would not tell anybody: it takes an AI that is sure
     hands: Optional[str] = None  # ... and what the hands held (`hand_state.Hands.say`)
+    kept: List[Picture] = field(default_factory=list)  # since the alert, if it waited for the cloud AI before: the camera forgets
 
 
 class ClipChecks:
@@ -442,7 +443,8 @@ class ClipChecks:
         done = []
         for check in list(self.waiting):
             if check.after is None and now - check.at >= AFTER_SEC:
-                check.after = [p for p in check.camera.snapshot_ring_buffer_after(check.at) if p[0] <= check.at + AFTER_SEC + 0.2]
+                later = check.camera.snapshot_ring_buffer_after(check.kept[-1][0] if check.kept else check.at)
+                check.after = [p for p in [*check.kept, *later] if p[0] <= check.at + AFTER_SEC + 0.2]
                 check.box = around([box for ts, box in list(check.person.path) if -BEFORE_SEC <= ts - check.at <= AFTER_SEC])
                 with self._change:
                     self._todo.append(check)

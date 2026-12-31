@@ -14,6 +14,7 @@ Features:
 
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import re
@@ -41,6 +42,7 @@ _GP2_KEY_RE = re.compile(
     r"^GP2-(TRL|STD|PRO|ENT|LFT)-(\d{8})-(\d{2})C-([A-F0-9]{6})-([A-Z2-7]{100,110})$"
 )
 GP2_BILLING_PUBLIC_KEY_HEX = "4844d71485782ee3c0eb02edfb9ae5301ec8c624894dd185481d079c167f40b9"
+REVOKED_REFUSAL = "Satıcınız bu lisansı iptal etti. Başka bir anahtar girin ya da satıcınızla görüşün."
 
 
 def _license_payload(tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bytes:
@@ -60,23 +62,39 @@ def _verify_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id:
     return vendor_signing.verify_bytes(_license_payload(tier, expiry_ymd, max_cams, lic_id, hwid_bind), sig)
 
 
-def _verify_gp2_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bool:
-    try:
-        sig = vendor_signing.b32decode(sig_b32)
-    except ValueError:
-        return False
-    payload = _gp2_payload(tier, expiry_ymd, max_cams, lic_id, hwid_bind)
-    if vendor_signing.verify_bytes(payload, sig):
+def _signed_by_seller(message: bytes, sig: bytes) -> bool:
+    """With the vendor's own key or with the one of the website, which gives out the licences that are bought there."""
+    if vendor_signing.verify_bytes(message, sig):
         return True
     try:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
         pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(GP2_BILLING_PUBLIC_KEY_HEX))
-        pub.verify(sig, payload)
+        pub.verify(sig, message)
         return True
     except (InvalidSignature, ValueError):
         return False
+
+
+def _verify_gp2_sig(sig_b32: str, tier: str, expiry_ymd: str, max_cams: int, lic_id: str, hwid_bind: str = "") -> bool:
+    try:
+        sig = vendor_signing.b32decode(sig_b32)
+    except ValueError:
+        return False
+    return _signed_by_seller(_gp2_payload(tier, expiry_ymd, max_cams, lic_id, hwid_bind), sig)
+
+
+def licence_answer(answer: Dict[str, Any], license_id: str, hwid: str, question: str) -> str:
+    """What the seller's website says of a licence: "active", "revoked" or "renewed". Empty unless the seller has signed it for
+    this licence, this computer and this question (a random number): a network can answer anything, and the name of a website
+    can pass to somebody else. The other side is `signAnswer` in docs/api/_lib/license.js."""
+    status = str(answer.get("status") or "")
+    try:
+        sig = base64.b64decode(str(answer.get("signature") or ""))
+    except ValueError:
+        return ""
+    return status if _signed_by_seller(f"GHOST-LICENCE-1|{status}|{license_id}|{hwid}|{question}".encode("utf-8"), sig) else ""
 
 
 def generate_signed_license_key(
@@ -175,8 +193,17 @@ def verify_signed_license_key(key: str, hwid: str = "") -> Dict[str, Any]:
     return {"ok": False, "error": "Lisans anahtarı geçersiz. Satıcıdan imzalı (GP-PRO-...) bir anahtar isteyin."}
 
 
+def revocation(cfg: Dict[str, Any], license_id: str = "") -> str:
+    """Whether the seller has revoked this licence, for example after a refund: "" no, "soon" the answer was so once, "closed" it
+    was so again a day later (`ask_about_licence` in routers/billing_router.py). Another licence is not touched by it."""
+    number = license_id or str(cfg.get("license_id") or "")
+    if not number or cfg.get("license_revoked_id") != number:
+        return ""
+    return "closed" if cfg.get("license_revoked") else "soon"
+
+
 def evaluate_license_state(cfg: Dict[str, Any], today: Optional[datetime] = None) -> Dict[str, Any]:
-    """Runtime license check from the activated config (expiry + camera limit)."""
+    """Runtime license check from the activated config (revoked by the seller, expiry, camera limit)."""
     now = today or datetime.now(timezone.utc)
     exp = str(cfg.get("license_expires_ymd") or "")
     edition = str(cfg.get("license_edition") or "")
@@ -185,7 +212,10 @@ def evaluate_license_state(cfg: Dict[str, Any], today: Optional[datetime] = None
         "tier": str(cfg.get("license_tier") or ""),
         "max_cameras": int(cfg.get("license_max_cameras") or 0),
         "expires_ymd": exp,
+        "revoked": revocation(cfg),
     }
+    if base["revoked"] == "closed":
+        return {**base, "active": False, "reason": "revoked", "days_left": 0}
     if not exp:
         if edition:
             # Activated before expiry tracking existed -> keep working (grandfathered).

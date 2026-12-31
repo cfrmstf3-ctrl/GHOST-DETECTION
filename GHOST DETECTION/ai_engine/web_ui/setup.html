@@ -26,7 +26,8 @@
       <div class="wiz-step" id="st2Btn"><span class="step-num">2</span>Yönetici şifresi</div>
       <div class="wiz-step" id="st3Btn"><span class="step-num">3</span>Kameralar</div>
       <div class="wiz-step" id="st4Btn"><span class="step-num">4</span>Bölgeler (isteğe bağlı)</div>
-      <div class="wiz-step" id="st5Btn"><span class="step-num">5</span>Personel telefonları</div>
+      <div class="wiz-step" id="st5Btn"><span class="step-num">5</span>Gizlilik (KVKK)</div>
+      <div class="wiz-step" id="st6Btn"><span class="step-num">6</span>Personel telefonları</div>
     </nav>
 
     <!-- 1. Mağaza ve lisans -->
@@ -76,7 +77,7 @@
     <section class="card" id="step2" style="display:none">
       <h2 class="card-title">Yönetici şifresi</h2>
       <div id="pwPending">
-        <div class="card-sub" style="margin-bottom:16px">Yönetim ekranı, lisans ve kullanıcı işlemleri bu şifreyle korunur. En az 10 karakter; harf ve rakam veya sembol içermeli.</div>
+        <div class="card-sub" style="margin-bottom:16px">Kamera görüntüleri, ayarlar ve kullanıcı işlemleri bu şifreyle korunur. En az 10 karakter; harf ve rakam veya sembol içermeli.</div>
         <div class="grid-2">
           <div class="field"><label for="wAdminPw">Yönetici şifresi</label><input class="input" id="wAdminPw" type="password" autocomplete="new-password"></div>
           <div class="field"><label for="wAdminPw2">Yönetici şifresi (tekrar)</label><input class="input" id="wAdminPw2" type="password" autocomplete="new-password"></div>
@@ -84,8 +85,12 @@
         <div class="field">
           <label for="wStaffPw">Personel şifresi (isteğe bağlı)</label>
           <input class="input" id="wStaffPw" type="password" autocomplete="new-password">
-          <span class="hint">"personel" hesabı canlı izleme ve uyarı yanıtlama içindir. Boş bırakırsanız ilk girişte belirlenir.</span>
+          <span class="hint">"personel" hesabı yalnız kasa ekranını açar: uyarıları görür ve yanıtlar, ayarları değiştiremez. Boş bırakırsanız sonra Yönetim sayfasından verebilirsiniz.</span>
         </div>
+        <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer">
+          <input type="checkbox" id="wPanelLogin" checked style="margin-top:4px">
+          <span>Panel bu bilgisayarda açılırken de şifre sorulsun (önerilir)<span class="card-sub" style="display:block">Kamera kayıtlarını yalnız yetkili kişiler görebilmeli (KVKK). Program şifre girilmese de çalışır ve uyarı gönderir.</span></span>
+        </label>
       </div>
       <div id="pwDone" style="display:none">
         <div class="banner banner-ok" style="margin:12px 0 0"><span>Yönetici şifresi belirlenmiş. Değiştirmek için Yönetim ekranını kullanın.</span></div>
@@ -146,6 +151,7 @@
         <button type="button" class="choice" data-zone-kind="shelf" role="radio" aria-checked="false">Raf (Özel Odak)<small>İsteğe bağlı</small></button>
         <button type="button" class="choice" data-zone-kind="cashier" role="radio" aria-checked="false">Kasa<small>Görüyorsa</small></button>
         <button type="button" class="choice" data-zone-kind="exit" role="radio" aria-checked="false">Çıkış<small>Görüyorsa</small></button>
+        <button type="button" class="choice" data-zone-kind="privacy" role="radio" aria-checked="false">Gizlilik maskesi<small>Sokak, komşu, PIN tuşları: kayıtlarda da siyah görünür</small></button>
       </div>
       <div style="display:grid;grid-template-columns:220px 1fr;gap:16px" class="shelf-layout">
         <div id="shelfCamList"></div>
@@ -159,6 +165,7 @@
             <button class="btn btn-ghost btn-sm" id="btnShelfUndo">Son noktayı sil</button>
             <button class="btn btn-danger btn-sm" id="btnShelfReset">Bu bölgeyi sil</button>
             <button class="btn btn-ghost btn-sm" id="btnShelfClearAll">Tüm çizimleri sil</button>
+            <button class="btn btn-ghost btn-sm" id="btnShelfMirror">↔️ Görüntüyü çevir</button>
             <button class="btn btn-ghost btn-sm" id="btnShelfRefresh">Görüntüyü yenile</button>
             <span class="card-sub" id="shelfPtsInfo">0 nokta</span>
           </div>
@@ -172,51 +179,94 @@
       </div>
     </section>
 
-    <!-- 5. Telegram Bildirim ve Komuta Merkezi -->
+    <!-- 5. Gizlilik -->
     <section class="card" id="step5" style="display:none">
+      <h2 class="card-title">Gizlilik (KVKK)</h2>
+      <div class="card-sub" style="margin-bottom:14px">Kamera görüntüsü kişisel veridir. KVKK'ya göre bu görüntülerden mağaza sorumludur.</div>
+      <ul style="margin:0 0 14px;padding-left:20px;line-height:1.6">
+        <li>Hiçbir kamera tuvaleti, soyunma kabinini, mescidi veya personelin dinlenme yerini görmesin.</li>
+        <li>Program yalnız mağazanın güvenliği içindir. Çalışanların mesaisini veya performansını izlemek için kullanılamaz.</li>
+        <li>Girişe kamera levhası asın; müşteri ve çalışan aydınlatma metinlerini hazırlayın.</li>
+        <li>Uyarı suçlama değildir: bir kişi videoyu izleyip karar vermeden kimseyi durdurmayın.</li>
+      </ul>
+      <a class="btn btn-sm" href="/belgeler/KVKK_KONTROL_LISTESI.html" target="_blank" rel="noopener">Hazır belgeler ve kontrol listesi</a>
+
+      <div class="field" style="margin-top:20px">
+        <label id="cloudLabel">Program bir hareketten emin olamadığında internetteki yapay zekâya sorsun mu?</label>
+        <div class="choice-row" role="radiogroup" aria-labelledby="cloudLabel">
+          <button type="button" class="choice" data-cloud="yes" role="radio" aria-checked="false">Evet, sorsun<small>O ana ait en çok 10 resim, herkesin başı kapatılarak ve şifreli olarak Google Gemini'ye gider. Google'ın bilgisayarları yurt dışındadır; aydınlatma metninizde yazmalıdır.</small></button>
+          <button type="button" class="choice" data-cloud="no" role="radio" aria-checked="false">Hayır, sormasın<small>Bu iş için mağazadan hiçbir resim çıkmaz. Program çalışır ama daha az şeyi fark eder.</small></button>
+        </div>
+        <span class="hint">Seçiminizi sonra Ayarlar → Gizlilik bölümünden değiştirebilirsiniz.</span>
+      </div>
+      <div id="step5Msg" style="margin-top:12px"></div>
+      <div class="wiz-actions">
+        <button class="btn btn-ghost" data-go="4">Geri</button>
+        <button class="btn btn-primary btn-lg" id="btnStep5Next">Kaydet ve devam et</button>
+      </div>
+    </section>
+
+    <!-- 6. Telegram Bildirim ve Komuta Merkezi -->
+    <section class="card" id="step6" style="display:none">
       <div class="card-head">
         <div>
           <h2 class="card-title">Telegram Bildirim &amp; Komuta Merkezi</h2>
-          <div class="card-sub">Her alarmda olayın videosu ve etkileşimli butonlar (<b>👁️ Ben İlgileniyorum</b>, <b>🚨 Doğrulandı</b>, <b>❌ Yanlış Alarm</b>) tamamen ücretsiz Telegram üzerinden çalışır. Port açmanız gerekmez.</div>
+          <div class="card-sub">Her alarmda olayın videosu ve etkileşimli butonlar (<b>👁️ Ben İlgileniyorum</b>, <b>✅ Doğru</b>, <b>❌ Yanlış Alarm</b>) tamamen ücretsiz Telegram üzerinden çalışır. Port açmanız gerekmez.</div>
         </div>
         <span class="pill" id="wTgBadge">Bağlantı bekleniyor</span>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr;gap:14px;margin-top:8px">
         <div class="banner banner-info" style="font-size:0.88rem">
-          <span><b>20 Saniyede Bağla:</b> 1) Telegram'da <b>@BotFather</b>'dan bot token alın ve aşağıya yapıştırın. 2) Botunuza <b>/start</b> yazın (veya mağaza grubunuza ekleyin). 3) <b>Chat ID'yi Otomatik Bul</b> butonuna basın!</span>
+          <span><b>📱 QR Kodla 5 Saniyede Bağla (Her Lisansa Özel Ayrı Sohbet):</b> Bot Token'ınızı girin, <b>QR Kodu Göster</b>'e basın ve telefonunuzla QR'ı okutup <b>Başlat</b> deyin — bu lisansın özel sohbeti/grubu otomatik bağlanır!</span>
         </div>
 
         <div class="grid-2" style="gap:12px;align-items:end">
           <div class="field">
             <label for="wTgToken">Telegram Bot Token</label>
-            <input class="input" id="wTgToken" type="password" placeholder="123456789:AAH..." autocomplete="off" style="font-family:var(--mono);font-size:0.85rem">
+            <div style="display:flex;gap:8px">
+              <input class="input" id="wTgToken" type="password" placeholder="123456789:AAH..." autocomplete="off" style="font-family:var(--mono);font-size:0.85rem;flex:1">
+              <button type="button" class="btn btn-primary btn-sm" id="btnStartTgQr">📱 QR Göster</button>
+            </div>
           </div>
           <div class="field">
-            <label for="wTgChatId">Telegram Chat ID (Kişi veya Mağaza Grubu)</label>
+            <label for="wTgChatId">Telegram Chat ID (QR okutulunca otomatik dolar)</label>
             <div style="display:flex;gap:8px">
               <input class="input" id="wTgChatId" placeholder="-1001234567890" autocomplete="off" style="font-family:var(--mono);font-size:0.85rem;flex:1">
-              <button type="button" class="btn btn-sm" id="btnDiscoverChatId">Chat ID'yi Otomatik Bul</button>
+              <button type="button" class="btn btn-sm" id="btnDiscoverChatId">Otomatik Bul</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="wTgQrBox" style="display:none;padding:14px;border:1px solid var(--border);border-radius:12px;background:rgba(15,23,42,0.55)">
+          <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+            <div id="wTgQrCanvas" style="background:#fff;padding:8px;border-radius:10px;display:inline-block"></div>
+            <div style="flex:1;min-width:220px">
+              <div style="font-weight:700;margin-bottom:6px" id="wTgQrTitle">Bu Lisansa Özel Telegram QR</div>
+              <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary btn-sm" id="btnWTgQrGrp">👥 Mağaza Grubu (Önerilen)</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnWTgQrPriv">👤 Patron Özel Sohbet</button>
+              </div>
+              <div id="wTgQrLink" style="font-family:var(--mono);font-size:0.78rem;word-break:break-all;color:var(--cyan);margin-bottom:8px"></div>
+              <div id="wTgQrStatus" class="card-sub">⏳ Telefonunuzla QR'ı okutup Telegram'da Başlat'a basın; otomatik bağlanacak...</div>
             </div>
           </div>
         </div>
 
         <div id="wTgChatList" style="display:none;gap:8px;flex-wrap:wrap"></div>
 
-        <label style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);cursor:pointer">
-          <input type="checkbox" id="wKvkkBlur" checked style="width:18px;height:18px">
-          <span style="font-size:0.9rem"><b>KVKK Yüz Bulanıklaştırma (Önerilen):</b> Telegram'a gönderilen videolarda müşteri yüzlerini otomatik bulanıklaştır. Orijinal net kanıt yalnızca bu mağaza bilgisayarında saklanır.</span>
-        </label>
+        <div class="card-sub">Videolarda herkesin başı kapatılır. Telegram'ın bilgisayarları yurt dışındadır; isterseniz Ayarlar → Gizlilik bölümünden yalnız yazı gönderin. Gruba yalnız uyarılarla görevli kişileri alın, işi bitenleri çıkarın.</div>
 
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
           <button type="button" class="btn btn-primary" id="btnSaveTestTg">Kaydet ve Test Bildirimi Gönder</button>
           <span class="card-sub" id="wTgCmdHint">Grup komutları: <code>/durum</code> · <code>/ozet</code> · <code>/sustur 30</code> · <code>/ac</code></span>
         </div>
-        <div id="step5Msg"></div>
+        <div id="step6Msg"></div>
+        <div class="banner"><span><b>Son iş, kamera denemesi:</b> Kurulumdan sonra <b>Sistem durumu → Kamera denemesi</b> bölümünden her kameranın önünde 10 kez bir ürün saklayın. 9'dan az gören kameranın yerini değiştirin.</span></div>
       </div>
 
       <div class="wiz-actions">
-        <button class="btn btn-ghost" data-go="4">Geri</button>
+        <button class="btn btn-ghost" data-go="5">Geri</button>
         <button class="btn btn-primary btn-lg" id="btnFinishSetup">Kurulumu tamamla ve izlemeye başla</button>
       </div>
     </section>
@@ -258,7 +308,7 @@
     let scannedOnce = false;
 
     function goStep(n) {
-      [1, 2, 3, 4, 5].forEach(i => {
+      [1, 2, 3, 4, 5, 6].forEach(i => {
         $('step' + i).style.display = i === n ? 'block' : 'none';
         const b = $('st' + i + 'Btn');
         b.classList.toggle('active', i === n);
@@ -268,7 +318,7 @@
       if (n === 2) renderPasswordStep();
       if (n === 3) enterCameraStep();
       if (n === 4) enterShelfStep();
-      if (n === 5) refreshMobileStep();
+      if (n === 6) refreshMobileStep();
       window.scrollTo({ top: 0 });
     }
     document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => goStep(Number(b.dataset.go)); });
@@ -283,6 +333,7 @@
       const cfg = d.config || {};
       $('wStoreName').value = cfg.store_name || '';
       if (cfg.sector) selectedSector = cfg.sector;
+      if (cfg.vlm_consent) chooseCloud(cfg.vlm_consent);
       passwordPending = !!d.setup_password_pending;
       camLimit = Number((d.license || {}).max_cameras || 0);
 
@@ -349,6 +400,7 @@
       if (pw !== $('wAdminPw2').value) { banner('step2Msg', 'error', 'Yönetici şifreleri eşleşmiyor.'); return; }
       const r = await postJson('/api/setup/admin-password', { new_password: pw, staff_password: $('wStaffPw').value });
       if (!r.data.ok) { banner('step2Msg', 'error', r.data.error || 'Şifre kaydedilemedi.'); return; }
+      await postJson('/config', { panel_login: $('wPanelLogin').checked });
       ['wAdminPw', 'wAdminPw2', 'wStaffPw'].forEach(id => { $(id).value = ''; });
       passwordPending = false;
       toast('Şifre kaydedildi.');
@@ -486,7 +538,7 @@
 
     /* ---------- Step 4: shelf zones ---------- */
     let shelfCams = [], shelfSaved = {}, zonesSaved = {}, shelfCur = '', shelfPts = [], zoneKind = 'exclude';
-    const ZONE_LABEL = { exclude: 'Yasak/Personel', shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış' };
+    const ZONE_LABEL = { exclude: 'Yasak/Personel', shelf: 'Raf', cashier: 'Kasa', exit: 'Çıkış', privacy: 'Gizlilik maskesi' };
     // Every saved polygon of one kind (a camera can have several shelf runs).
     function savedPolys(cam, kind) {
       if (kind !== 'shelf') return ((zonesSaved[cam] || {})[kind]) || [];
@@ -518,7 +570,7 @@
       $('shelfCamList').innerHTML = shelfCams.length ? shelfCams.map(n => `
         <button type="button" class="sector-card ${n === shelfCur ? 'selected' : ''}" data-cam="${esc(n)}" style="width:100%;margin-bottom:6px">
           <div style="font-weight:600">${esc(n)}</div>
-          <div class="card-sub">${['exclude', 'shelf', 'cashier', 'exit'].map(k => `${ZONE_LABEL[k]} ${savedPolys(n, k).length ? 'var' : 'yok'}`).join(' · ')}</div>
+          <div class="card-sub">${Object.keys(ZONE_LABEL).map(k => `${ZONE_LABEL[k]} ${savedPolys(n, k).length ? 'var' : 'yok'}`).join(' · ')}</div>
         </button>`).join('') : '<div class="card-sub">Bağlı kamera yok.</div>';
       $('shelfCamList').querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => selectShelfCam(b.dataset.cam); });
     }
@@ -540,7 +592,7 @@
       cv.width = st.clientWidth; cv.height = st.clientHeight;
       const ctx = cv.getContext('2d');
       ctx.clearRect(0, 0, cv.width, cv.height);
-      const COL = { exclude: [168, 85, 247], shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63] };
+      const COL = { exclude: [168, 85, 247], shelf: [217, 162, 27], cashier: [121, 168, 204], exit: [217, 73, 63], privacy: [100, 116, 139] };
       Object.keys(COL).forEach(k => savedPolys(shelfCur, k).forEach(poly => {
         if (k === zoneKind && shelfPts.length) return; // being redrawn: saving replaces it
         ctx.strokeStyle = `rgba(${COL[k]},${k === zoneKind ? 1 : 0.55})`; ctx.fillStyle = `rgba(${COL[k]},0.12)`; ctx.lineWidth = 2;
@@ -584,12 +636,13 @@
       banner('step4Msg', '', '');
       renderShelfList();
       drawShelf();
+      if (kinds.includes('privacy')) setTimeout(refreshShelfImage, 400); // the camera shows that part again
       toast(`${shelfCur}: çizim silindi.`);
     }
     $('btnShelfReset').onclick = () => {
       if (savedPolys(shelfCur, zoneKind).length) deleteZones([zoneKind]); else { shelfPts = []; drawShelf(); }
     };
-    $('btnShelfClearAll').onclick = () => deleteZones(['shelf', 'exclude', 'cashier', 'exit'].filter(k => savedPolys(shelfCur, k).length));
+    $('btnShelfClearAll').onclick = () => deleteZones(Object.keys(ZONE_LABEL).filter(k => savedPolys(shelfCur, k).length));
     $('btnShelfRefresh').onclick = refreshShelfImage;
     $('btnShelfSave').onclick = async () => {
       if (shelfPts.length < 3) { banner('step4Msg', 'error', 'Bölgenin köşelerine en az 3 nokta koyun.'); return; }
@@ -603,6 +656,7 @@
       shelfPts = [];
       renderShelfList();
       drawShelf();
+      if (zoneKind === 'privacy') setTimeout(refreshShelfImage, 400); // shows the black area
     };
     // Raf/bölge çizimi isteğe bağlıdır; çizmeden devam edilirse tüm kamera görüntüsü otomatik izlenir.
     $('btnStep4Next').onclick = $('btnStep4Skip').onclick = () => {
@@ -610,30 +664,106 @@
       goStep(5);
     };
 
-    /* ---------- Step 5: Telegram 20-Saniye Kurulum ---------- */
+    /* ---------- Step 5: privacy. Neither answer is chosen beforehand; without one the set-up cannot be finished ---------- */
+    let cloudChoice = '';
+    function chooseCloud(answer) {
+      cloudChoice = answer;
+      document.querySelectorAll('[data-cloud]').forEach(b => {
+        b.classList.toggle('selected', b.dataset.cloud === answer);
+        b.setAttribute('aria-checked', b.dataset.cloud === answer ? 'true' : 'false');
+      });
+    }
+    document.querySelectorAll('[data-cloud]').forEach(b => { b.onclick = () => chooseCloud(b.dataset.cloud); });
+    $('btnStep5Next').onclick = async () => {
+      if (!cloudChoice) { banner('step5Msg', 'error', 'Devam etmek için iki seçenekten birini seçin.'); return; }
+      const r = await postJson('/config', { vlm_consent: cloudChoice });
+      if (!r.ok || !r.data.config) { banner('step5Msg', 'error', r.data.error || 'Kaydedilemedi.'); return; }
+      banner('step5Msg', '', '');
+      goStep(6);
+    };
+
+    /* ---------- Step 6: Telegram QR & 20-Saniye Kurulum ---------- */
+    let wTgQrData = null, wTgQrMode = 'group', wTgQrTimer = null;
+
+    if ($('btnShelfMirror')) {
+      $('btnShelfMirror').onclick = async () => {
+        if (!shelfCur) return;
+        const cams = await api('/cameras');
+        const curCam = (cams.data?.cameras || []).find(c => c.name === shelfCur);
+        const r = await postJson('/cameras/mirror', { camera_name: shelfCur, mirror: !(curCam && curCam.mirror) });
+        if (r.ok && r.data?.ok) {
+          toast(r.data.mirror ? 'Kamera görüntüsü yatay çevrildi.' : 'Kamera görüntüsü normal yöne alındı.');
+          setTimeout(refreshShelfImage, 250);
+        }
+      };
+    }
+
+    function renderWizTgQr() {
+      if (!wTgQrData) return;
+      const url = wTgQrMode === 'group' ? (wTgQrData.group_url || wTgQrData.private_url) : wTgQrData.private_url;
+      $('btnWTgQrGrp').className = 'btn btn-sm ' + (wTgQrMode === 'group' ? 'btn-primary' : 'btn-ghost');
+      $('btnWTgQrPriv').className = 'btn btn-sm ' + (wTgQrMode === 'private' ? 'btn-primary' : 'btn-ghost');
+      $('wTgQrLink').innerHTML = url ? `<a href="${esc(url)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(url)}</a>` : '';
+      if (url && typeof window.drawQrCode === 'function') window.drawQrCode($('wTgQrCanvas'), url, 180);
+    }
+
+    async function pollWizTgQr() {
+      const r = await postJson('/api/telegram/qr-pair/poll', { telegram_bot_token: ($('wTgToken').value || '').trim() });
+      const d = r.data || {};
+      if (d.paired && d.chat_id) {
+        clearInterval(wTgQrTimer);
+        $('wTgChatId').value = d.chat_id;
+        $('wTgQrStatus').innerHTML = `<b style="color:var(--green)">✅ Bağlandı: ${esc(d.chat_title || d.chat_id)} (Chat ID: ${esc(d.chat_id)})</b>`;
+        banner('step6Msg', 'ok', `Telegram QR ile bağlandı! Sohbet: ${d.chat_title || d.chat_id}`);
+        toast('Telegram QR bağlantısı tamamlandı!');
+        refreshMobileStep();
+      }
+    }
+
+    async function startWizTgQr(silent = false) {
+      const tok = ($('wTgToken').value || '').trim();
+      const r = await postJson('/api/telegram/qr-pair/start', { telegram_bot_token: tok });
+      const d = r.data || {};
+      if (!d.ok) {
+        if (!silent) banner('step6Msg', 'error', d.error || 'QR hazırlanamadı.');
+        return;
+      }
+      wTgQrData = d;
+      $('wTgQrBox').style.display = 'block';
+      $('wTgQrTitle').textContent = `Bu Lisansa Özel Telegram QR (@${d.bot_username})`;
+      renderWizTgQr();
+      clearInterval(wTgQrTimer);
+      wTgQrTimer = setInterval(pollWizTgQr, 3000);
+      if (!silent) banner('step6Msg', 'info', 'QR hazır! Telefonunuzdan okutup Telegram\'da Başlat\'a basın.');
+    }
+
+    $('btnStartTgQr').onclick = () => startWizTgQr(false);
+    $('btnWTgQrGrp').onclick = () => { wTgQrMode = 'group'; renderWizTgQr(); };
+    $('btnWTgQrPriv').onclick = () => { wTgQrMode = 'private'; renderWizTgQr(); };
+
     async function refreshMobileStep() {
       const [cfgRes, stRes] = await Promise.all([api('/config'), api('/api/telegram/status')]);
       const cfg = cfgRes.data || {};
       const st = stRes.data || {};
       if (cfg.telegram_chat_id && !$('wTgChatId').value) $('wTgChatId').value = cfg.telegram_chat_id;
-      if ($('wKvkkBlur')) $('wKvkkBlur').checked = cfg.kvkk_blur_faces !== false;
       const badge = $('wTgBadge');
       if (st.configured) {
         badge.className = 'pill pill-green';
-        badge.textContent = 'Telegram bağlı ve hazır';
+        badge.textContent = cfg.telegram_chat_title ? `Bağlı: ${cfg.telegram_chat_title}` : 'Telegram bağlı ve hazır';
       } else {
         badge.className = 'pill pill-amber';
         badge.textContent = 'İsteğe bağlı — henüz bağlanmadı';
+        startWizTgQr(true);
       }
     }
 
     $('btnDiscoverChatId').onclick = async () => {
       const tok = ($('wTgToken').value || '').trim();
-      banner('step5Msg', 'info', 'Telegram sohbetleri aranıyor...');
+      banner('step6Msg', 'info', 'Telegram sohbetleri aranıyor...');
       const r = await postJson('/api/telegram/discover-chat', { telegram_bot_token: tok });
       const d = r.data || {};
       if (!d.ok) {
-        banner('step5Msg', 'error', d.error || 'Sohbet bulunamadı.');
+        banner('step6Msg', 'error', d.error || 'Sohbet bulunamadı.');
         return;
       }
       if (d.chat_id) $('wTgChatId').value = d.chat_id;
@@ -649,40 +779,40 @@
       } else {
         box.style.display = 'none';
       }
-      banner('step5Msg', 'ok', `Bulundu! Bot: @${d.bot_username || 'bot'} • Chat ID: ${d.chat_id}. Şimdi "Kaydet ve Test Bildirimi Gönder" butonuna basın.`);
+      banner('step6Msg', 'ok', `Bulundu! Bot: @${d.bot_username || 'bot'} • Chat ID: ${d.chat_id}. Şimdi "Kaydet ve Test Bildirimi Gönder" butonuna basın.`);
     };
 
     $('btnSaveTestTg').onclick = async () => {
       const tok = ($('wTgToken').value || '').trim();
       const cid = ($('wTgChatId').value || '').trim();
-      const blur = $('wKvkkBlur') ? $('wKvkkBlur').checked : true;
       if (!cid) {
-        banner('step5Msg', 'error', 'Önce Chat ID girin veya "Chat ID\'yi Otomatik Bul" butonuna basın.');
+        banner('step6Msg', 'error', 'Önce Chat ID girin veya "Chat ID\'yi Otomatik Bul" butonuna basın.');
         return;
       }
-      banner('step5Msg', 'info', 'Kaydediliyor ve test mesajı gönderiliyor...');
+      banner('step6Msg', 'info', 'Kaydediliyor ve test mesajı gönderiliyor...');
       const sv = await postJson('/api/telegram/save', {
         telegram_bot_token: tok,
         telegram_chat_id: cid,
-        kvkk_blur_faces: blur,
       });
       if (!sv.ok || !sv.data.ok) {
-        banner('step5Msg', 'error', sv.data?.error || 'Ayarlar kaydedilemedi.');
+        banner('step6Msg', 'error', sv.data?.error || 'Ayarlar kaydedilemedi.');
         return;
       }
       const ts = await postJson('/api/telegram/test', {});
       if (ts.ok && ts.data.ok) {
-        banner('step5Msg', 'ok', 'Telegram bağlandı! Telefonunuza test bildirimi gönderildi.');
+        banner('step6Msg', 'ok', 'Telegram bağlandı! Telefonunuza test bildirimi gönderildi.');
         toast('Telegram testi başarılı!');
         refreshMobileStep();
       } else {
-        banner('step5Msg', 'error', ts.data?.error || 'Test mesajı gönderilemedi.');
+        banner('step6Msg', 'error', ts.data?.error || 'Test mesajı gönderilemedi.');
       }
     };
 
     $('btnFinishSetup').onclick = async () => {
-      await api('/api/setup/complete', { method: 'POST' });
-      location.href = '/';
+      const r = await api('/api/setup/complete', { method: 'POST' });
+      if (r.data.ok) { location.href = '/'; return; }
+      if (r.data.code === 'vlm_consent') { goStep(5); banner('step5Msg', 'error', r.data.error); return; }
+      banner('step6Msg', 'error', r.data.error || 'Kurulum tamamlanamadı.');
     };
 
     init();

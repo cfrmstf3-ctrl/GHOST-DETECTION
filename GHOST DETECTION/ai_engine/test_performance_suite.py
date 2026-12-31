@@ -3,7 +3,7 @@
 Verifies:
   1. OpenVINO PrePostProcessor (u8 NHWC BGR) produces identical detections to float32 blobFromImage
      and achieves true multi-stream THROUGHPUT speedup on batched inference.
-  2. INT8 OpenVINO IR directory takes priority over FP32 ONNX even when `target_imgsz` is set.
+  2. INT8 OpenVINO IR directories are used only with `GHOST_ENABLE_INT8=1`.
   3. Per-frame candidate crop cache (`_frame_cand_cache`) prevents duplicate yolo26n runs on the same shopper.
   4. Batched distant pose refinement, batched shoplifting 2x crops, and batched multi-zone zoom work cleanly.
   5. Camera idle ring-buffer throttling drops empty-aisle JPEG encoding from 8 FPS -> 2 FPS and wakes instantly.
@@ -75,18 +75,24 @@ def test_1_openvino_ppp_equivalence_and_throughput_batch() -> None:
     )
 
 
-def test_2_int8_priority_with_target_imgsz() -> None:
+def test_2_int8_only_when_asked_for() -> None:
+    """The quantized networks are faster, but they miss thefts that the exact ones catch (`fast_backend._int8_wanted`)."""
+    from unittest import mock
+
     from fast_backend import resolve_weights
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        (root / "demo.onnx").write_bytes(b"fake-onnx")
-        int8_dir = root / "demo_int8_openvino_model"
-        int8_dir.mkdir()
-        (int8_dir / "demo.xml").write_text("<net/>", encoding="utf-8")
-        path, bk, _ = resolve_weights(str(root / "demo.pt"), target_imgsz=320)
-        assert bk == "openvino-int8" and Path(path) == int8_dir, f"Expected INT8 priority, got {bk} {path}"
-    print("PASS: test_2_int8_priority_with_target_imgsz")
+        dirs = {}
+        for kind in ("openvino_model", "int8_openvino_model"):
+            dirs[kind] = root / f"demo_{kind}"
+            dirs[kind].mkdir()
+            (dirs[kind] / "demo.xml").write_text("<net/>", encoding="utf-8")
+        for wanted, kind, name in (("0", "openvino_model", "openvino"), ("1", "int8_openvino_model", "openvino-int8")):
+            with mock.patch.dict(os.environ, {"GHOST_ENABLE_INT8": wanted}):
+                path, bk, _ = resolve_weights(str(root / "demo.pt"), target_imgsz=320)
+            assert bk == name and Path(path) == dirs[kind], f"GHOST_ENABLE_INT8={wanted}: {bk} {path}"
+    print("PASS: test_2_int8_only_when_asked_for")
 
 
 def test_3_per_frame_candidate_cache_and_batch_helpers() -> None:
@@ -224,7 +230,7 @@ def test_5_auto_benchmarked_h264_encoder_selection() -> None:
 
 if __name__ == "__main__":
     test_1_openvino_ppp_equivalence_and_throughput_batch()
-    test_2_int8_priority_with_target_imgsz()
+    test_2_int8_only_when_asked_for()
     test_3_per_frame_candidate_cache_and_batch_helpers()
     test_4_idle_ring_buffer_throttling_and_substream_helper()
     test_5_auto_benchmarked_h264_encoder_selection()

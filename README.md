@@ -1,14 +1,14 @@
-# Ghost Detection Pro v2.3.0
+# Ghost Detection Pro v2.5.0
 
 ![Testler](https://img.shields.io/badge/testler-50%2F50%20ge%C3%A7ti-22c55e)
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.3.0-0ea5e9)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.5.0-0ea5e9)
 ![Yapay Zeka](https://img.shields.io/badge/AI-YOLO26n%20OpenVINO%20FP16%20%7C%20ONNX%20INT8-22c55e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20Service%20%2B%20Telegram%20Komuta-6366f1)
-![KVKK](https://img.shields.io/badge/KVKK-%25100%20Yerel%20%2B%20Y%C3%BCz%20Bulan%C4%B1kla%C5%9Ft%C4%B1rma-10b981)
+![KVKK](https://img.shields.io/badge/KVKK-Y%C3%BCz%20Bulan%C4%B1kla%C5%9Ft%C4%B1rma-10b981)
 
-Mağaza bilgisayarında (eski işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 arka plan servisi olarak çalışan, **%100 yerel video işlemeli (KVKK uyumlu)**, **60 FPS YOLO26n + 4 katmanlı yapay zekâ destekli** perakende kayıp önleme, milimetrik çift el takibi, resmi SHA-256 polis tutanağı ve 0 TL altyapılı **İnteraktif Telegram Komuta Merkezi** sistemi.
+Mağaza bilgisayarında (eski işlemcili PC'ler dahil) sistem Python kurulumu gerektirmeden 7/24 arka plan servisi olarak çalışan, **videoyu mağazadaki bilgisayarda işleyen** (mağaza izin verirse ikinci kontrol için şüpheli ana ait, başı kapatılmış birkaç küçük resim şifreli olarak Gemini'ye gider), **60 FPS YOLO26n + 4 katmanlı yapay zekâ destekli** perakende kayıp önleme, milimetrik çift el takibi, SHA-256 özetli olay tutanağı ve 0 TL altyapılı **İnteraktif Telegram Komuta Merkezi** sistemi.
 
-> **Yarı Otomatik ve Etik Güvenlik İlkesi:** Ghost Detection Pro yüz tanıma yapmaz ve kimseyi suçlu ilan etmez. Şüpheli gizleme hareketi doğrulandığında mağaza ekibine 10 saniyelik odak daireli kanıt klibiyle *"Ürün bedene alındı. Çıkışta kontrol edin."* uyarısı iletir; ödeme kontrolü ve hukuki kararlar yalnızca mağaza işletmecisine ve görevli personele aittir.
+> **Yarı Otomatik ve Etik Güvenlik İlkesi:** Ghost Detection Pro yüz tanıma yapmaz ve kimseyi suçlu ilan etmez. Şüpheli gizleme hareketinde mağaza ekibine 10 saniyelik videoyla *"Ürün gizlenmiş olabilir. Videoyu izleyin."* uyarısı iletir; değerlendirme, ödeme kontrolü ve hukuki kararlar yalnızca mağaza işletmecisine ve görevli personele aittir.
 
 ---
 
@@ -98,7 +98,7 @@ flowchart LR
     STGCN --> FUSE
     R21D --> FUSE
     FUSE -->|"Tek Sinyal"| PANEL["Panel Şüpheli Kartı (suspect)"]
-    FUSE -->|"Çoklu Mutabakat"| ALARM["Telegram: butonlu kısa video · Panel: 10 sn kayıt + Resmi Tutanak ZIP"]
+    FUSE -->|"Çoklu Mutabakat"| ALARM["Telegram: butonlu kısa video · Panel: 10 sn kayıt + olay dosyası (ZIP)"]
 ```
 
 | Katman | Model Dosyası | Boyut | CPU Gecikmesi | Görevi |
@@ -113,18 +113,18 @@ flowchart LR
 ## Kurumsal Özellikler (v2.3.0)
 
 - **Windows Arka Plan Servisi (`GhostDetectionService`):** Oturum açılmadan otomatik başlar, çökme durumunda 5 sn içinde kendini kurtarır, yalnızca yerel ağa (LAN `8080`) güvenlik duvarı izni açar.
-- **5 Adımlı Web Kurulum Sihirbazı (`/setup`):** Mağaza/lisans aktivasyonu → Yönetici şifresi → ONVIF/RTSP (Hikvision, Dahua, Uniview, XMeye) & USB otomatik kamera keşfi → İsteğe bağlı bölge çizimi (çizmeden tüm alan otomatik izlenir) → **"Chat ID'yi Otomatik Bul"** ile 20 saniyede Telegram bağlantısı.
+- **6 Adımlı Web Kurulum Sihirbazı (`/setup`):** Mağaza/lisans aktivasyonu → Yönetici şifresi → ONVIF/RTSP (Hikvision, Dahua, Uniview, XMeye) & USB otomatik kamera keşfi → İsteğe bağlı bölge çizimi (çizmeden tüm alan otomatik izlenir) → Gizlilik (KVKK belgeleri, ikinci kontrol için izin) → **"Chat ID'yi Otomatik Bul"** ile 20 saniyede Telegram bağlantısı.
 - **0 TL İnteraktif Telegram Komuta Merkezi (`telegram_bot.py`):**
   - Ek APK kurmadan yakalanan her olayın kısa videosu altında 3 canlı buton: **👁️ Ben İlgileniyorum**, **🚨 Hırsızlık Doğrulandı** (kanıtı kilitler), **❌ Yanlış Alarm** (yerel AI kalibrasyonunu günceller).
   - Port açmadan çalışan grup komutları: `/durum`, `/ozet`, `/sustur 30`, `/ac`.
-- **Tek Tık Resmi Polis / Tutanak Kanıt ZIP Paketi:**
-  - `GET /alerts/{id}/export.zip` ve `GET /api/cases/{case_id}/export.zip`: 10 sn MP4 + odak fotoğrafı + tam kare + `SHA256_BUTUNLUK_IMZALARI.txt` + yazdırılabilir Türkçe **`RESMI_VAKA_TUTANAGI.html`** (imza blokları ve SHA-256 tablosuyla).
+- **Tek tıkla olay dosyası (ZIP; mağazanın kendi iç kaydı, resmî belge değil):**
+  - `GET /alerts/{id}/export.zip` ve `GET /api/cases/{case_id}/export.zip`: 10 sn MP4 + odak fotoğrafı + tam kare + `SHA256_OZETLERI.txt` + yazdırılabilir Türkçe **`OLAY_TUTANAGI.html`** (imza yerleri ve SHA-256 tablosuyla).
 - **Kamera Sabotaj / Körleme Koruması + Otomatik Gece Görüşü:**
   - Lens karartma, sprey/bez kapatma ve kablo kopmalarında anlık Telegram sabotaj uyarısı; karanlık/ters ışıklı reyonlarda otomatik adaptif parlaklık (gamma LUT + CLAHE).
-- **%100 KVKK Uyumu & Otomatik Yüz Bulanıklaştırma (`kvkk_blur_faces`):**
-  - Telegram'a giden videolarda `YOLO26n-Pose` kafa noktalarıyla müşteri yüzleri 0 ek CPU maliyetiyle bulanıklaşır; orijinal net kanıt yalnızca yerel `%ProgramData%\Ghost Detection\` klasöründe saklanır.
+- **Başların kapatılması (`kvkk_blur_faces`):**
+  - Bütün kayıtlarda (yerel dosyalar, Telegram, ikinci kontrol) herkesin başı kapatılır; kapatılamazsa video yazılmaz. Süreler, silme ve KVKK belgeleri: [GHOST DETECTION/README.md](GHOST%20DETECTION/README.md).
 - **Güvenlik, Ödeme & Ghost Defender %50 Çapraz Paket:**
-  - Ed25519 HWID lisanslama, PBKDF2-SHA256 RBAC (`admin`/`staff`), Firebase Google giriş, iyzico (TL) / Stripe (USD) abonelik ve aynı e-posta ile **[Ghost Defender](https://github.com/cfrmstf3-ctrl/GHOST-DEFENDER) %50 indirim** köprüsü.
+  - Ed25519 HWID lisanslama, PBKDF2-SHA256 RBAC (`admin`/`staff`), Firebase Google giriş, iyzico ile TL satış (Stripe ile dolar satışı hazır ama kapalı) ve aynı e-posta ile **[Ghost Defender](https://github.com/cfrmstf3-ctrl/GHOST-DEFENDER) %50 indirim** köprüsü.
 
 ---
 
@@ -177,16 +177,17 @@ Ayrıntılı rehber: **[GHOST DETECTION/CODE_SIGNING_REHBERI.md](GHOST%20DETECTI
 ```text
 GHOST-DETECTION/
 ├── docs/                                 # Canlı web sitesi, Adsterra iframe & iyzico/Stripe ödeme API'leri
+├── odeme_testi/                          # Siteden satın almanın testleri ve bilgisayarda çalışan deneme dükkânı
 ├── GHOST DETECTION/
-│   ├── VERSION                           # Tek kaynak sürüm numarası (2.3.0)
+│   ├── VERSION                           # Tek kaynak sürüm numarası (2.5.0)
 │   ├── README.md                         # Ürün teknik kılavuzu
 │   ├── CODE_SIGNING_REHBERI.md           # Windows SmartScreen & Certum SimplySign imzalama rehberi
 │   ├── KURULUM.txt                       # Mağaza kurulum & kullanım kılavuzu
 │   ├── VERIFICATION_REPORT.md            # Ayrıntılı ölçüm ve KVKK kanıt raporu
 │   ├── ai_engine/                        # FastAPI servisi, YOLO26n 4-beyin motoru, Web UI, Telegram Bot, RBAC
-│   │   ├── detector.py                   # 60 FPS canlı 4-beyin analiz, KVKK yüz maskeleme & sabotaj koruması
+│   │   ├── detector.py                   # 60 FPS canlı 4-beyin analiz, başların kapatılması & sabotaj koruması
 │   │   ├── telegram_bot.py               # İnteraktif Telegram butonları & /durum /ozet /sustur komutları
-│   │   ├── routers/                      # Modüler API (health, setup, incidents + Tutanak ZIP, billing, admin)
+│   │   ├── routers/                      # Modüler API (health, setup, incidents + olay dosyası, billing, admin)
 │   │   ├── web_ui/                       # 20-sn Telegram kurulum sihirbazı, canlı konsol, Video Test Lab
 │   │   └── yolo26n-pose_openvino_model/  # YOLO26n-Pose OpenVINO FP16 (13.6 ms CPU)
 │   ├── ghost_detection_cpp/              # C++17 AVX2 hızlandırıcı DLL ve Windows Service host

@@ -19,8 +19,9 @@ import numpy as np
 from alert_store import AlertStore
 from camera_adapter import LegacyCameraAdapter
 from detector import ShopliftingDetector
-from detector_models import DetectorConfig
-from vlm_verifier import _KeepAliveHTTPPool, _get_thread_clahe
+from detector_alerts import CUE_WAIT_SEC
+from detector_models import DetectorConfig, PersonTrackState
+from vlm_verifier import IncidentQuestions, _KeepAliveHTTPPool, _get_thread_clahe
 
 HUB_DIR = Path(__file__).resolve().parents[2] / "central_hub"
 if str(HUB_DIR) not in sys.path:
@@ -28,6 +29,8 @@ if str(HUB_DIR) not in sys.path:
 
 from hub_db import HubDatabase
 from hub_server import HubContext, _ProductionHubServer, make_handler
+from hub_tls import open_tls
+from hub_vault import Vault
 
 
 def test_o1_ring_buffer_bytes_accuracy_and_eviction() -> None:
@@ -74,7 +77,7 @@ def test_alert_store_wal_mode_and_windows_tempdir_cleanup() -> None:
 
 def test_hub_db_persistent_wal_indexes_and_throughput() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="ghost_hub_perf_"))
-    db = HubDatabase(tmp / "hub.db")
+    db = HubDatabase(tmp / "hub.db", Vault("22" * 32))
     try:
         c1 = db._connect()
         c2 = db._connect()
@@ -100,7 +103,7 @@ def test_hub_db_persistent_wal_indexes_and_throughput() -> None:
 
 def test_hub_server_backlog_gzip_and_vlm_keepalive_pool() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="ghost_hub_srv_"))
-    db = HubDatabase(tmp / "hub.db")
+    db = HubDatabase(tmp / "hub.db", Vault("22" * 32))
     ctx = HubContext(db, admin_password="PerfAdminPassword99!", session_secret="b" * 64)
     ctx.vlm_caller = lambda frames, note, esc, dist: {
         "ok": True,
@@ -110,7 +113,7 @@ def test_hub_server_backlog_gzip_and_vlm_keepalive_pool() -> None:
         "confidence": 0.92,
         "reason_tr": "Keep-alive test",
     }
-    srv = _ProductionHubServer(("127.0.0.1", 0), make_handler(ctx))
+    srv = _ProductionHubServer(("127.0.0.1", 0), make_handler(ctx), lambda: open_tls(tmp)[0])
     assert srv.request_queue_size == 128
     port = srv.server_address[1]
     th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -151,7 +154,8 @@ def test_team_vlm_event_no_nameerror_and_thread_clahe_cached() -> None:
     det._async_temporal = False
     det.camera = None
     det._vlm_rescue_lock = threading.Lock()
-    det._team_vlm_inflight = set()
+    det.questions, det._cues, det.clip_checks = IncidentQuestions(), [], SimpleNamespace(waiting=[])
+    det.tracks = {1: PersonTrackState(track_id=1), 2: PersonTrackState(track_id=2)}
     det._focus_until = {}
     det._logger = SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
     emitted = []
@@ -162,6 +166,7 @@ def test_team_vlm_event_no_nameerror_and_thread_clahe_cached() -> None:
     frame = np.zeros((120, 160, 3), dtype=np.uint8)
     tev = SimpleNamespace(kind="team_handoff", tids=(1, 2), union_bbox=(10, 10, 100, 100), frames=[(1.0, frame)])
     det._verify_team_event(tev, frame, "Kam1", 10.0)
+    det._settle_cues(10.0 + CUE_WAIT_SEC)
     assert len(emitted) == 1
     assert "EKIP PASLASMA" in emitted[0]["reason"]
 

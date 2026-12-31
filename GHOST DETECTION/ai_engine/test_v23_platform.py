@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,13 +48,10 @@ def _use_ephemeral_vendor_key() -> None:
 
 def test_single_source_version_consistency() -> None:
     ver_file = (APP_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert ver_file == APP_VERSION == STORAGE_VERSION == "2.4.0"
+    assert ver_file == APP_VERSION == STORAGE_VERSION == "2.7.0"
 
     iss = (APP_ROOT / "installer" / "GhostDetection.iss").read_text(encoding="utf-8")
     assert f'#define MyAppVersion "{APP_VERSION}"' in iss
-
-    main_cpp = (APP_ROOT / "ghost_detection_cpp" / "src" / "main.cpp").read_text(encoding="utf-8")
-    assert f'kAppVersionW = L"{APP_VERSION}"' in main_cpp
     print(f"TEST_VERSION_CONSISTENCY_OK: {APP_VERSION}")
 
 
@@ -83,6 +81,38 @@ def test_installer_ships_every_runtime_module() -> None:
     missing = sorted(seen - shipped)
     assert not missing, f"Installer is missing runtime modules: {missing}"
     print("TEST_INSTALLER_MODULES_OK")
+
+
+def _file_version(path: Path) -> tuple:
+    import ctypes
+
+    windows = ctypes.windll.version
+    data = ctypes.create_string_buffer(windows.GetFileVersionInfoSizeW(str(path), None))
+    assert windows.GetFileVersionInfoW(str(path), 0, len(data), data)
+    found, length = ctypes.c_void_p(), ctypes.c_uint()
+    assert windows.VerQueryValueW(data, "\\", ctypes.byref(found), ctypes.byref(length))
+    high, low = struct.unpack_from("<II", ctypes.string_at(found.value, length.value), 8)
+    return high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF
+
+
+def test_installer_brings_microsofts_runtime() -> None:
+    """A new Windows has no msvcp140.dll. Without it neither the service nor Python's parts nor the AI for the clips start."""
+    iss = (APP_ROOT / "installer" / "GhostDetection.iss").read_text(encoding="utf-8")
+    (brought,) = re.findall(r'^Source: "\.\.\\vc_redist\.x64\.exe".*$', iss, re.M)
+    assert "Check: NeedsRuntime" in brought and "skipifsourcedoesntexist" not in brought, brought
+    steps = [line for line in iss[iss.index("[Run]"):iss.index("[UninstallRun]")].splitlines() if line.startswith("Filename:")]
+    assert "vc_redist.x64.exe" in steps[0] and "Check: NeedsRuntime" in steps[0], "it has to be there before the service starts"
+    assert "/quiet" in steps[0] and "/norestart" in steps[0] and "AfterInstall: TellIfRuntimeIsMissing" in steps[0], steps[0]
+    for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        assert f"RuntimeFileIsOld('{name}')" in iss, name
+
+    package = APP_ROOT / "vc_redist.x64.exe"  # not in the repository, like all programs
+    if package.is_file() and os.name == "nt":
+        for program in (APP_ROOT / "ghost_detection_cpp" / "build").glob("*.exe"):
+            head = program.read_bytes()[:4096]
+            compiler = tuple(head[struct.unpack_from("<I", head, 0x3C)[0] + 26:][:2])
+            assert compiler <= _file_version(package)[:2], f"{program.name} was built with {compiler}, newer than {package.name}"
+    print("TEST_INSTALLER_RUNTIME_OK")
 
 
 def test_rbac_auth_and_audit_log() -> None:
@@ -370,15 +400,15 @@ def test_camera_pacing_merges_track_churn_and_limits_phone_pushes() -> None:
     print("TEST_CAMERA_PACING_OK")
 
 
-def test_training_package_has_labelled_clips_without_faces() -> None:
+def test_training_package_has_labelled_clips_where_the_shop_wants_it() -> None:
     import zipfile
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        store = AlertStore(root / "alerts")
+        store = AlertStore(root / "alerts", archive=True)
         media = {}
         for aid in ("t1", "f1"):
-            for kind, ext in (("frame", "jpg"), ("body", "jpg"), ("face", "jpg"), ("clip", "mp4")):
+            for kind, ext in (("frame", "jpg"), ("body", "jpg"), ("clip", "mp4")):
                 p = root / "alerts" / f"{kind}_{aid}.{ext}"
                 media[(aid, kind)] = p
                 if kind != "clip" or aid == "t1":
@@ -386,7 +416,7 @@ def test_training_package_has_labelled_clips_without_faces() -> None:
             store.save_alert({
                 "id": aid, "timestamp": "t", "camera_name": "K", "track_id": 1, "confidence": 80, "reason": "r",
                 "full_frame_path": str(media[(aid, "frame")]), "suspect_image_path": str(media[(aid, "body")]),
-                "face_image_path": str(media[(aid, "face")]), "video_path": str(media[(aid, "clip")]),
+                "video_path": str(media[(aid, "clip")]),
             })
         assert store.record_feedback("t1", "confirmed")["bucket"] == "confirmed"
         assert store.record_feedback("f1", "false_alarm")["bucket"] == "false_alarm"
@@ -397,7 +427,8 @@ def test_training_package_has_labelled_clips_without_faces() -> None:
         names = set(zipfile.ZipFile(out).namelist())
         assert counts == {"confirmed": 1, "false_alarm": 1, "clips": 2}
         assert "false_alarm/f1/clip_f1.mp4" in names and "confirmed/t1/clip_t1.mp4" in names
-        assert not any("face_" in n for n in names) and "README.txt" in names
+        assert "README.txt" in names
+        assert AlertStore(root / "alerts").record_feedback("t1", "confirmed")["files"] == []  # not asked for: nothing is copied
     print("TEST_TRAINING_PACKAGE_OK")
 
 
@@ -527,16 +558,26 @@ def test_backup_and_verified_cross_pc_restore() -> None:
         })
 
         bak_mgr = BackupRestoreManager(data_root=src_root)
-        created = bak_mgr.create_backup_bytes(include_media=False, source_hwid="GHOST-SRC-0001")
+        created = bak_mgr.create_backup_bytes(include_media=False, source_hwid="GHOST-SRC-0001", password="kasa-arkasi-42")
         assert created["ok"] is True and created["size_bytes"] > 500
-        zbytes = created["bytes"]
+        backup = created["bytes"]
+        assert created["filename"].endswith(".ghostyedek") and (src_root / "backups" / created["filename"]).read_bytes() == backup
+        # It holds every password of the shop: nothing of it can be read
+        assert not any(word in backup for word in (b"SuperSecret42", b"PK\x03\x04", b"settings_portable", b"SQLite format"))
 
-        # Corrupt ZIP must be rejected
+        # Rubbish, a wrong password, no password, and one changed byte must be rejected, and nothing be written
         dst_mgr = BackupRestoreManager(data_root=dst_root)
-        assert dst_mgr.restore_backup_zip(b"not-a-zip")["ok"] is False
+        for data, password in (
+            (b"not-a-zip", ""),
+            (backup, "yanlis-sifre-42"),
+            (backup, ""),
+            (backup[:-9] + bytes([backup[-9] ^ 1]) + backup[-8:], "kasa-arkasi-42"),
+        ):
+            assert dst_mgr.restore_backup_zip(data, password=password)["ok"] is False
+        assert not (dst_root / "config" / "shelves.json").exists()
 
         # Real restore into clean new-PC directory
-        res = dst_mgr.restore_backup_zip(zbytes, create_safety_backup=False)
+        res = dst_mgr.restore_backup_zip(backup, create_safety_backup=False, password="kasa-arkasi-42")
         assert res["ok"] is True and res["post_restore_verification"]["alerts_count"] == 1
 
         restored_cfg = ConfigStore(data_root=dst_root).load()
@@ -773,10 +814,11 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
             assert r_ta.status_code == 200 and r_ta.json().get("ok") is True
             cid = r_ta.json()["event"].get("case_id") or r_ta.json()["event"].get("id")
             r_cr = s_adm.get(f"{base}/api/cases/{cid}/report", timeout=2.0)
-            assert r_cr.status_code == 200 and "RESMİ OLAY VE KANIT TUTANAĞI" in r_cr.text and "SHA-256" in r_cr.text
+            assert r_cr.status_code == 200 and "OLAY TUTANAĞI" in r_cr.text and "resmî belge değildir" in r_cr.text and "SHA-256" in r_cr.text
             assert s_adm.get(f"{base}/api/calibration/proposal", timeout=2.0).status_code == 200
             assert s_adm.get(f"{base}/api/admin/fleet/stores", timeout=2.0).status_code == 200
-            r_bak = s_adm.post(f"{base}/api/admin/backups/create", timeout=5.0)
+            assert s_adm.post(f"{base}/api/admin/backups/create", json={"password": "kisa"}, timeout=5.0).status_code == 400
+            r_bak = s_adm.post(f"{base}/api/admin/backups/create", json={"password": "kasa-arkasi-42"}, timeout=5.0)
             assert r_bak.status_code == 200 and len(r_bak.content) > 400
             r_aud = s_adm.get(f"{base}/api/admin/audit", timeout=2.0)
             assert r_aud.status_code == 200 and len(r_aud.json()["entries"]) >= 2
@@ -795,6 +837,7 @@ def test_live_http_v23_admin_rbac_and_endpoints() -> None:
 if __name__ == "__main__":
     test_single_source_version_consistency()
     test_installer_ships_every_runtime_module()
+    test_installer_brings_microsofts_runtime()
     test_rbac_auth_and_audit_log()
     test_mobile_pair_code_single_use_and_media_tickets()
     test_camera_autoconnect_finds_nvr_channels_with_credentials()

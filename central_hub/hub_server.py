@@ -4,10 +4,16 @@ Features:
   - Feature #2: Multi-Store Live Fleet Management Panel + 7/24 Heartbeat Offline Telegram Watchdog
   - Feature #3: Persistent SQLite License Registry, 1-Click Remote Suspend/Revoke,
                 Online `/api/license/sync`, and Persistent Daily Gemini VLM Quota Proxy (`/api/vlm/verify`)
-                with Resilient Multi-Model 503 Fallback (`gemini-3.5-flash-lite` -> `gemini-2.5-flash-lite` -> `gemini-2.5-flash`)
-  - Feature #4: Encrypted/KVKK Cloud Evidence MP4+JPG Archive (60 GB VDS, 30-day / 40 GB auto-prune, HTTP Range streaming)
+                with Resilient Multi-Model 503 Fallback (`_call_gemini_2stage`)
+  - Feature #4: Backup of alarm clips for stores that switched it on (at most 30 days / 40 GB, HTTP Range streaming)
   - Feature #5: Zero-Port-Forward Remote Store Command Queue (sensitivity, mute, restart, summary via heartbeat)
   - Hardened Security: Login brute-force rate limiter (5 attempts / 5 min per IP), HttpOnly HMAC sessions, security headers.
+
+What is encrypted:
+  - on the way: everything (`hub_tls.py`). In plain text the hub takes no more than the heartbeat of an older program, which
+    says nothing about a person, and sends no commands back (`PLAIN_PATHS`)
+  - on the disk: clips, pictures and every private field of the database (`hub_vault.py`); the settings by systemd (`kur.sh`)
+  - the pictures for Gemini are passed on and never stored or logged
 
 Runs on Python 3 stdlib + python3-cryptography (~20 MB RAM on Ubuntu 25.04 VDS).
 """
@@ -20,24 +26,31 @@ import hashlib
 import hmac
 import http.client
 import http.cookies
+import io
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from hub_db import HubDatabase, utc_day_key
+from backup_hub import DEFAULT_BACKUP_DIR, read_last_backup_status, run_encrypted_backup
+from hub_db import KEEP_CLIPS_DAYS, HubDatabase, utc_day_key
+from hub_tls import BrowserTLS, open_tls
 from hub_ui import ADMIN_DASHBOARD_HTML
-from license_crypto import can_issue_keys, issue_signed_license, verify_signed_license_key
+from hub_vault import Vault, hash_password, password_matches, read_settings, seal_files, write_private
+from license_crypto import can_issue_keys, issue_signed_license, sign_ota_manifest, verify_signed_license_key
 
 PROMPT_TEXT = "\n".join([
     "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of one tracked person.",
@@ -46,10 +59,10 @@ PROMPT_TEXT = "\n".join([
     "Choose 'theft' whenever the person holds or picks up ANY object/item (from a shelf, rack, fridge, counter, table, or even already holding it in frame #1) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR puts an unpaid item to their mouth to consume it, OR sprints out / walks out unpaid.",
     "Do NOT require a supermarket shelf to be visible! Tight camera angles, test/demo rooms, and close-up CCTV views often crop shelves out — if an object that did NOT come out of their own pocket is visibly hidden/stuffed inside a pocket, hoodie, coat, waistband, or bag, classify it as 'theft'!",
     "Cameras may be mounted at high ceiling angles (45-75 deg top-down), 90-deg side aisle profiles, back/diagonal corners, or wide lenses with distant shoppers. From steep/top-down/rear angles, examine shelf-reach followed by elbows pulling tightly inward into chest/waist/coat/open bag, sudden jacket/bag bulge, crouched low-shelf tuck, or an item disappearing from hand before walking away.",
-    "Avoid false alarms strictly ONLY when: hands are empty throughout (even if resting inside pockets!), merely walking/browsing, touching face/chin/glasses/hair, adjusting shirt/hoodie/collar/belt without hiding an object, placing merchandise into an open store shopping basket or wheeled shopping cart ('normal'), returning an item back onto a shelf/table ('placing_back'), holding an item openly without hiding it, or pulling their OWN phone/wallet/keys OUT of their own pocket/bag first and putting it back ('own_item').",
+    "Avoid false alarms strictly ONLY when: hands are empty throughout (even if resting inside pockets!), merely walking/browsing, touching face/chin/glasses/hair, adjusting shirt/hoodie/collar/belt without hiding an object, placing merchandise into an open store shopping basket or wheeled shopping cart ('normal'), returning an item back onto a shelf/table ('placing_back'), holding an item openly without hiding it, or pulling their OWN phone/wallet/keys/personal item OUT of their own pocket, waist, shirt, or bag first and putting/tucking it into ANY of their own pockets, belly/waistband/under-shirt, coat, or bag without taking a store item from a shelf/display ('own_item'). Also classify as 'own_item' when a person is clearly looking down at/using their own phone in front of their chest and then tucks it into a pocket, belly/waistband, or coat without reaching for store merchandise.",
     "Classify into ONE verdict:",
     '- "theft": Conceals/stuffs/drops an item into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
-    '- "own_item": Takes their own phone, wallet, or keys OUT of their own pocket/bag and returns it to their own pocket/bag.',
+    '- "own_item": Takes their own phone, wallet, keys, or personal item OUT of their own pocket/waist/bag (or is clearly checking/looking at their own phone without taking a store product) and puts/tucks it into their own pocket, belly/waistband/under-shirt, jacket, or bag.',
     '- "placing_back": Picks up an item and puts it back down onto a shelf, rack, table, or counter.',
     '- "normal": Empty hands, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
     '- "uncertain": Too blurry, too dark, occluded, or genuinely ambiguous.',
@@ -58,21 +71,20 @@ PROMPT_TEXT = "\n".join([
 
 MAX_EVIDENCE_VIDEO_BYTES = 12 * 1024 * 1024  # 12 MB safety cap per 10s clip
 MAX_EVIDENCE_THUMB_BYTES = 1 * 1024 * 1024   # 1 MB safety cap per thumbnail
+PLAIN_PATHS = ("/health", "/api/heartbeat")
+CHALLENGE_PATH = "/.well-known/acme-challenge/"  # how Let's Encrypt asks whether this address is ours
+LOCAL = ("127.0.0.1", "::1")
+SETTINGS_NAME = "ghost-hub-ayar"  # the same in `kur.sh` and `ayar.sh`
+BROWSER_CERT = os.environ.get("HUB_BROWSER_CERT_DIR", "/etc/letsencrypt/live/ghost-hub")  # where certbot puts what `kur.sh` / `enable_domain_tls.sh` asks it for
 
 
-def load_dotenv(env_path: str | Path) -> None:
-    p = Path(env_path)
-    if not p.is_file():
-        return
-    for raw in p.read_text(encoding="utf-8", errors="ignore").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        if k and k not in os.environ:
-            os.environ[k] = v
+def load_settings(base_dir: Path) -> None:
+    """What systemd has decrypted for this program alone, or a plain `.env`."""
+    decrypted = Path(os.environ.get("CREDENTIALS_DIRECTORY") or base_dir) / SETTINGS_NAME
+    place = decrypted if decrypted.is_file() else base_dir / ".env"
+    if place.is_file():
+        for name, value in read_settings(place.read_text(encoding="utf-8", errors="ignore")).items():
+            os.environ.setdefault(name, value)
 
 
 def _parse_json_loose(text: str) -> Optional[Dict[str, Any]]:
@@ -96,9 +108,9 @@ def _to_action(verdict: str, confidence: float) -> str:
     return "suspect"
 
 
-def _send_telegram(text: str, *, db: Optional[HubDatabase] = None) -> Tuple[bool, str]:
+def _send_telegram(text: str, *, db: Optional[HubDatabase] = None, chat_id_override: str = "") -> Tuple[bool, str]:
     token = (db.get_setting("telegram_bot_token") if db else "") or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = (db.get_setting("telegram_chat_id") if db else "") or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    chat_id = str(chat_id_override or "").strip() or (db.get_setting("telegram_chat_id") if db else "") or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return False, "telegram_not_configured"
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -111,6 +123,64 @@ def _send_telegram(text: str, *, db: Optional[HubDatabase] = None) -> Tuple[bool
         return False, f"HTTP {exc.code}"
     except Exception as exc:
         return False, str(exc)[:100]
+
+
+def _tg_get_bot_username(db: Optional[HubDatabase] = None) -> str:
+    token = (db.get_setting("telegram_bot_token") if db else "") or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        return ""
+    cached = db.get_setting("telegram_bot_username") if db else ""
+    if cached:
+        return cached
+    try:
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe", method="GET")
+        with urllib.request.urlopen(req, timeout=6) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+            uname = str((data.get("result") or {}).get("username") or "").strip().lstrip("@")
+            if uname and db is not None:
+                db.set_setting("telegram_bot_username", uname)
+            return uname
+    except Exception:
+        return ""
+
+
+def _tg_poll_pair_token(pair_token: str, *, db: Optional[HubDatabase] = None) -> Dict[str, Any]:
+    """Scan recent Telegram updates for `/start <PAIR_TOKEN>` or group addition matching THIS license's unique token."""
+    tok_clean = str(pair_token or "").strip().upper()
+    bot_tok = (db.get_setting("telegram_bot_token") if db else "") or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not bot_tok:
+        return {"ok": False, "paired": False, "error": "telegram_bot_token_missing"}
+    if not tok_clean:
+        return {"ok": False, "paired": False, "error": "pair_token_missing"}
+    try:
+        url = f"https://api.telegram.org/bot{bot_tok}/getUpdates?limit=60&timeout=1"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        for item in reversed(data.get("result") or []):
+            msg = item.get("message") or item.get("channel_post") or {}
+            text = str(msg.get("text") or "").strip()
+            if tok_clean in text.upper():
+                chat = msg.get("chat") or {}
+                cid = str(chat.get("id") or "").strip()
+                if not cid:
+                    continue
+                title = (
+                    chat.get("title")
+                    or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x).strip()
+                    or chat.get("username")
+                    or cid
+                )
+                return {
+                    "ok": True,
+                    "paired": True,
+                    "chat_id": cid,
+                    "chat_title": str(title),
+                    "chat_type": str(chat.get("type") or "private"),
+                }
+        return {"ok": True, "paired": False}
+    except Exception as exc:
+        return {"ok": False, "paired": False, "error": str(exc)[:120]}
 
 
 def _system_metrics() -> Dict[str, Any]:
@@ -187,14 +257,14 @@ class _GeminiHTTPSPool:
         except Exception:
             pass
 
-    def post_json(self, path_and_query: str, body: bytes, timeout_sec: float = 11.0) -> Tuple[int, bytes]:
-        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
+    def post_json(self, path: str, body: bytes, api_key: str, timeout_sec: float = 11.0) -> Tuple[int, bytes]:
+        headers = {"Content-Type": "application/json", "Connection": "keep-alive", "x-goog-api-key": api_key}
         last_exc: Optional[BaseException] = None
         for attempt in range(2):
             conn = self._acquire(timeout_sec)
             reused = conn.sock is not None
             try:
-                conn.request("POST", path_and_query, body=body, headers=headers)
+                conn.request("POST", path, body=body, headers=headers)
                 resp = conn.getresponse()
                 raw = resp.read()
                 status = int(resp.status)
@@ -232,7 +302,7 @@ def _call_gemini_model(
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return {"ok": False, "error": "missing_gemini_api_key", "transient": False}
-    path_q = f"/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+    path = f"/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
     prompt = f"{PROMPT_TEXT}\n{extra_instruction}\nContext: {context_note}" if extra_instruction else f"{PROMPT_TEXT}\nContext: {context_note}"
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     for b64 in frames_b64:
@@ -247,7 +317,7 @@ def _call_gemini_model(
 
     body = json.dumps({"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}).encode("utf-8")
     try:
-        status, raw = _GEMINI_POOL.post_json(path_q, body, timeout_sec=timeout_sec)
+        status, raw = _GEMINI_POOL.post_json(path, body, api_key, timeout_sec=timeout_sec)
         data = json.loads(raw.decode("utf-8", "ignore")) if raw else {}
         if status < 200 or status >= 300:
             msg = ((data.get("error") or {}).get("message") if isinstance(data, dict) else None) or f"gemini_http_{status}"
@@ -334,16 +404,25 @@ class HubContext:
         self,
         db: HubDatabase,
         *,
-        admin_password: str,
+        admin_password: str = "",
+        admin_password_hash: str = "",
         session_secret: str,
         evidence_dir: Optional[Path] = None,
     ) -> None:
         self.db = db
-        self.admin_password = admin_password
+        self.vault = db.vault
+        self.admin_hash = admin_password_hash or (hash_password(admin_password) if admin_password else "")
         self.session_secret = session_secret or secrets.token_hex(32)
         self.evidence_dir = Path(evidence_dir) if evidence_dir is not None else (db.db_path.parent / "evidence")
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        self.ota_dir = db.db_path.parent / "ota_releases"
+        self.ota_dir.mkdir(parents=True, exist_ok=True)
+        self.backup_dir = Path(os.environ.get("HUB_BACKUP_DIR") or (db.db_path.parent / "backups"))
         self.started_at = time.time()
+        self.tls_proof: Optional[str] = None  # `hub_tls.open_tls`; None: no TLS
+        self.browser_port = 0  # where browsers find the panel, if not on the port of the stores
+        self.challenge_dir = db.db_path.parent / "acme"
+        self._watched: Dict[str, float] = {}
         self._burst_lock = threading.Lock()
         self._burst: Dict[Tuple[str, int], int] = {}
         self._login_lock = threading.Lock()
@@ -366,6 +445,38 @@ class HubContext:
             return False
         expected = hmac.new(self.session_secret.encode("utf-8"), f"admin|{ts_s}".encode("utf-8"), hashlib.sha256).hexdigest()
         return hmac.compare_digest(sig, expected)
+
+    def is_admin_password(self, password: str, ip: str) -> bool:
+        """Whoever has been wrong too often is not even listened to."""
+        if not self.admin_hash or not self.check_login_allowed(ip):
+            return False
+        if password_matches(password, self.admin_hash):
+            self.clear_login_failures(ip)
+            return True
+        self.record_login_failure(ip)
+        return False
+
+    def store_file(self, name: str, data: bytes) -> None:
+        write_private(self.evidence_dir / name, self.vault.seal(data, name))
+
+    def read_file(self, name: str) -> Optional[bytes]:
+        try:
+            return self.vault.open((self.evidence_dir / name).read_bytes(), name)
+        except (OSError, ValueError):
+            return None
+
+    def note_viewing(self, clip_id: str) -> None:
+        """Who has looked at which clip belongs in the log, once per viewing: a player asks for a clip piece by piece."""
+        now = time.time()
+        with self._login_lock:
+            seen, self._watched = self._watched.get(clip_id, 0.0), {**{c: t for c, t in self._watched.items() if now - t < 600.0}, clip_id: now}
+        if now - seen > 600.0:
+            self.db.add_audit("admin", "evidence_view", clip_id)
+
+    def clean_up(self) -> None:
+        max_gb = float(self.db.get_setting("evidence_max_gb") or os.environ.get("HUB_EVIDENCE_MAX_GB", "40"))
+        self.db.prune_evidence(self.evidence_dir, max_gb=max_gb)
+        self.db.prune_records()
 
     def check_login_allowed(self, ip: str) -> bool:
         now = time.time()
@@ -411,6 +522,8 @@ class HubContext:
                 return {"ok": False, "status": 401, "error": f"license_{ver.get('reason', 'invalid')}"}
             vid = str(ver["license_id"])
             rec = self.db.get_license(license_id=vid, hwid=hwid)
+            if rec is not None and rec["license_id"] != vid and rec["status"] != "active":
+                rec = None  # an earlier licence of this computer: the money was given back, and another one was bought
             if rec is not None:
                 if rec["status"] != "active":
                     return {"ok": False, "status": 403, "error": f"license_{rec['status']}", "reason": rec.get("revoke_reason") or "Lisans askiya alindi/iptal edildi."}
@@ -436,6 +549,11 @@ class HubContext:
 
         return {"ok": False, "status": 401, "error": "license_required"}
 
+    def authorize_backup(self, headers: Dict[str, str], body: Dict[str, Any]) -> Dict[str, Any]:
+        """Clips are taken and deleted for a signed licence only: the number of a computer alone is no proof of anything."""
+        auth = self.authorize_vlm(headers, body)
+        return auth if not auth.get("ok") or auth["subject"].startswith("LIC:") else {"ok": False, "status": 401, "error": "license_required"}
+
 
 def make_handler(ctx: HubContext):
     class GhostHubHandler(BaseHTTPRequestHandler):
@@ -453,16 +571,39 @@ def make_handler(ctx: HubContext):
             return
 
         def _client_ip(self) -> str:
-            xf = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            return xf or (self.client_address[0] if self.client_address else "")
+            """The caller's address. Only a proxy on this very machine is believed when it names somebody else: otherwise
+            everybody could try passwords under ever new addresses."""
+            peer = self.client_address[0] if self.client_address else ""
+            named = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            return named if named and peer in LOCAL else peer
+
+        def _is_private_line(self) -> bool:
+            """TLS, or the machine itself (a proxy that has taken the TLS off, an SSH tunnel)."""
+            if isinstance(self.connection, ssl.SSLSocket):
+                return True
+            return bool(self.client_address) and self.client_address[0] in LOCAL and self.headers.get("X-Forwarded-Proto", "https") == "https"
+
+        def _refuse_plain(self, path: str) -> None:
+            """Without waiting for the pictures that may still be coming. A browser is sent to the encrypted panel; a store's
+            older program goes on to its other address, which is encrypted."""
+            self.close_connection = True
+            size = str(self.headers.get("Content-Length") or "0")
+            if size.isdigit() and int(size) <= 65536:  # unread it would tear the line down before the answer arrives
+                self.rfile.read(int(size))
+            if self.command == "GET" and not path.startswith("/api/"):
+                host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname or ""
+                if re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+                    port = "" if ctx.browser_port == 443 else f":{ctx.browser_port or self.server.server_address[1]}"
+                    self._send_bytes(307, b"", "text/plain", {"Location": f"https://{host}{port}/", "Connection": "close"})
+                    return
+            self._send_json(426, {"ok": False, "available": False, "error": "tls_required"}, {"Upgrade": "TLS/1.2", "Connection": "close"})
 
         def _security_headers(self) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ghost-License, X-Ghost-License-Key, X-Ghost-HWID")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 
         def _send_bytes(self, code: int, body: bytes, content_type: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
             use_gzip = (
@@ -485,11 +626,11 @@ def make_handler(ctx: HubContext):
             if payload:
                 self.wfile.write(payload)
 
-        def _send_file_range(self, file_path: Path, content_type: str) -> None:
-            if not file_path.is_file():
+        def _send_range(self, data: Optional[bytes], content_type: str) -> None:
+            if data is None:
                 self._send_json(404, {"ok": False, "error": "file_not_found"})
                 return
-            total = file_path.stat().st_size
+            total = len(data)
             rng = self.headers.get("Range", "")
             start, end = 0, max(0, total - 1)
             code = 200
@@ -512,15 +653,7 @@ def make_handler(ctx: HubContext):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
             self._security_headers()
             self.end_headers()
-            with open(file_path, "rb") as fh:
-                fh.seek(start)
-                rem = length
-                while rem > 0:
-                    chunk = fh.read(min(65536, rem))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    rem -= len(chunk)
+            self.wfile.write(data[start:start + length])
 
         def _send_json(self, code: int, payload: Dict[str, Any], extra_headers: Optional[Dict[str, str]] = None) -> None:
             self._send_bytes(code, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", extra_headers)
@@ -550,35 +683,37 @@ def make_handler(ctx: HubContext):
                 except Exception:
                     pass
             auth = self.headers.get("Authorization", "")
-            if auth.startswith("Bearer ") and ctx.admin_password:
-                return hmac.compare_digest(auth[7:].strip(), ctx.admin_password)
-            return False
-
-        def do_OPTIONS(self) -> None:
-            self._send_bytes(204, b"", "text/plain")
+            return auth.startswith("Bearer ") and ctx.is_admin_password(auth[7:].strip(), self._client_ip())
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
 
+            if path.startswith(CHALLENGE_PATH):
+                token = path[len(CHALLENGE_PATH):]
+                place = ctx.challenge_dir.joinpath(*CHALLENGE_PATH.strip("/").split("/"), token)
+                if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", token) and place.is_file():
+                    self._send_bytes(200, place.read_bytes(), "text/plain")
+                else:
+                    self._send_bytes(404, b"", "text/plain")
+                return
+
+            if path not in PLAIN_PATHS and not self._is_private_line():
+                self._refuse_plain(path)
+                return
+
             if path == "/":
                 self._send_bytes(200, ADMIN_DASHBOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            if path == "/health":
-                stores = ctx.db.list_stores()
-                vlm = ctx.db.vlm_summary_today()
-                ev_st = ctx.db.evidence_storage_stats()
+            if path == "/health":  # for everybody: how many stores there are and what they do is nobody's business
                 self._send_json(200, {
                     "ok": True,
                     "service": "ghost-central-hub",
-                    "version": "2.0.0",
-                    "stores_online": sum(1 for s in stores if s["online"]),
-                    "stores_total": len(stores),
+                    "version": "2.1.0",
+                    "tls": None if ctx.tls_proof is None else {"proof": ctx.tls_proof},
                     "vlm_ready": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
-                    "vlm_calls_today": vlm["total_calls"],
-                    "evidence_clips": ev_st["count"],
                     "uptime_sec": round(time.time() - ctx.started_at, 1),
                 })
                 return
@@ -601,6 +736,29 @@ def make_handler(ctx: HubContext):
                 self._handle_license_sync({"license_id": (qs.get("license_id") or [""])[0], "hwid": (qs.get("hwid") or [""])[0]})
                 return
 
+            if path == "/api/ota/manifest":
+                raw_m = ctx.db.get_setting("ota_manifest_json")
+                if not raw_m:
+                    self._send_json(200, {"ok": True, "available": False})
+                    return
+                try:
+                    m_obj = json.loads(raw_m)
+                except Exception:
+                    self._send_json(200, {"ok": True, "available": False})
+                    return
+                self._send_json(200, {"ok": True, "available": True, **m_obj})
+                return
+
+            m_ota = re.fullmatch(r"/api/ota/file/([A-Za-z0-9._-]{3,80})", path)
+            if m_ota:
+                fn = Path(m_ota.group(1)).name
+                fpath = ctx.ota_dir / fn
+                if not fpath.is_file():
+                    self._send_json(404, {"ok": False, "error": "ota_file_not_found"})
+                    return
+                self._send_bytes(200, fpath.read_bytes(), "application/octet-stream")
+                return
+
             # --- Admin-protected GET routes ---
             if not self._is_admin():
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
@@ -609,26 +767,66 @@ def make_handler(ctx: HubContext):
             if path == "/admin/api/overview":
                 tg_tok = ctx.db.get_setting("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
                 tg_chat = ctx.db.get_setting("telegram_chat_id") or os.environ.get("TELEGRAM_CHAT_ID", "")
+                tg_bot_user = ctx.db.get_setting("telegram_bot_username") or (_tg_get_bot_username(ctx.db) if tg_tok else "")
                 offline_s = float(ctx.db.get_setting("offline_sec") or os.environ.get("HUB_OFFLINE_SEC", "180"))
                 max_gb = float(ctx.db.get_setting("evidence_max_gb") or os.environ.get("HUB_EVIDENCE_MAX_GB", "40"))
+                stores_list = ctx.db.list_stores(offline_sec=offline_s)
+                lics_list = ctx.db.list_licenses()
+                ota_raw = ctx.db.get_setting("ota_manifest_json")
+                ota_info = None
+                if ota_raw:
+                    try:
+                        ota_info = json.loads(ota_raw)
+                    except Exception:
+                        ota_info = None
+                bk_status = read_last_backup_status(ctx.backup_dir) or read_last_backup_status(DEFAULT_BACKUP_DIR)
                 self._send_json(200, {
                     "ok": True,
-                    "stores": ctx.db.list_stores(offline_sec=offline_s),
-                    "licenses": ctx.db.list_licenses(),
+                    "stores": stores_list,
+                    "fleet_pilot": ctx.db.fleet_pilot_summary(stores_list, offline_sec=offline_s),
+                    "licenses": lics_list,
                     "vlm": ctx.db.vlm_summary_today(),
                     "vlm_7d": ctx.db.vlm_history_7d(),
-                    "evidence": ctx.db.list_evidence(60),
+                    "evidence": ctx.db.list_evidence(120),
                     "evidence_storage": {**ctx.db.evidence_storage_stats(), "max_gb": max_gb},
-                    "audit": ctx.db.list_audit(60),
+                    "audit": ctx.db.list_audit(120),
                     "system": _system_metrics(),
+                    "ota": ota_info,
+                    "backup": bk_status,
+                    "public_domain": os.environ.get("HUB_PUBLIC_DOMAIN", "").strip(),
                     "vlm_ready": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
                     "vlm_model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
                     "telegram_ready": bool(tg_tok and tg_chat),
+                    "telegram_bot_username": tg_bot_user,
+                    "telegram_paired_count": sum(1 for l in lics_list if str(l.get("telegram_chat_id") or "").strip()),
                     "telegram_chat_id": tg_chat,
                     "telegram_token_masked": (tg_tok[:6] + "..." + tg_tok[-4:]) if len(tg_tok) > 12 else ("Ayarlı" if tg_tok else ""),
                     "offline_sec": offline_s,
                     "can_issue_keys": can_issue_keys(),
                 })
+                return
+
+            if path == "/admin/api/store/pilot-report":
+                sid = str((qs.get("store_id") or [""])[0]).strip().upper()
+                offline_s = float(ctx.db.get_setting("offline_sec") or os.environ.get("HUB_OFFLINE_SEC", "180"))
+                stores_list = ctx.db.list_stores(offline_sec=offline_s)
+                if sid:
+                    match = next((s for s in stores_list if str(s.get("store_id") or "").upper() == sid), None)
+                    if match is None:
+                        self._send_json(404, {"ok": False, "error": "store_not_found"})
+                        return
+                    self._send_json(200, {"ok": True, "store": match, "pilot_report": match.get("pilot_report")})
+                    return
+                self._send_json(200, {"ok": True, "fleet_pilot": ctx.db.fleet_pilot_summary(stores_list, offline_sec=offline_s), "stores": stores_list})
+                return
+
+            if path == "/admin/api/store/logs":
+                sid = str((qs.get("store_id") or [""])[0]).strip().upper()
+                if not sid:
+                    self._send_json(400, {"ok": False, "error": "store_id_required"})
+                    return
+                logs = ctx.db.get_store_logs(sid)
+                self._send_json(200, {"ok": True, "store_id": sid, "logs": logs})
                 return
 
             # Stream evidence MP4 / JPG safely
@@ -643,8 +841,9 @@ def make_handler(ctx: HubContext):
                 if not fname:
                     self._send_json(404, {"ok": False, "error": "file_missing"})
                     return
-                safe_path = ctx.evidence_dir / Path(fname).name
-                self._send_file_range(safe_path, "video/mp4" if ext == "mp4" else "image/jpeg")
+                if ext == "mp4":
+                    ctx.note_viewing(cid)
+                self._send_range(ctx.read_file(Path(fname).name), "video/mp4" if ext == "mp4" else "image/jpeg")
                 return
 
             self._send_json(404, {"ok": False, "error": "not_found"})
@@ -677,6 +876,9 @@ def make_handler(ctx: HubContext):
 
         def do_POST(self) -> None:
             path = urllib.parse.urlparse(self.path).path.rstrip("/")
+            if path not in PLAIN_PATHS and not self._is_private_line():
+                self._refuse_plain(path)
+                return
             body = self._read_json()
             if body is None:
                 self._send_json(400, {"ok": False, "error": "invalid_json"})
@@ -688,15 +890,13 @@ def make_handler(ctx: HubContext):
                 if not ctx.check_login_allowed(ip):
                     self._send_json(429, {"ok": False, "error": "Cok fazla hatali deneme. 5 dakika bekleyin."})
                     return
-                pw = str(body.get("password") or "")
-                if not ctx.admin_password or not hmac.compare_digest(pw, ctx.admin_password):
-                    ctx.record_login_failure(ip)
+                if not ctx.is_admin_password(str(body.get("password") or ""), ip):
                     self._send_json(401, {"ok": False, "error": "Yonetici sifresi hatali."})
                     return
-                ctx.clear_login_failures(ip)
-                tok = ctx.sign_session()
+                ctx.db.add_audit("admin", "login", ip)
+                secure = "Secure; " if isinstance(self.connection, ssl.SSLSocket) else ""
                 self._send_json(200, {"ok": True}, extra_headers={
-                    "Set-Cookie": f"ghost_hub_sess={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+                    "Set-Cookie": f"ghost_hub_sess={ctx.sign_session()}; Path=/; HttpOnly; {secure}SameSite=Strict; Max-Age=604800"
                 })
                 return
 
@@ -721,7 +921,8 @@ def make_handler(ctx: HubContext):
                     )
                 rec = ctx.db.get_license(license_id=row.get("license_id", ""), hwid=row.get("store_id", ""))
                 lic_status = rec["status"] if rec else "active"
-                cmds = ctx.db.pop_pending_commands(row["store_id"])
+                # A command that anybody on the way could have written ("say nothing for twelve hours") waits for a safe line.
+                cmds = ctx.db.pop_pending_commands(row["store_id"]) if self._is_private_line() else []
                 self._send_json(200, {
                     "ok": True,
                     "store_id": row["store_id"],
@@ -735,14 +936,35 @@ def make_handler(ctx: HubContext):
                 self._handle_license_sync(body)
                 return
 
-            if path == "/api/evidence/upload":
+            if path == "/api/store/logs":
+                sid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("hwid") or body.get("store_id") or "")).upper()[:64]
+                logs = body.get("logs")
+                if not sid or not isinstance(logs, dict):
+                    self._send_json(400, {"ok": False, "error": "invalid_logs_payload"})
+                    return
+                ctx.db.save_store_logs(sid, logs)
+                self._send_json(200, {"ok": True, "store_id": sid, "lines": len(logs.get("lines") or [])})
+                return
+
+            if path in ("/api/evidence/upload", "/api/evidence/keep", "/api/evidence/delete"):
                 hdrs = {k.lower(): v for k, v in self.headers.items()}
-                auth = ctx.authorize_vlm(hdrs, body)
+                auth = ctx.authorize_backup(hdrs, body)
                 if not auth.get("ok"):
                     self._send_json(int(auth.get("status", 401)), {"ok": False, "error": auth.get("error", "unauthorized")})
                     return
+                lic = auth["subject"].removeprefix("LIC:")
                 sid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("hwid") or body.get("store_id") or auth["subject"])).upper()[:64]
                 cid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("clip_id") or f"ev_{int(time.time())}_{secrets.token_hex(3)}"))[:48]
+                there = ctx.db.get_evidence(cid)
+                if there is not None and (there["store_id"], there["license_id"]) != (sid, lic):
+                    self._send_json(409, {"ok": False, "error": "clip_of_another_store"})
+                    return
+                if path == "/api/evidence/delete":  # deleted in the store, or no theft after all
+                    self._send_json(200, {"ok": True, "deleted": ctx.db.delete_evidence(cid, ctx.evidence_dir)})
+                    return
+                if path == "/api/evidence/keep":  # confirmed in the store
+                    self._send_json(200, {"ok": True, "kept": ctx.db.keep_evidence(cid)})
+                    return
                 video_b64 = str(body.get("video_b64") or "").strip()
                 thumb_b64 = str(body.get("thumb_b64") or "").strip()
                 if not video_b64 and not thumb_b64:
@@ -756,13 +978,13 @@ def make_handler(ctx: HubContext):
                             self._send_json(413, {"ok": False, "error": "video_too_large"})
                             return
                         v_file = f"{cid}.mp4"
-                        (ctx.evidence_dir / v_file).write_bytes(v_raw)
+                        ctx.store_file(v_file, v_raw)
                         total_sz += len(v_raw)
                     if thumb_b64:
                         t_raw = base64.b64decode(thumb_b64, validate=True)
                         if len(t_raw) <= MAX_EVIDENCE_THUMB_BYTES:
                             t_file = f"{cid}.jpg"
-                            (ctx.evidence_dir / t_file).write_bytes(t_raw)
+                            ctx.store_file(t_file, t_raw)
                             total_sz += len(t_raw)
                 except Exception as exc:
                     self._send_json(400, {"ok": False, "error": f"bad_media_b64: {exc}"})
@@ -772,7 +994,7 @@ def make_handler(ctx: HubContext):
                     clip_id=cid,
                     store_id=sid,
                     store_name=str(body.get("store_name") or auth.get("store_name") or sid),
-                    license_id=str(body.get("license_id") or ""),
+                    license_id=lic,
                     camera_name=str(body.get("camera_name") or "Kamera 1"),
                     reason=str(body.get("reason") or "Supheli gizleme"),
                     confidence=float(body.get("confidence") or 0.0),
@@ -780,9 +1002,9 @@ def make_handler(ctx: HubContext):
                     video_file=v_file,
                     thumb_file=t_file,
                     size_bytes=total_sz,
+                    keep_hours=float(body.get("keep_hours") or 24.0 * KEEP_CLIPS_DAYS),
                 )
-                max_gb = float(ctx.db.get_setting("evidence_max_gb") or os.environ.get("HUB_EVIDENCE_MAX_GB", "40"))
-                ctx.db.prune_evidence(ctx.evidence_dir, max_gb=max_gb, max_age_days=30)
+                ctx.clean_up()
                 self._send_json(200, {"ok": True, "clip_id": ev_row["clip_id"], "size_bytes": total_sz})
                 return
 
@@ -903,10 +1125,10 @@ def make_handler(ctx: HubContext):
                     return
 
                 ctx.db.record_vlm_outcome(auth["subject"], out["verdict"], escalated=bool(out.get("escalated")), day_utc=day)
+                # Nothing about what somebody did and where: the log of the system is kept for long and is not encrypted.
                 print(
-                    f"[VLM] subj={auth['subject']} trig={trigger} cam={cam} frames={len(frames)} "
-                    f"verdict={out['verdict']} conf={out['confidence']:.2f} esc={bool(out.get('escalated'))} "
-                    f"prov={out['provider']} reason={out['reason_tr']!r}",
+                    f"[VLM] subj={auth['subject']} trig={trigger} frames={len(frames)} verdict={out['verdict']} "
+                    f"conf={out['confidence']:.2f} esc={bool(out.get('escalated'))} prov={out['provider']}",
                     flush=True,
                 )
                 self._send_json(200, {
@@ -999,11 +1221,80 @@ def make_handler(ctx: HubContext):
                 self._send_json(200, {"ok": True, "license": rec})
                 return
 
+            if path == "/admin/api/license/extend":
+                lid = str(body.get("license_id") or "").strip().upper()
+                add_days = int(body.get("days") or 30)
+                rec = ctx.db.extend_license(lid, add_days)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "license_not_found"})
+                    return
+                ctx.db.add_audit("admin", "license_extend", lid, f"+{add_days}d -> {rec['expires_ymd']}")
+                self._send_json(200, {"ok": True, "license": rec})
+                return
+
+            if path == "/admin/api/license/telegram-pair":
+                lid = str(body.get("license_id") or "").strip().upper()
+                rotate = bool(body.get("rotate"))
+                rec = ctx.db.ensure_license_telegram_token(lid, rotate=rotate)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "license_not_found"})
+                    return
+                bot_user = _tg_get_bot_username(ctx.db)
+                tok = str(rec.get("telegram_pair_token") or "")
+                priv_url = f"https://t.me/{bot_user}?start={tok}" if (bot_user and tok) else ""
+                grp_url = f"https://t.me/{bot_user}?startgroup={tok}" if (bot_user and tok) else ""
+                if rotate:
+                    ctx.db.add_audit("admin", "license_tg_rotate", lid, "rotated pair token")
+                self._send_json(200, {
+                    "ok": True,
+                    "license_id": rec["license_id"],
+                    "store_name": rec.get("store_name") or rec["license_id"],
+                    "bot_username": bot_user,
+                    "pair_token": tok,
+                    "private_url": priv_url,
+                    "group_url": grp_url,
+                    "telegram_chat_id": rec.get("telegram_chat_id") or "",
+                    "telegram_chat_title": rec.get("telegram_chat_title") or "",
+                })
+                return
+
+            if path == "/admin/api/license/telegram-poll":
+                lid = str(body.get("license_id") or "").strip().upper()
+                rec = ctx.db.ensure_license_telegram_token(lid, rotate=False)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "license_not_found"})
+                    return
+                res = _tg_poll_pair_token(str(rec.get("telegram_pair_token") or ""), db=ctx.db)
+                if res.get("paired"):
+                    updated = ctx.db.bind_license_telegram_chat(
+                        license_id=lid,
+                        chat_id=str(res["chat_id"]),
+                        chat_title=str(res.get("chat_title") or ""),
+                    )
+                    store_lbl = str((updated or rec).get("store_name") or lid)
+                    _send_telegram(
+                        f"✅ Ghost Detection Pro — {store_lbl} (Lisans: {lid}) için özel Telegram sohbeti QR ile bağlandı!\n"
+                        f"Bu sohbet yalnızca bu lisansın/mağazanın alarmlarına özeldir.",
+                        db=ctx.db,
+                        chat_id_override=str(res["chat_id"]),
+                    )
+                    ctx.db.add_audit("admin", "license_tg_pair", lid, f"chat={res.get('chat_title') or res['chat_id']}")
+                    self._send_json(200, {"ok": True, "paired": True, "chat_id": res["chat_id"], "chat_title": res.get("chat_title") or "", "license": updated})
+                    return
+                self._send_json(200, {
+                    "ok": bool(res.get("ok", True)),
+                    "paired": bool(rec.get("telegram_chat_id")),
+                    "chat_id": rec.get("telegram_chat_id") or "",
+                    "chat_title": rec.get("telegram_chat_title") or "",
+                    "error": res.get("error") or "",
+                })
+                return
+
             if path == "/admin/api/store/command":
                 sid = str(body.get("store_id") or "").strip().upper()
                 cmd = str(body.get("command") or "").strip()
                 pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary"}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check"}
                 if not sid or cmd not in allowed_cmds:
                     self._send_json(400, {"ok": False, "error": "invalid_store_or_command"})
                     return
@@ -1012,9 +1303,90 @@ def make_handler(ctx: HubContext):
                 self._send_json(200, {"ok": True, "command": queued})
                 return
 
+            if path == "/admin/api/store/command-bulk":
+                cmd = str(body.get("command") or "").strip()
+                pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check"}
+                if cmd not in allowed_cmds:
+                    self._send_json(400, {"ok": False, "error": "invalid_command"})
+                    return
+                offline_s = float(ctx.db.get_setting("offline_sec") or os.environ.get("HUB_OFFLINE_SEC", "180"))
+                cnt = ctx.db.enqueue_command_bulk(cmd, pl, online_only=bool(body.get("online_only", True)), offline_sec=offline_s)
+                ctx.db.add_audit("admin", f"store_cmd_bulk:{cmd}", f"{cnt} stores", json.dumps(pl, ensure_ascii=False))
+                self._send_json(200, {"ok": True, "queued_count": cnt})
+                return
+
+            if path == "/admin/api/ota/publish":
+                ver = re.sub(r"[^0-9A-Za-z._-]", "", str(body.get("version") or "")).strip()[:32]
+                notes = str(body.get("release_notes") or "").strip()[:300]
+                b64 = str(body.get("bundle_b64") or "").strip()
+                if not ver or not b64:
+                    self._send_json(400, {"ok": False, "error": "version_and_bundle_required"})
+                    return
+                try:
+                    raw_zip = base64.b64decode(b64, validate=True)
+                    if not (22 <= len(raw_zip) <= 25 * 1024 * 1024):
+                        raise ValueError("invalid_size")
+                    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+                        names = [n for n in zf.namelist() if not n.endswith("/")]
+                    if not names:
+                        raise ValueError("empty_zip")
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": f"invalid_zip:{exc}"})
+                    return
+                fname = f"ghost_ota_{ver}.zip"
+                (ctx.ota_dir / fname).write_bytes(raw_zip)
+                sha = hashlib.sha256(raw_zip).hexdigest()
+                pub_dom = os.environ.get("HUB_PUBLIC_DOMAIN", "").strip()
+                base_origin = f"https://{pub_dom}" if pub_dom else f"http://{os.environ.get('HUB_PUBLIC_HOST', '93.177.102.28')}"
+                manifest = {
+                    "version": ver,
+                    "release_notes": notes,
+                    "published_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "file_count": len(names),
+                    "bundle": {
+                        "filename": fname,
+                        "url": f"{base_origin}/api/ota/file/{fname}",
+                        "sha256": sha,
+                        "size_bytes": len(raw_zip),
+                    },
+                    "models": [],
+                }
+                if body.get("signature"):
+                    signed = {**manifest, "signature": str(body["signature"]).strip()}
+                elif can_issue_keys():
+                    signed = sign_ota_manifest(manifest)
+                else:
+                    self._send_json(400, {"ok": False, "error": "signing_key_missing"})
+                    return
+                ctx.db.set_setting("ota_manifest_json", json.dumps(signed, ensure_ascii=False))
+                ctx.db.add_audit("admin", "ota_publish", ver, f"{fname} ({len(names)} files, sha={sha[:12]})")
+                self._send_json(200, {"ok": True, "manifest": signed})
+                return
+
+            if path == "/admin/api/backup/run":
+                try:
+                    info = run_encrypted_backup(db_path=ctx.db.db_path, backup_dir=ctx.backup_dir, vault=ctx.vault)
+                    ctx.db.add_audit("admin", "hub_backup", info["file"], f"{info['size_kb']} KB ({info['offsite']})")
+                    self._send_json(200, {"ok": True, "backup": info})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/admin/api/store/notes":
+                sid = str(body.get("store_id") or "").strip().upper()
+                notes = str(body.get("notes") or "").strip()
+                rec = ctx.db.set_store_notes(sid, notes)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "store_not_found"})
+                    return
+                ctx.db.add_audit("admin", "store_notes", sid, notes[:80])
+                self._send_json(200, {"ok": True, "store": rec})
+                return
+
             if path == "/admin/api/store/delete":
                 sid = str(body.get("store_id") or "").strip().upper()
-                ok = ctx.db.delete_store(sid)
+                ok = ctx.db.delete_store(sid, ctx.evidence_dir)
                 if ok:
                     ctx.db.add_audit("admin", "store_delete", sid, "")
                 self._send_json(200, {"ok": ok})
@@ -1031,6 +1403,8 @@ def make_handler(ctx: HubContext):
             if path == "/admin/api/settings":
                 if "telegram_bot_token" in body and str(body["telegram_bot_token"]).strip():
                     ctx.db.set_setting("telegram_bot_token", str(body["telegram_bot_token"]).strip())
+                    ctx.db.set_setting("telegram_bot_username", "")
+                    _tg_get_bot_username(ctx.db)
                 if "telegram_chat_id" in body:
                     ctx.db.set_setting("telegram_chat_id", str(body["telegram_chat_id"]).strip())
                 if "offline_sec" in body:
@@ -1042,7 +1416,7 @@ def make_handler(ctx: HubContext):
                 return
 
             if path == "/admin/api/telegram/test":
-                ok, info = _send_telegram("✅ Ghost Central Hub (VDS 93.177.102.28): 7/24 elektrik/internet kesintisi gözcüsü bağlantısı doğrulandı!", db=ctx.db)
+                ok, info = _send_telegram("✅ Ghost Central Hub: 7/24 elektrik/internet kesintisi gözcüsü bağlantısı doğrulandı!", db=ctx.db)
                 self._send_json(200 if ok else 400, {"ok": ok, "detail": info})
                 return
 
@@ -1070,30 +1444,91 @@ def _start_offline_watchdog(db: HubDatabase, stop_ev: threading.Event) -> None:
     threading.Thread(target=_loop, name="hub-offline-watchdog", daemon=True).start()
 
 
+def _start_cleaning(ctx: HubContext, stop_ev: threading.Event, first_after_sec: float = 120.0, every_sec: float = 3600.0) -> None:
+    """Encrypts what an older hub has left readable, and deletes on time even if no store sends anything any more.
+
+    Not at once: until then `kur.sh` has found out whether the new hub runs, and could still go back to the old one."""
+
+    def _loop() -> None:
+        pause = first_after_sec
+        while not stop_ev.wait(pause):
+            pause = every_sec
+            try:
+                ctx.clean_up()
+                done = seal_files(ctx.vault, ctx.evidence_dir)
+                if done:
+                    print(f"{done} eski kanit dosyasi sifrelendi", flush=True)
+            except Exception as exc:
+                print(f"temizlik yapilamadi: {exc}", flush=True)
+
+    threading.Thread(target=_loop, name="hub-cleaning", daemon=True).start()
+
+
 class _ProductionHubServer(ThreadingHTTPServer):
-    """High-concurrency ThreadingHTTPServer with 128-slot TCP backlog and daemon threads."""
+    """High-concurrency ThreadingHTTPServer with 128-slot TCP backlog and daemon threads.
+
+    Whoever begins with a TLS handshake gets TLS. In plain text there is only what `PLAIN_PATHS` allows."""
 
     request_queue_size = 128
     daemon_threads = True
     allow_reuse_address = True
 
+    def __init__(self, address: Tuple[str, int], handler: Any, tls: Callable[[], ssl.SSLContext]) -> None:
+        super().__init__(address, handler)
+        self._tls = tls
+
+    def finish_request(self, request: Any, client_address: Any) -> None:  # in the thread of this connection
+        request.settimeout(15.0)
+        try:
+            encrypted = request.recv(1, socket.MSG_PEEK) == b"\x16"
+            line = self._tls().wrap_socket(request, server_side=True) if encrypted else request
+        except OSError:  # a port scanner, or a store that has hung up
+            return
+        try:
+            super().finish_request(line, client_address)
+        finally:
+            if encrypted:
+                self.shutdown_request(line)  # `request` is only its empty shell by now
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A caller that hangs up is no news, and the log keeps no addresses."""
+        exc = sys.exc_info()[1]
+        if not isinstance(exc, OSError):
+            print(f"istek islenemedi: {type(exc).__name__}: {exc}", flush=True)
+
 
 def main() -> None:
+    os.umask(0o077)  # what the hub writes is for the hub alone
     base_dir = Path(__file__).resolve().parent
-    load_dotenv(base_dir / ".env")
+    load_settings(base_dir)
     host = os.environ.get("HUB_HOST", "0.0.0.0").strip()
     port = int(os.environ.get("HUB_PORT", "80"))
-    db_path = os.environ.get("HUB_DB_PATH", str(base_dir / "data" / "hub.db"))
-    admin_pw = os.environ.get("HUB_ADMIN_PASSWORD", "").strip()
-    sess_sec = os.environ.get("HUB_SESSION_SECRET", "").strip() or secrets.token_hex(32)
+    db_path = Path(os.environ.get("HUB_DB_PATH", str(base_dir / "data" / "hub.db")))
 
-    db = HubDatabase(db_path)
-    ctx = HubContext(db, admin_password=admin_pw, session_secret=sess_sec)
+    db = HubDatabase(db_path, Vault(_data_key(db_path)))
+    ctx = HubContext(
+        db,
+        admin_password=os.environ.get("HUB_ADMIN_PASSWORD", "").strip(),
+        admin_password_hash=os.environ.get("HUB_ADMIN_PASSWORD_HASH", "").strip(),
+        session_secret=os.environ.get("HUB_SESSION_SECRET", "").strip(),
+    )
+    own_tls, ctx.tls_proof = open_tls(db_path.parent)
+    vouched = "" if ctx.tls_proof else "; sertifika lisans anahtariyla imzali degil: GHOST_LICENSE_PRIVATE_KEY_HEX yok"
     stop_ev = threading.Event()
     _start_offline_watchdog(db, stop_ev)
+    _start_cleaning(ctx, stop_ev)
 
-    server = _ProductionHubServer((host, port), make_handler(ctx))
-    print(f"Ghost Central Hub v2.0 listening on http://{host}:{port} (db={db_path}, backlog=128)", flush=True)
+    server = _ProductionHubServer((host, port), make_handler(ctx), lambda: own_tls)
+    # Browsers: on their usual port, with a certificate they know if there is one. The stores know the hub's own.
+    browser_port = int(os.environ.get("HUB_BROWSER_PORT", "443"))
+    try:
+        if browser_port:
+            panel = _ProductionHubServer((host, browser_port), make_handler(ctx), BrowserTLS(own_tls, BROWSER_CERT).context)
+            ctx.browser_port = browser_port
+            threading.Thread(target=panel.serve_forever, name="hub-browser-port", daemon=True).start()
+    except OSError as exc:
+        print(f"{browser_port} numarali kapi acilamadi ({exc}); panel https://...:{port}/ adresinde", flush=True)
+    print(f"Ghost Central Hub v2.1 listening on {host}:{port} (https{vouched}; db={db_path}, backlog=128)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1102,6 +1537,18 @@ def main() -> None:
         stop_ev.set()
         server.server_close()
         db.close()
+
+
+def _data_key(db_path: Path) -> str:
+    """The key for the data. `kur.sh` puts it into the encrypted settings; a hub started by hand keeps its own beside the
+    data folder, never in it."""
+    key = os.environ.get("HUB_DATA_KEY", "").strip()
+    if key:
+        return key
+    place = db_path.resolve().parent.with_name("hub_data.key")
+    if not place.is_file():
+        write_private(place, secrets.token_hex(32).encode("ascii"))
+    return place.read_text(encoding="ascii").strip()
 
 
 if __name__ == "__main__":

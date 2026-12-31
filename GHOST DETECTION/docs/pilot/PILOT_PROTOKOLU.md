@@ -32,19 +32,19 @@ Pilot süresince Yazılım için hiçbir ücret alınmaz, mağaza da Geliştiric
 
 1. Yazılım **deneme aşamasındadır**. Uyarılar şüpheli hareketlere dikkat çekmek içindir; tek başına suç isnadı, müşteri durdurma, üst araması veya gözaltı için gerekçe **değildir**.
 2. Personel, bir uyarı üzerine müşteriye yaklaşmadan önce görüntüyü kendisi değerlendirir. Müşteriyle ilgili her karar ve işlem mağazanın sorumluluğundadır.
-3. Geliştirici, Yazılımın her hırsızlığı yakalayacağını veya yanlış alarm vermeyeceğini taahhüt etmez. Pilot öncesi ölçümlerde (görülmemiş gerçek CCTV videoları) sistem hırsızlıkların yaklaşık **%38'ini** yakalamış, normal hareketlerin yaklaşık **%8,5'inde** yanlış alarm vermiştir. Pilotun amacı bu değerleri mağazaya özel veriyle iyileştirmektir.
+3. Geliştirici, Yazılımın her hırsızlığı yakalayacağını veya yanlış alarm vermeyeceğini taahhüt etmez. Yazılım bazı olayları kaçırır, bazen de yanlış uyarı verir. Pilotun amacı bunun mağazada ne sıklıkta olduğunu görmek ve azaltmaktır.
 4. Mağaza mevcut güvenlik önlemlerini (personel, kamera kaydı, alarm) pilot boyunca sürdürür.
 5. Yazılımın ve tüm kaynak kodunun, modellerin ve pilot sonucunda geliştirilen yeni model sürümlerinin fikrî mülkiyeti **Geliştiriciye** aittir. Mağaza Yazılımı kopyalayamaz, satamaz, başkasına veremez.
 
 ## 6. Kişisel Verilerin İşlenmesi (KVKK)
 
 1. Kamera görüntülerinin **veri sorumlusu mağazadır**. Mağaza, girişte ve kasa yanında hem genel KVKK tabelasını hem de [PILOT_KVKK_EK_AYDINLATMA.md](PILOT_KVKK_EK_AYDINLATMA.md) ek metnini görünür biçimde asar ve çalışanlarını yazılı olarak bilgilendirir.
-2. Yazılım mağazadaki yerel bilgisayarda çalışır. Canlı görüntüler internete veya buluta gönderilmez. Yazılım **yüz tanıma veya kimlik tespiti yapmaz.**
-3. Geliştiriciye yalnızca **eğitim paketi** verilir. Paketi mağaza yöneticisi yönetim panelinden (*Eğitim paketini indir*) kendisi oluşturur. Paket şunları içerir:
-   - personelin "Onayla" veya "Yanlış" dediği uyarıların kısa video klipleri, kareleri ve kişi kırpıntıları;
+2. Yazılım mağazadaki yerel bilgisayarda çalışır. Canlı görüntü internete gönderilmez. Mağaza kurulumda izin verirse, emin olunamayan bir ana ait en çok 10 küçük resim, herkesin başı kapatılarak, ikinci kontrol için Google Gemini hizmetine sorulur. Yazılım **yüz tanıma veya kimlik tespiti yapmaz.**
+3. Geliştiriciye yalnızca **eğitim paketi** verilir. Paket ancak mağaza *Ayarlar → Gizlilik → Eğitim için kopya sakla* seçeneğini açtıysa dolar; mağaza yöneticisi yönetim panelinden (*Eğitim paketini indir*) kendisi oluşturur. Paket şunları içerir:
+   - personelin "Doğru" veya "Yanlış" dediği uyarıların kısa video klipleri ve resimleri;
    - personelin bildirdiği, sistemin kaçırdığı olayların kamera ve saat bilgisi.
 
-   Yüz kırpıntıları pakete konmaz. **Klip ve tam karelerde yüzler görünebilir.**
+   Kliplerde ve resimlerde başlar kapatılır. **Arada bir yüz açık kalabilir;** paket bu yüzden kişisel veri gibi korunur.
 4. Geliştirici (Veri İşleyen) eğitim paketini:
    - yalnızca Yazılımın tespit modellerini eğitmek ve ölçmek için kullanır;
    - kişileri tanımlamaya, izlemeye veya başka bir amaçla kullanmaya çalışmaz;
@@ -59,7 +59,7 @@ Pilot süresince Yazılım için hiçbir ücret alınmaz, mağaza da Geliştiric
 
 Pilot sona erdiğinde:
 - Geliştirici Yazılımı mağaza bilgisayarından kaldırır veya mağaza ücretli kullanıma geçer;
-- mağaza bilgisayarındaki uyarı kayıtları mağazanın saklama politikasına (genel tabelada en fazla 14 gün) göre silinir;
+- mağaza bilgisayarındaki uyarı kayıtları mağazanın *Ayarlar → Gizlilik* bölümünde seçtiği sürede silinir; Yazılım kaldırılacaksa mağaza önce kayıtları siler;
 - Geliştiricideki eğitim paketleri 6.4 maddesine göre silinir.
 
 ## 8. Diğer

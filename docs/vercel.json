@@ -1,5 +1,9 @@
 {
   "cleanUrls": true,
+  "functions": {
+    "api/webhook/*.js": { "maxDuration": 60 },
+    "api/checkout-result.js": { "maxDuration": 60 }
+  },
   "headers": [
     {
       "source": "/(.*)",

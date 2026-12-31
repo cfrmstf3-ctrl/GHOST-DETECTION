@@ -20,6 +20,7 @@ from alert_decision import (
     SUSTAINED_TRIGGER,
     DecisionInputs,
     covered_share,
+    crop_look_due,
     effective_mm_threshold,
     hands_matter,
     held_back,
@@ -37,6 +38,7 @@ from body_intake_rule import (
     INSERT_RECHECK_SEC,
     INSERT_WAIT_SEC,
     expand_box_2x,
+    perspective_torso_height,
     should_use_pose_rule,
 )
 from detector_models import (
@@ -52,176 +54,24 @@ from distant_cctv import (
     find_distant_track_bridge,
     should_trigger_departure_check,
 )
-from evidence_pipeline import shelf_polygons_pixels
+from evidence_pipeline import head_box, heads_in
 from exit_trajectory import EXIT_ALERT_MESSAGE
 from last_look import Held
 from multi_thief import FramePersonSnapshot, draw_multi_focus_hud
 from object_tracker import draw_tracked_items
 from overlay_renderer import draw_crowd_person, draw_person_overlay
+from pose_track_manager import PoseTrackManagerMixin
 from smart_analytics import (
     FALL_ALERT_MESSAGE,
     compute_focus_point,
     render_best_dual_hand_zooms,
     render_dual_hand_zooms,
-    render_oxania_focus_zoom,
+    render_focus_zoom,
 )
 
 
-class DetectorPosePipelineMixin:
+class DetectorPosePipelineMixin(PoseTrackManagerMixin):
     """High-recall pose + continuous 2x crop + temporal + distant CCTV + multi-thief pipeline."""
-
-    def _mark_role(self, tid: int, bbox: Tuple[int, int, int, int], frame: np.ndarray, reaching: bool, now: float) -> str:
-        scene = self._active_scene
-        if scene is None:
-            return ""
-        h, w = frame.shape[:2]
-        x1, y1, x2, y2 = bbox
-        nx = ((x1 + x2) * 0.5) / max(1, w)
-        ny = (y1 + 0.82 * max(1, y2 - y1)) / max(1, h)
-        return scene.observe(tid, nx, ny, reaching, now)
-
-    @staticmethod
-    def _compute_torso_hist(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
-        fh, fw = frame.shape[:2]
-        x1, y1, x2, y2 = bbox
-        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
-        tx1 = max(0, int(x1 + 0.20 * bw))
-        tx2 = min(fw, int(x2 - 0.20 * bw))
-        ty1 = max(0, int(y1 + 0.16 * bh))
-        ty2 = min(fh, int(y1 + 0.58 * bh))
-        crop = frame[ty1:ty2, tx1:tx2]
-        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
-            return None
-        small = cv2.resize(crop, (16, 16), interpolation=cv2.INTER_AREA)
-        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        h_h = cv2.calcHist([hsv], [0], None, [12], [0, 180]).flatten()
-        h_s = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
-        h_v = cv2.calcHist([hsv], [2], None, [4], [0, 256]).flatten()
-        vec = np.concatenate([h_h, h_s, h_v]).astype(np.float32)
-        nrm = float(np.linalg.norm(vec))
-        return (vec / nrm) if nrm > 1e-6 else None
-
-    def _get_or_restore_track(
-        self,
-        tid: int,
-        frame: np.ndarray,
-        bbox: Tuple[int, int, int, int],
-        now: float,
-        on_screen: Set[int],
-    ) -> PersonTrackState:
-        """State of this track id; a new id takes over the state of a similar person who just vanished nearby.
-
-        `on_screen` = every track id in the current frame: their state is never handed to someone else.
-        """
-        st = self.tracks.get(tid)
-        if st is not None:
-            return st
-        x1, y1, x2, y2 = bbox
-        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
-        sz = max(24.0, float(max(x2 - x1, y2 - y1)))
-        new_hist = self._compute_torso_hist(frame, bbox)
-
-        best_lost_id: Optional[int] = None
-        best_score = -1.0
-        # The tracker often gives the same person a new id after a short miss. Their old state is then still in
-        # self.tracks (it moves to _lost_tracks only after 8 s), so look there too.
-        missing = [(k, v) for k, v in self.tracks.items() if k not in on_screen]
-        for lid, lst in list(self._lost_tracks.items()) + missing:
-            dt = now - lst.last_seen
-            if dt < 0.0 or dt > 10.0:
-                self._lost_tracks.pop(lid, None)
-                continue
-            lx1, ly1, lx2, ly2 = lst.last_bbox
-            lsz = max(24.0, float(max(lx2 - lx1, ly2 - ly1)))
-            ratio = sz / max(1.0, lsz)
-            if ratio < 0.42 or ratio > 2.35:
-                continue
-            dist = float(np.hypot(cx - 0.5 * (lx1 + lx2), cy - 0.5 * (ly1 + ly2)))
-            if dist > 1.75 * max(sz, lsz):
-                continue
-            app_sim = 0.70
-            if new_hist is not None and lst.torso_hist is not None:
-                app_sim = float(np.dot(new_hist, lst.torso_hist))
-                if app_sim < 0.52:
-                    continue
-            comb = app_sim - 0.25 * (dist / max(1.0, max(sz, lsz)))
-            if comb > best_score:
-                best_score = comb
-                best_lost_id = lid
-
-        # Upgrade #5: Distant-CCTV Velocity + HSV Clothing Bridge across 3.8s shelf/shopper occlusions
-        bridged_distant = False
-        if best_lost_id is None and new_hist is not None:
-            bridge_id = find_distant_track_bridge(
-                bbox=bbox,
-                frame_shape=frame.shape[:2],
-                now=now,
-                new_hist=new_hist,
-                candidates=list(self._lost_tracks.items()) + missing,
-                max_gap_sec=3.8,
-            )
-            if bridge_id is not None:
-                best_lost_id = bridge_id
-                bridged_distant = True
-
-        if best_lost_id is not None:
-            restored = self._lost_tracks.pop(best_lost_id, None) or self.tracks.pop(best_lost_id)
-            restored.track_id = tid
-            restored.last_seen = now
-            restored.last_bbox = bbox
-            if new_hist is not None:
-                restored.torso_hist = new_hist
-            self.tracks[tid] = restored
-            ov_mon = getattr(self, "overhead_monitor", None)
-            if ov_mon is not None:
-                ov_mon.transfer_track(self._active_camera_name or self.config.camera_name, best_lost_id, tid)
-            if bridged_distant:
-                self.stats["distant_track_bridges"] = int(self.stats.get("distant_track_bridges", 0)) + 1
-            return restored
-
-        created = PersonTrackState(track_id=tid, first_seen=now, last_seen=now, torso_hist=new_hist)
-        self.tracks[tid] = created
-        return created
-
-    def _save_and_prune_tracks(self, now: float) -> None:
-        stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > 8.0]
-        for tid in stale:
-            st = self.tracks.pop(tid, None)
-            if st is not None and (
-                st.signals.shop_ema >= 0.15
-                or st.intake.source
-                or len(st.crop_tube) >= 3
-                or len(st.vlm_tube) >= 2
-            ):
-                self._lost_tracks[tid] = st
-            self._focus_until.pop(tid, None)
-        for lid in list(self._lost_tracks.keys()):
-            if (now - self._lost_tracks[lid].last_seen) > 10.0:
-                self._lost_tracks.pop(lid, None)
-        if len(self._lost_tracks) > 16:
-            oldest = sorted(self._lost_tracks.items(), key=lambda kv: kv[1].last_seen)[: len(self._lost_tracks) - 16]
-            for lid, _ in oldest:
-                self._lost_tracks.pop(lid, None)
-        # Hard cap for crowded scenes to keep weak PCs stable.
-        max_tracks = 60 if self._profile_key == "eco" else 100
-        if len(self.tracks) > max_tracks:
-            ranked = sorted(
-                self.tracks.items(),
-                key=lambda kv: (
-                    1 if (kv[1].signals.shop_ema >= 0.15 or kv[1].intake.source) else 0,
-                    kv[1].last_seen,
-                ),
-            )
-            for tid, _ in ranked[: len(self.tracks) - max_tracks]:
-                self.tracks.pop(tid, None)
-
-    def _watch_hands(self, now: float, frame: np.ndarray, *people: Any) -> None:
-        """Keep what the hands of everybody in view look like, for the last look before an alert."""
-        seen = self.hand_watch.add(self._active_camera_name, now, frame, *people)
-        self.hand_states.add(
-            now, frame, seen, {tid: state.hands for tid, state in self.tracks.items()},
-            {tid: state.intake.candidate_bag_box for tid, state in self.tracks.items()},
-        )
 
     def _analyze_pose_model(
         self,
@@ -263,11 +113,17 @@ class DetectorPosePipelineMixin:
         kp_conf = keypoints_obj.conf.cpu().numpy() if keypoints_obj is not None and keypoints_obj.conf is not None else None
         xyxy_list = boxes.xyxy.cpu().numpy()
         confs_box = boxes.conf.cpu().numpy() if boxes.conf is not None else np.ones(len(xyxy_list), dtype=np.float32)
+        heads: List[Tuple[int, int, int, int]] = []  # of everybody, in `hi_frame`: hidden in what the cloud AI gets to see
+        if self.config.vlm_check_enabled:
+            for i, box in enumerate(xyxy_list):
+                known = kp_xy is not None and i < len(kp_xy)
+                hd = head_box(box, kp_xy[i] if known else None, kp_conf[i] if known and kp_conf is not None else None)
+                heads.append((int(hd[0] * sx_hi), int(hd[1] * sy_hi), int(hd[2] * sx_hi), int(hd[3] * sy_hi)))
 
         # Upgrade #4: Update shopper-free clean shelf background every 2nd analyzed frame (<0.15 ms avg)
         shelf_delta_grid: Optional[np.ndarray] = None
         sd_det = getattr(self, "shelf_delta", None)
-        if sd_det is not None and self.config.vlm_check_enabled and (int(getattr(self, "_analyze_count", 0)) % 2 == 0):
+        if sd_det is not None and self.config.vlm_check_enabled and self._pictures.get(self._active_camera_name, 1) % 2 == 1:
             all_work_boxes = [tuple(int(v) for v in b) for b in xyxy_list]
             shelf_delta_grid = sd_det.update_background(
                 self._active_camera_name or self.config.camera_name,
@@ -350,10 +206,12 @@ class DetectorPosePipelineMixin:
                     if pk_d is not None and pc_d is not None:
                         batched_distant_poses[tid_d] = (pk_d, pc_d)
 
-        # Performance: Pre-batch 2x shoplifting crop scans across shoppers (~1.9x faster via THROUGHPUT pool)
+        # Performance: Pre-batch 2x shoplifting crop scans across shoppers (~1.9x faster via THROUGHPUT pool).
+        # With more people than looks, whoever waited longest comes first; for somebody active the waiting counts double.
+        looks_left = self._crop_looks_per_picture()
         batched_shop_scores: Dict[int, Tuple[float, float]] = {}
         if self._closer_look_ready() and len(person_order) >= 2:
-            shop_cands: List[Tuple[int, Tuple[int, int, int, int]]] = []
+            shop_cands: List[Tuple[int, int, Tuple[int, int, int, int]]] = []
             for i_s in person_order:
                 tid_s = int(ids[i_s])
                 st_s = self.tracks.get(tid_s)
@@ -364,14 +222,9 @@ class DetectorPosePipelineMixin:
                     continue
                 if self._is_closeup_portrait(frame, bb_s):
                     continue
-                if now <= st_s.own_return_suppress_until:
-                    continue
                 pcx_s, pcy_s = 0.5 * (bb_s[0] + bb_s[2]), 0.5 * (bb_s[1] + bb_s[3])
                 if any(len(cp) >= 3 and cv2.pointPolygonTest(cp, (float(pcx_s), float(pcy_s)), False) >= 0 for cp in cashier_polys):
                     continue
-                last_sc_s = float(getattr(st_s, "_last_shop_crop_ts", -1e9))
-                if now < last_sc_s:
-                    last_sc_s = -1e9
                 s_last = float(st_s.yolo_shop_hist[-1]) if st_s.yolo_shop_hist else 0.0
                 act_s = (
                     st_s.shop_crop.streak > 0
@@ -380,14 +233,15 @@ class DetectorPosePipelineMixin:
                     or st_s.intake.candidate_bag_box is not None
                     or st_s.intake.source == "DISARDAN"
                 )
-                next_ht = st_s.heavy_tick + 1
-                calm_stride = 8 if (st_s.signals.shop_ema < 0.14 and float(st_s.behavior.body_speed) < 0.08 and not act_s) else 4
-                if (act_s and (now - last_sc_s) >= 0.45) or (next_ht % calm_stride == 1) or len(st_s.yolo_shop_hist) < 2:
+                waited = st_s.heavy_tick + 1 - st_s.crop_look_tick
+                if crop_look_due(waited, act_s, len(st_s.yolo_shop_hist)):
                     hi_bb_s = (int(bb_s[0] * sx_hi), int(bb_s[1] * sy_hi), int(bb_s[2] * sx_hi), int(bb_s[3] * sy_hi))
-                    shop_cands.append((tid_s, hi_bb_s))
+                    shop_cands.append((waited * (2 if act_s else 1), tid_s, hi_bb_s))
+            shop_cands = sorted(shop_cands, key=lambda c: c[0], reverse=True)[:looks_left]
             if len(shop_cands) >= 2:
-                b_shop = self._run_shop_crop_batch(hi_frame, [hb for _, hb in shop_cands])
-                for (tid_s, _), (ss_v, ns_v, _) in zip(shop_cands, b_shop):
+                b_shop = self._run_shop_crop_batch(hi_frame, [hb for _, _, hb in shop_cands])
+                looks_left -= len(shop_cands)
+                for (_, tid_s, _), (ss_v, ns_v, _) in zip(shop_cands, b_shop):
                     batched_shop_scores[tid_s] = (float(ss_v), float(ns_v))
 
         for i in person_order:
@@ -569,10 +423,12 @@ class DetectorPosePipelineMixin:
                                 ctx_crop = build_distant_context_crop(
                                     hi_frame,
                                     hi_pbox,
-                                    blur_face=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                                    blur_face=True,
                                     max_side=384,
+                                    heads=heads,
                                 )
-                            state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap))
+                            seen_heads = heads_in(heads, (hx1, hy1, hx2, hy2), vcrop.shape[:2])
+                            state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap, seen_heads))
                             state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)
@@ -621,6 +477,15 @@ class DetectorPosePipelineMixin:
                         near_shelf_roi = True
                         break
 
+            # --- Counter-Surveillance Head-Scan ("Etrafi Kolacan Etme", O(1) keypoints, feeds OwnItemShield too) ---
+            cam_active_name = self._active_camera_name or self.config.camera_name
+            head_scanning = False
+            hs_mon = getattr(self, "head_scan", None)
+            if hs_mon is not None and kps_f is not None and kcf_f is not None and not in_cashier_roi:
+                head_scanning, hs_sweeps = hs_mon.update(cam_active_name, tid, now, kps_f, kcf_f)
+                if head_scanning:
+                    alert_feats["head_scan_sweeps"] = float(hs_sweeps)
+
             # --- Phase 1: Pose intake rule (runs whenever crisp pose OR usable wrists) ---
             rule_alert = False
             bag_direct_alert = False
@@ -642,10 +507,10 @@ class DetectorPosePipelineMixin:
                     state.intake.mark_external_source("L", now)
                     state.intake.mark_external_source("R", now)
                 if out.get("own_returned") and not reported_lately:
-                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 3.5)
-                    state.own_shown_until = max(state.own_shown_until, now + 2.5)
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 5.0)
+                    state.own_shown_until = max(state.own_shown_until, now + 3.0)
                 elif out.get("state") == "KENDINDEN" and not reported_lately:
-                    state.own_shown_until = max(state.own_shown_until, now + 1.5)
+                    state.own_shown_until = max(state.own_shown_until, now + 1.8)
 
                 # Wire fridge / shelf grab promotion when hand began near waist/body before reaching out
                 if out.get("needs_item_check"):
@@ -742,12 +607,42 @@ class DetectorPosePipelineMixin:
                 pose_c = float(bf.get("hand_pocket_closeness", 0.0))
                 state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else pose_c * 0.6))
 
+            # --- Phase 1B: Multi-Signal Own-Item Shield (bidirectional pocket->belly/pocket cycle, phone gaze, visual patch) ---
+            shield = state.own_shield.update(
+                now=now,
+                kps=kps_f,
+                confs=kcf_f,
+                bbox=bbox,
+                frame=frame,
+                bag_box=state.intake.candidate_bag_box,
+                shelf_polys=shelf_polys,
+                intake_state=str(out.get("state") or "BOS"),
+                intake_own_returned=bool(out.get("own_returned")),
+                reported_lately=reported_lately,
+                head_scanning=head_scanning,
+            )
+            shield_active = bool(shield["active"] and not reported_lately)
+            if shield_active:
+                if float(shield["suppress_until"]) > now:
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, float(shield["suppress_until"]))
+                state.own_shown_until = max(state.own_shown_until, now + (3.0 if shield["returned"] else 1.8))
+                rule_alert = False
+                bag_direct_alert = False
+                out["alert"] = False
+                disp_lbl = "Kendi esyasi"
+                if shield["returned"]:
+                    state.shop_crop.reset()
+                    state.pending_alert = None
+                    state.persistent.cues.clear()
+                    state.conceal_window.clear()
+                    state.signals.shop_ema = min(float(state.signals.shop_ema), 0.12)
+
             # Insertion moment: silent while the hand (or the item in it) is only near the pocket, due once it is inside
             bag_r = state.intake.candidate_bag_box
             arrived = state.insertion.update(
                 now, kps_f, kcf_f, bbox,
-                own_left=not reported_lately and (state.intake.left.state == "KENDINDEN" or state.intake.left.just_returned_own),
-                own_right=not reported_lately and (state.intake.right.state == "KENDINDEN" or state.intake.right.just_returned_own),
+                own_left=not reported_lately and (shield_active or state.intake.left.state == "KENDINDEN" or state.intake.left.just_returned_own),
+                own_right=not reported_lately and (shield_active or state.intake.right.state == "KENDINDEN" or state.intake.right.just_returned_own),
                 bag=None if bag_r is None else tuple(float(v) for v in bag_r),
                 cashier_polys=cashier_polys,
             )
@@ -784,36 +679,35 @@ class DetectorPosePipelineMixin:
             own_state_active = bool(
                 not reported_lately
                 and (
-                    out.get("state") == "KENDINDEN"
+                    shield_active
+                    or out.get("state") == "KENDINDEN"
                     or out.get("own_returned")
                     or now <= state.own_return_suppress_until
                 )
             )
-            if closer_look and not in_cashier_roi and not chest_only and not own_state_active:
-                last_sc_ts = float(getattr(state, "_last_shop_crop_ts", -1e9))
-                if now < last_sc_ts:
-                    last_sc_ts = -1e9
-                calm_stride = 8 if (state.signals.shop_ema < 0.14 and float(bf.get("body_speed", 0.0)) < 0.08 and not active_cand) else 4
+            if closer_look and not in_cashier_roi and not chest_only:
                 if tid in batched_shop_scores:
                     run_shop_now = True
-                    setattr(state, "_last_shop_crop_ts", now)
                     s_score, n_score = batched_shop_scores[tid]
+                elif looks_left > 0 and crop_look_due(state.heavy_tick - state.crop_look_tick, active_cand, len(state.yolo_shop_hist)):
+                    run_shop_now = True
+                    looks_left -= 1
+                    hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
+                    s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
+                if run_shop_now:
+                    state.crop_look_tick = state.heavy_tick
                     state.yolo_shop_hist.append(float(s_score))
                     state.yolo_norm_hist.append(float(n_score))
                     state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
-                else:
-                    run_shop_now = (
-                        (active_cand and (now - last_sc_ts) >= 0.45)
-                        or (state.heavy_tick % calm_stride == 1)
-                        or len(state.yolo_shop_hist) < 2
-                    )
-                    if run_shop_now:
-                        setattr(state, "_last_shop_crop_ts", now)
-                        hi_bbox = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
-                        s_score, n_score, _ = self._run_shop_crop_check(hi_frame, hi_bbox)
-                        state.yolo_shop_hist.append(float(s_score))
-                        state.yolo_norm_hist.append(float(n_score))
-                        state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
+                    # The model sees something being taken: then the hand does not hold the person's own item
+                    # (unless OwnItemShield verified a bidirectional pocket/body cycle, phone-gaze posture, or visual patch match)
+                    if not shield_active:
+                        if s_score >= 0.52 and n_score < 0.22:
+                            state.own_return_suppress_until = -1e9
+                        if out.get("state") == "KENDINDEN" and s_score >= 0.45 and n_score < 0.25:
+                            state.intake.mark_external_source("R", now)
+                            out["state"] = "DISARDAN"
+                            disp_lbl = "Elinde"
 
             # Direct Bag Detection & Wrist-in-Bag Check (catches direct bag insertions even without slow shelf arc)
             if (
@@ -859,6 +753,7 @@ class DetectorPosePipelineMixin:
                     )
 
             # Retail Shopping Basket / Cart Awareness: never confuse dropping items into an open store basket with bag theft
+            torso_h_dyn = perspective_torso_height(kps_f, kcf_f, bbox)
             bf_mod = getattr(self, "basket_filter", None)
             store_basket_box = bf_mod.detect_basket_box(frame, bbox) if (bf_mod is not None and not chest_only) else None
             if store_basket_box is not None and state.intake.candidate_bag_box is not None:
@@ -866,8 +761,9 @@ class DetectorPosePipelineMixin:
                     state.intake.candidate_bag_box = None
             wrist_in_store_basket = False
             if store_basket_box is not None and kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                basket_pad = max(5, int(round(0.18 * torso_h_dyn)))
                 for w_bk in (KP_L_WRIST, KP_R_WRIST):
-                    if float(kcf_f[w_bk]) >= 0.25 and bf_mod.point_in_basket((float(kps_f[w_bk][0]), float(kps_f[w_bk][1])), store_basket_box, pad=18):
+                    if float(kcf_f[w_bk]) >= 0.25 and bf_mod.point_in_basket((float(kps_f[w_bk][0]), float(kps_f[w_bk][1])), store_basket_box, pad=basket_pad):
                         wrist_in_store_basket = True
                         break
 
@@ -881,7 +777,7 @@ class DetectorPosePipelineMixin:
                 and not in_cashier_roi
             ):
                 bx1, by1, bx2, by2 = bag_box_now
-                pad_b = max(10, int(0.14 * max(1, x2 - x1)))
+                pad_b = max(4, int(round(0.14 * torso_h_dyn)))
                 wrist_in_bag = False
                 for wi in (KP_L_WRIST, KP_R_WRIST):
                     if float(kcf_f[wi]) >= 0.22:
@@ -889,7 +785,7 @@ class DetectorPosePipelineMixin:
                         if (bx1 - pad_b) <= wx_b <= (bx2 + pad_b) and (by1 - pad_b) <= wy_b <= (by2 + pad_b):
                             wrist_in_bag = True
                             break
-                if wrist_in_bag and (s_score >= 0.34 or state.signals.shop_ema >= 0.26 or skel_prob >= 0.42 or out.get("state") == "DISARDAN"):
+                if wrist_in_bag and not shield_active and (s_score >= 0.34 or state.signals.shop_ema >= 0.26 or skel_prob >= 0.42 or out.get("state") == "DISARDAN"):
                     state.conceal_window.append(1)
                     bag_now = sum(state.conceal_window) >= 2
                     bag_direct_alert = bag_now and cooldown_ok
@@ -967,7 +863,7 @@ class DetectorPosePipelineMixin:
                 bag_alert=bool(bag_direct_alert), skel_prob=float(skel_prob), skel_hard_neg=bool(skel_hard_neg),
                 run_shop_now=bool(run_shop_now), cooldown_ok=bool(cooldown_ok),
                 phone_ok=bool(now > state.phone_suppress_until),
-                own_ok=bool(now > state.own_return_suppress_until and not own_state_active),
+                own_ok=bool(not shield_active and now > state.own_return_suppress_until),
                 in_cashier=bool(in_cashier_roi), near_shelf=bool(near_shelf_roi),
                 sensitivity=float(self.config.sensitivity), conf_t=self._temporal_confirm_threshold(),
                 t_mean=t_mean, t_checks=t_checks, t_dual=dual, height_frac=(y2 - y1) / float(max(1, fh)),
@@ -1090,6 +986,9 @@ class DetectorPosePipelineMixin:
                     disp_lbl = ALERT_MESSAGE
 
             held: Optional[Held] = None
+            if shield_active and not reported_lately:
+                is_alert, doubt, alert_trigger, lasting, state.pending_alert = False, False, "", "", None
+                disp_lbl = "Kendi esyasi"
             doubt = doubt and not is_alert and self.clip_checks.spare(time.time())
             if doubt:
                 alert_trigger = lasting = DOUBT_TRIGGER
@@ -1110,14 +1009,37 @@ class DetectorPosePipelineMixin:
                             tcrop = cv2.resize(tcrop, (max(16, int(tw_t * sc_t)), max(16, int(th_t * sc_t))), interpolation=cv2.INTER_AREA)
                         else:
                             tcrop = tcrop.copy()
-                        state.vlm_tube.append((float(now), tcrop, None))
+                        seen_heads = heads_in(heads, (hx1_t, hy1_t, hx2_t, hy2_t), tcrop.shape[:2])
+                        state.vlm_tube.append((float(now), tcrop, None, None, None, seen_heads))
                         state.last_vlm_sample_ts = now
                 except Exception:
                     pass
+            # Anchor exact wall-clock concealment timestamp so evidence clips are ALWAYS centered on the theft moment
+            wall_now = time.time()
+            if (
+                not shield_active
+                and not in_cashier_roi
+                and (
+                    rule_alert
+                    or bag_direct_alert
+                    or bag_now
+                    or inserted_now
+                    or out.get("state") == "GIZLI"
+                    or (float(s_score) >= 0.50 and (wall_now - float(state.last_conceal_wall_ts) > 4.0 or float(s_score) >= float(state.last_conceal_peak_score)))
+                )
+            ):
+                state.last_conceal_wall_ts = wall_now
+                state.last_conceal_peak_score = max(float(s_score), float(t_shop))
+
+            anchor_wall_ts = (
+                float(state.last_conceal_wall_ts)
+                if (state.last_conceal_wall_ts > 0.0 and 0.0 <= (wall_now - float(state.last_conceal_wall_ts)) <= 7.0)
+                else wall_now
+            )
             now_seen = {  # of the alert, if there is one
                 "frame": frame, "bbox": bbox, "kps": kps_f, "confs": kcf_f, "bag_box": state.intake.candidate_bag_box,
-                "at": time.time(), "tube": list(state.crop_tube),
-                "vlm_tube": list(state.vlm_tube) if len(state.vlm_tube) >= 3 else list(state.crop_tube),
+                "at": anchor_wall_ts, "tube": list(state.crop_tube),
+                "vlm_tube": list(state.vlm_tube) or list(state.crop_tube),
                 "spare": state.last_emb_512,
             }
             if is_alert or doubt:
@@ -1247,11 +1169,11 @@ class DetectorPosePipelineMixin:
                 }
             )
 
-            # Oxania Focus Circle & Auto-Crop Zoom priority selection (+ Multi-Focus list for simultaneous thieves)
+            # Focus circle & Auto-Crop Zoom priority selection (+ Multi-Focus list for simultaneous thieves)
             if self.config.focus_zoom_enabled:
                 if is_fall_alert:
-                    self._focus_until[tid] = now + 5.0
-                if is_alert or is_fall_alert or now < self._focus_until.get(tid, 0.0):
+                    self._focus_until[self._active_camera_name, tid] = now + 5.0
+                if is_alert or is_fall_alert or now < self._focus_until.get((self._active_camera_name, tid), 0.0):
                     tag_m = "ACIL ODAK" if is_fallen else "ODAK"
                     focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, tag_m)
                     multi_focus_items.append((tid, bbox, tag_m))
@@ -1272,6 +1194,7 @@ class DetectorPosePipelineMixin:
                         wx_p, wy_p = float(kps_f[w_idx][0]), float(kps_f[w_idx][1])
                         if shelf_polys and any(len(sp) >= 3 and cv2.pointPolygonTest(sp, (wx_p, wy_p), False) >= 0 for sp in shelf_polys):
                             wrist_in_shelf = True
+                            state.in_shelf_ts = now
                         if (x1 + 0.08 * bw_p) <= wx_p <= (x2 - 0.08 * bw_p) and (y1 + 0.30 * bh_p) <= wy_p <= (y1 + 0.86 * bh_p):
                             wrist_at_waist = True
             if (
@@ -1301,7 +1224,6 @@ class DetectorPosePipelineMixin:
                 and not chest_only
             )
 
-            cam_active_name = self._active_camera_name or self.config.camera_name
             h_in_l = bool(state.intake.left.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.left.state != "BOS"))
             h_in_r = bool(state.intake.right.state == "GIZLI" or dec_in.bag_now or (dec_in.inserted and state.intake.right.state != "BOS"))
 
@@ -1310,8 +1232,8 @@ class DetectorPosePipelineMixin:
             obj_holding_now = False
             obj_own_holding = False
             obj_hold_sec = 0.0
-            own_orig_l = bool(not reported_lately and (state.intake.left.state == "KENDINDEN" or state.intake.left.in_own_ready or state.intake.left.just_returned_own))
-            own_orig_r = bool(not reported_lately and (state.intake.right.state == "KENDINDEN" or state.intake.right.in_own_ready or state.intake.right.just_returned_own))
+            own_orig_l = bool(not reported_lately and (shield_active or state.intake.left.state == "KENDINDEN" or state.intake.left.in_own_ready or state.intake.left.just_returned_own))
+            own_orig_r = bool(not reported_lately and (shield_active or state.intake.right.state == "KENDINDEN" or state.intake.right.in_own_ready or state.intake.right.just_returned_own))
             obj_tr = getattr(self, "object_tracker", None)
             if obj_tr is not None and kps_f is not None and kcf_f is not None and not chest_only:
                 obj_upd = obj_tr.update(
@@ -1330,23 +1252,23 @@ class DetectorPosePipelineMixin:
                     own_origin_l=own_orig_l,
                     own_origin_r=own_orig_r,
                     shelf_polys=shelf_polys,
-                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok),
+                    eligible=bool(not in_cashier_roi and not on_phone and dec_in.own_ok and not shield_active),
                 )
                 obj_holding_now = bool(obj_upd.holding_item)
                 obj_own_holding = bool(obj_upd.holding_own_item or obj_upd.own_item_returned)
                 obj_hold_sec = float(obj_upd.max_hold_sec)
                 if obj_upd.own_item_returned and not reported_lately:
-                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 3.5)
-                    state.own_shown_until = max(state.own_shown_until, now + 2.5)
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 5.0)
+                    state.own_shown_until = max(state.own_shown_until, now + 3.0)
                 elif obj_upd.holding_own_item and not reported_lately:
-                    state.own_shown_until = max(state.own_shown_until, now + 1.5)
+                    state.own_shown_until = max(state.own_shown_until, now + 1.8)
                 if obj_upd.holding_item:
                     state.item_state.has_item = True
                 if obj_upd.placed_back:
                     alert_feats["obj_placed_back"] = 1.0
                 if obj_upd.dropped_floor:
                     alert_feats["obj_dropped_floor"] = 1.0
-                if obj_upd.concealment is not None:
+                if obj_upd.concealment is not None and not shield_active:
                     object_conceal_triggered = True
                     alert_feats["obj_tracked_conceal"] = 1.0
                     alert_feats["obj_conceal_conf"] = float(obj_upd.concealment.confidence)
@@ -1354,19 +1276,11 @@ class DetectorPosePipelineMixin:
                 if obj_upd.active_items or obj_upd.concealment is not None:
                     draw_tracked_items(annotated, obj_upd.active_items, obj_upd.concealment)
 
-            own_clear_all = bool(dec_in.own_ok and not own_state_active and not obj_own_holding and not wrist_in_store_basket)
+            own_clear_all = bool(dec_in.own_ok and not own_state_active and not shield_active and not obj_own_holding and not wrist_in_store_basket)
             if not own_clear_all:
                 shelf_reach_conceal = False
-                if wrist_in_store_basket:
+                if wrist_in_store_basket or shield_active:
                     object_conceal_triggered = False
-
-            # --- Counter-Surveillance Head-Scan ("Etrafi Kolacan Etme") ---
-            head_scanning = False
-            hs_mon = getattr(self, "head_scan", None)
-            if hs_mon is not None and kps_f is not None and kcf_f is not None and not in_cashier_roi:
-                head_scanning, hs_sweeps = hs_mon.update(cam_active_name, tid, now, kps_f, kcf_f)
-                if head_scanning:
-                    alert_feats["head_scan_sweeps"] = float(hs_sweeps)
 
             # --- Garment & Bag Bulge / Volume Delta Detector (Winter Coats & Backpacks) ---
             bulge_triggered = False
@@ -1407,8 +1321,8 @@ class DetectorPosePipelineMixin:
                     had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
                 )
                 if checkout_cleared and hasattr(self, "cross_camera"):
-                    self.cross_camera.mark_paid(cam_active_name, tid)
-                if wo_ev is not None and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
+                    self.cross_camera.mark_cashier_visit(cam_active_name, tid)
+                if wo_ev is not None and own_clear_all and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
                     walkout_triggered = True
                     alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 
@@ -1567,7 +1481,7 @@ class DetectorPosePipelineMixin:
 
             # --- Upgrade #4: Shelf-Item Disappearance Detector ('Raf Eksilme Dedektoru') ---
             shelf_delta_triggered = False
-            if sd_det is not None and shelf_delta_grid is not None and self.config.vlm_check_enabled and not chest_only:
+            if sd_det is not None and shelf_delta_grid is not None and self.config.vlm_check_enabled and not chest_only and own_clear_all:
                 sd_hit, sd_frac = sd_det.check_shopper(
                     cam_active_name,
                     tid,
@@ -1602,7 +1516,7 @@ class DetectorPosePipelineMixin:
 
             # Upgrade #2: End-of-Dwell / Departure Final VLM Rescue for distant shoppers
             departure_triggered = False
-            if is_distant_person and self.config.vlm_check_enabled and not is_alert and not chest_only and not in_cashier_roi:
+            if is_distant_person and self.config.vlm_check_enabled and not is_alert and not chest_only and not in_cashier_roi and own_clear_all:
                 if should_trigger_departure_check(
                     bbox=bbox,
                     frame_shape=(fh, fw),
@@ -1649,7 +1563,7 @@ class DetectorPosePipelineMixin:
                 eligible=bool(not in_cashier_roi and not on_phone and own_clear_all and not chest_only),
             )
             if sweep_ev is not None:
-                self._focus_until[tid] = now + 8.0
+                self._focus_until[self._active_camera_name, tid] = now + 8.0
                 if self.config.vlm_check_enabled and len(state.vlm_tube) >= 4:
                     self._maybe_cloud_vlm_rescue(
                         state=state,
@@ -1664,13 +1578,14 @@ class DetectorPosePipelineMixin:
                         trigger_kind="shelf_sweep",
                         escalate_borderline=True,
                         custom_prefix=f"KRITIK: TOPLU RAF SUPURME ({sweep_ev.cycles} hizli alim / {sweep_ev.span_sec:.1f} sn)!",
+                        inp=dec_in,
                     )
                 elif dec_in.bag_now or float(s_score) >= 0.45:
                     self._emit_alert(
                         frame=frame,
                         bbox=bbox,
                         confidence=0.90,
-                        reason=f"KRITIK: TOPLU RAF SUPURME ({sweep_ev.cycles} hizli alim)! Cikista kontrol edin.",
+                        reason=f"KRITIK: TOPLU RAF SUPURME ({sweep_ev.cycles} hizli alim)! Videoyu izleyin.",
                         track_id=tid,
                         kps=kps_f,
                         confs=kcf_f,
@@ -1686,16 +1601,16 @@ class DetectorPosePipelineMixin:
                     cam_active_name, tid, state.torso_hist, now, in_cashier=bool(in_cashier_roi)
                 )
                 if cc_match is not None:
-                    self._focus_until[tid] = now + 8.0
+                    self._focus_until[self._active_camera_name, tid] = now + 8.0
                     multi_focus_items.append((tid, bbox, "TAKIP"))
                     self._emit_alert(
                         frame=frame,
                         bbox=bbox,
                         confidence=min(0.95, max(0.78, float(cc_match.similarity))),
                         reason=(
-                            f"CAPRAZ KAMERA TAKIBI: {cc_match.source_camera} (ID:{cc_match.source_track_id}) "
-                            f"suphelisi {cc_match.elapsed_sec:.0f} sn sonra {cc_match.target_camera} kamerasinda goruldu "
-                            f"(%{int(cc_match.similarity * 100)} kiyafet eslesmesi)!"
+                            f"CAPRAZ KAMERA TAKIBI: {cc_match.source_camera} uyarisindaki kisiye (ID:{cc_match.source_track_id}) "
+                            f"benzer giyinmis biri {cc_match.elapsed_sec:.0f} sn sonra {cc_match.target_camera} kamerasinda goruldu "
+                            f"(%{int(cc_match.similarity * 100)} giysi benzerligi)."
                         ),
                         track_id=tid,
                         kps=kps_f,
@@ -1725,6 +1640,7 @@ class DetectorPosePipelineMixin:
                     covered=float(dec_in.covered),
                     shelf_reach_conceal=bool(shelf_reach_conceal),
                     torso_hist=state.torso_hist,
+                    first_seen=float(state.first_seen),
                 )
             )
 
@@ -1743,7 +1659,7 @@ class DetectorPosePipelineMixin:
                     micro_cues.append("back_turn_conceal")
                 if waist_or_crouch_kind:
                     micro_cues.append(waist_or_crouch_kind)
-                if consume_or_tamper_kind:
+                if consume_or_tamper_kind == "package_tamper_detag":
                     micro_cues.append(consume_or_tamper_kind)
                 if item_vanish_triggered:
                     micro_cues.append("item_vanish")
@@ -1848,58 +1764,27 @@ class DetectorPosePipelineMixin:
                     or (mm_p is not None and float(mm_p) >= 0.54)
                 )
             ):
-                rescue_trig = (
-                    "grab_and_run"
-                    if grab_and_run_triggered
-                    else (
-                        "open_bag_drop"
-                        if open_bag_drop_triggered
-                        else (
-                            "back_turn_conceal"
-                            if back_turn_triggered
-                            else (
-                                waist_or_crouch_kind
-                                if waist_or_crouch_kind
-                                else (
-                                    consume_or_tamper_kind
-                                    if consume_or_tamper_kind
-                                    else (
-                                        "multi_cue_corroborated"
-                                        if multi_cue_ev is not None
-                                        else (
-                                            "object_tracked_conceal"
-                                            if object_conceal_triggered
-                                            else (
-                                                "bulge_conceal"
-                                                if bulge_triggered
-                                                else (
-                                                    "walkout_unpaid_exit"
-                                                    if walkout_triggered
-                                                    else (
-                                                        "item_vanish_conceal"
-                                                        if item_vanish_triggered
-                                                        else (
-                                                            "departure_final_check"
-                                                            if departure_triggered
-                                                            else (
-                                                                "shelf_delta_conceal"
-                                                                if shelf_delta_triggered
-                                                                else (
-                                                                    "overhead_conceal"
-                                                                    if overhead_triggered
-                                                                    else ("shelf_reach_conceal" if shelf_reach_conceal else "vlm_candidate")
-                                                                )
-                                                            )
-                                                        )
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
+                rescue_trig = next(
+                    name
+                    for name, fired in (
+                        ("grab_and_run", grab_and_run_triggered),
+                        ("open_bag_drop", open_bag_drop_triggered),
+                        ("back_turn_conceal", back_turn_triggered),
+                        (waist_or_crouch_kind, waist_or_crouch_kind),
+                        ("package_tamper_detag", consume_or_tamper_kind == "package_tamper_detag"),
+                        ("multi_cue_corroborated", multi_cue_ev is not None),
+                        ("object_tracked_conceal", object_conceal_triggered),
+                        ("bulge_conceal", bulge_triggered),
+                        ("walkout_unpaid_exit", walkout_triggered),
+                        ("item_vanish_conceal", item_vanish_triggered),
+                        ("departure_final_check", departure_triggered),
+                        ("shelf_delta_conceal", shelf_delta_triggered),
+                        ("overhead_conceal", overhead_triggered),
+                        ("shelf_reach_conceal", shelf_reach_conceal),
+                        (consume_or_tamper_kind, consume_or_tamper_kind),  # a hand at the mouth hides nothing
+                        ("vlm_candidate", True),
                     )
+                    if fired
                 )
                 high_prio = bool(
                     grab_and_run_triggered
@@ -1955,6 +1840,15 @@ class DetectorPosePipelineMixin:
                     if multi_cue_ev is not None
                     else ("Shopper scanned left/right around aisle before concealment" if head_scanning else "")
                 )
+                if (
+                    object_conceal_triggered
+                    or open_bag_drop_triggered
+                    or bool(waist_or_crouch_kind)
+                    or back_turn_triggered
+                    or item_vanish_triggered
+                    or bulge_triggered
+                ):
+                    state.last_conceal_wall_ts = time.time()
                 extra_base = bulge_baseline_frame if bulge_baseline_frame is not None else back_turn_baseline_frame
                 self._maybe_cloud_vlm_rescue(
                     state=state,
@@ -1981,12 +1875,13 @@ class DetectorPosePipelineMixin:
                     min_gap_sec=(3.0 if grab_and_run_triggered else (4.5 if departure_triggered else 8.0)),
                     extra_baseline_frame=extra_base,
                     cue_summary=cue_note,
+                    inp=dec_in,
                 )
 
         # --- Features #2 & #3: Coordinated Team Handoff & Shielding (silent Cloud VLM verified) ---
         cam_cur = self._active_camera_name or self.config.camera_name
         if self.config.vlm_check_enabled and len(frame_snapshots) >= 2:
-            team_events = self.team_detector.update(cam_cur, frame_snapshots, now, hi_frame, (fh, fw))
+            team_events = self.team_detector.update(cam_cur, frame_snapshots, now, hi_frame, (fh, fw), heads)
             for tev in team_events:
                 self._verify_team_event(tev, frame, cam_cur, now)
 
@@ -2000,17 +1895,16 @@ class DetectorPosePipelineMixin:
         self._check_zone_rules(frame, now)
 
         # Store density heatmap (strided for old-PC efficiency)
-        self._heatmap_tick += 1
-        if self._heatmap_tick % max(1, self._heatmap_stride) == 0:
+        if self._pictures.get(self._active_camera_name, 0) % max(1, self._heatmap_stride) == 0:
             self.heatmap.update(self._active_camera_name, active_foot_bboxes, (fh, fw))
         if self.config.heatmap_enabled:
             self.heatmap.render_overlay(annotated, self._active_camera_name, alpha=0.40)
 
-        # Render Oxania green focus circle + magnified PiP auto-crop & dual-hand live zoom insets
+        # Render green focus circle + magnified PiP auto-crop & dual-hand live zoom insets
         hi_zoom_src = raw_frame if raw_frame is not None else frame
         if self.config.focus_zoom_enabled and focus_candidate is not None and self.config.overlay_style == "detayli":
             f_tid, f_bbox, f_kps, f_confs, f_bag, f_tag = focus_candidate
-            render_oxania_focus_zoom(
+            render_focus_zoom(
                 raw_frame=hi_zoom_src,
                 annotated=annotated,
                 bbox=f_bbox,
@@ -2049,20 +1943,3 @@ class DetectorPosePipelineMixin:
         self.fall_detector.prune(set(self.tracks.keys()))
         self.stats["person_count"] = len(xyxy_list)
         return annotated
-
-    def _draw_shelf(
-        self, annotated: np.ndarray, shelf_px: Optional[Tuple[int, int, int, int]], camera_name: Optional[str] = None
-    ) -> None:
-        """Draw ONLY user-drawn shelf polygon(s)/rect as a thin line; draw NOTHING if undrawn."""
-        fh, fw = annotated.shape[:2]
-        polys = shelf_polygons_pixels(self.shelves, camera_name or self._active_camera_name, fw, fh)
-        if polys:
-            cv2.polylines(annotated, polys, isClosed=True, color=(255, 180, 40), thickness=1, lineType=cv2.LINE_AA)
-            self.stats["shelf_ready"] = True
-            return
-        if shelf_px is None:
-            self.stats["shelf_ready"] = False
-            return
-        rx1, ry1, rx2, ry2 = shelf_px
-        cv2.rectangle(annotated, (rx1, ry1), (rx2, ry2), (255, 180, 40), 1, cv2.LINE_AA)
-        self.stats["shelf_ready"] = True

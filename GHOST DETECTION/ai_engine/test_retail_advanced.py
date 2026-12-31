@@ -305,10 +305,14 @@ def test_action_dense_10_frame_vlm_sampler() -> None:
 
 def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
     import threading
+    from types import SimpleNamespace
     from detector import ShopliftingDetector
+    from detector_alerts import CUE_WAIT_SEC
     from detector_models import DetectorConfig, PersonTrackState
+    from vlm_verifier import IncidentQuestions
 
     det = ShopliftingDetector.__new__(ShopliftingDetector)
+    det.questions, det._cues, det.clip_checks = IncidentQuestions(), [], SimpleNamespace(waiting=[])
     det.config = DetectorConfig()
     det._async_temporal = False
     det.running = True
@@ -353,6 +357,7 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
         kps=None, confs=None, bag_box=None, calib_features={},
         camera_name="Kam1", trigger_kind="vlm_candidate", escalate_borderline=False,
     )
+    det._settle_cues(11.0 + CUE_WAIT_SEC)
     assert len(emitted) == 0
 
     # 2) Priority-0 corroborated cue (multi_cue_corroborated) at conf=0.78 (>= 0.70) -> MUST alert!
@@ -364,6 +369,7 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
         kps=None, confs=None, bag_box=None, calib_features={},
         camera_name="Kam1", trigger_kind="multi_cue_corroborated", escalate_borderline=True,
     )
+    det._settle_cues(21.0 + CUE_WAIT_SEC)
     assert len(emitted) == 1
 
     # 3) CoT consistency veto: even if verdict='theft' @ 0.90, if item_seen='no' -> MUST NOT alert!
@@ -380,19 +386,20 @@ def test_tiered_vlm_rescue_threshold_for_priority0_vs_weak_candidate() -> None:
         kps=None, confs=None, bag_box=None, calib_features={},
         camera_name="Kam1", trigger_kind="object_tracked_conceal", escalate_borderline=True,
     )
+    det._settle_cues(31.0 + CUE_WAIT_SEC)
     assert len(emitted) == 1
 
 
 def test_false_alarm_vlm_verdict_strict_suspect_drop_and_cot_veto() -> None:
-    # Weak yellow 'suspect' dropped on high-conf normal (>=0.82), own_item (>=0.72), and weak visual uncertain!
+    # Weak yellow 'suspect' dropped on high-conf normal (>=0.82) and own_item (>=0.72); an unsure answer drops nothing
     assert apply_vlm_verdict({"available": True, "verdict": "normal", "confidence": 0.85}, "suspect", "visual_hit", "r")[0] is None
     assert apply_vlm_verdict({"available": True, "verdict": "own_item", "confidence": 0.75}, "suspect", "pose_rule", "r")[0] is None
-    assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.55}, "suspect", "visual_hit", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.55}, "suspect", "visual_hit", "r")[0] == "suspect"
     # Physical pocket/bag trigger survives blurry VLM 'uncertain' instead of silently disappearing!
     assert apply_vlm_verdict({"available": True, "verdict": "uncertain", "confidence": 0.50}, "suspect", "pose_rule", "r")[0] == "suspect"
-    # Hallucinated theft with hand_after='put_back' or item_seen='no' -> dropped on suspect!
+    # Theft with hand_after='put_back' -> dropped; a "theft" without an item contradicts itself -> the note stays a note
     assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "hand_after": "put_back"}, "suspect", "pose_rule", "r")[0] is None
-    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "item_seen": "no"}, "suspect", "visual_hit", "r")[0] is None
+    assert apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.85, "item_seen": "no"}, "suspect", "visual_hit", "r")[0] == "suspect"
     # Real verified theft still upgrades cleanly to red 'alarm'!
     lvl, rsn = apply_vlm_verdict({"available": True, "verdict": "theft", "confidence": 0.65, "item_seen": "yes", "hand_after": "empty", "reason_tr": "Urunu cebine koydu"}, "suspect", "pose_rule", "Urun")
     assert lvl == "alarm" and "Urunu cebine koydu" in rsn
@@ -499,6 +506,7 @@ def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
     from alert_decision import DecisionInputs
     from detector import ShopliftingDetector
     from detector_models import DetectorConfig, PersonTrackState
+    from vlm_verifier import IncidentQuestions
 
     # 1) apply_vlm_verdict @ 0.68 -> upgrades to alarm
     lvl_68, rsn_68 = apply_vlm_verdict(
@@ -513,6 +521,7 @@ def test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade() -> None:
         det = ShopliftingDetector.__new__(ShopliftingDetector)
         det.config = DetectorConfig(vlm_check_enabled=True, telegram_bot_token="12345:TESTTOKEN", telegram_chat_id="9999")
         det._profile_key = "balanced"
+        det.questions = IncidentQuestions()
         det._async_temporal = async_mode
         det.running = True
         det.stats = {}

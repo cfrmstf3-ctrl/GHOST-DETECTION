@@ -507,7 +507,7 @@ tr:hover td { background: rgba(121, 168, 204, 0.05); }
 .wiz-wrap { max-width: 880px; margin: 0 auto; padding: 32px 20px 56px; }
 .wiz-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .wiz-head h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
-.wiz-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; margin: 24px 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.wiz-steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0; margin: 24px 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .wiz-step {
   display: flex;
   align-items: center;

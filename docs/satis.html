@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Satış sözleşmesi ve iade — Ghost Detection Pro</title>
+  <link rel="icon" href="assets/favicon.ico" />
+  <link rel="stylesheet" href="metin.css" />
+</head>
+<body>
+<main>
+  <nav>
+    <a href="index.html">Ana sayfa</a>
+    <a href="#on-bilgi">Ön bilgilendirme</a>
+    <a href="#sozlesme">Sözleşme</a>
+    <a href="#iade">İptal ve iade</a>
+    <a href="#islem-rehberi">İşlem rehberi</a>
+    <a href="gizlilik.html">Gizlilik</a>
+  </nav>
+
+  <h1>Satış sözleşmesi ve iade</h1>
+  <p class="tarih">Son güncelleme: 31 Aralık 2026. Bu sayfayı yazdırabilir ya da bilgisayarınıza kaydedebilirsiniz.</p>
+
+  <h2 id="on-bilgi">Ön bilgilendirme formu</h2>
+
+  <h3>1. Satıcı</h3>
+  <div class="kutu" data-satici></div>
+  <p>Şikâyet ve iade için de aynı adresi, telefonu ve e-postayı kullanabilirsiniz.</p>
+
+  <h3>2. Ürün</h3>
+  <p>Ghost Detection Pro yazılımının kullanım lisansı. Yazılım, mağaza kameralarında bir ürünün gizlenmiş olabileceğini fark edip haber verir. Kutu ya da cihaz gönderilmez; lisans anahtarı elektronik olarak teslim edilir.</p>
+
+  <h3>3. Fiyat</h3>
+  <div class="kaydir">
+  <table>
+    <tr><th>Paket</th><th>Kamera</th><th>Aylık</th><th>Yıllık</th></tr>
+    <tr><td>Standart Mağaza</td><td>4</td><td>1.490 TL<span data-dolar hidden> ya da 39 $</span></td><td>14.300 TL<span data-dolar hidden> ya da 375 $</span></td></tr>
+    <tr><td>Ghost Detection Pro</td><td>8</td><td>2.490 TL<span data-dolar hidden> ya da 69 $</span></td><td>23.900 TL<span data-dolar hidden> ya da 660 $</span></td></tr>
+    <tr><td>Kurumsal</td><td>32</td><td>5.990 TL<span data-dolar hidden> ya da 159 $</span></td><td>57.500 TL<span data-dolar hidden> ya da 1.525 $</span></td></tr>
+    <tr><td>Pro Ömür Boyu</td><td>16</td><td colspan="2">Bir kez 49.900 TL<span data-dolar hidden> ya da 1.390 $</span></td></tr>
+  </table>
+  </div>
+  <p>Fiyatlara KDV dahildir, başka ücret yoktur. İnternet bağlantınızın ücreti size aittir.</p>
+
+  <h3>4. Ödeme ve teslim</h3>
+  <ul>
+    <li>Ödeme iyzico üzerinden, banka ya da kredi kartıyla Türk lirası olarak yapılır.<span data-dolar hidden> Dolarla ödeme Stripe üzerindendir.</span> Taksit farkı varsa ödeme sayfasında görünür.</li>
+    <li>Ödeme onaylanınca lisans anahtarı ekranda gösterilir ve e-postayla gönderilir. Teslim en geç 1 iş günü içinde yapılır.</li>
+    <li>Türk lirasıyla satış, fatura adresi ve telefonu Türkiye'de olanlara yapılır.<span data-dolar hidden> Dolarla ödeyenler her ülkeden alabilir.</span></li>
+  </ul>
+
+  <h3>5. Süre ve yenileme</h3>
+  <ul>
+    <li><strong>Aylık ve yıllık paketler:</strong> tek ödemedir. Süre bitince lisans kendiliğinden sona erer, kartınızdan yeniden para çekilmez.</li>
+    <li data-dolar hidden><strong>Dolarla (Stripe) alınan aylık ve yıllık paketler:</strong> siz iptal edene kadar aynı fiyatla yenilenir. Her yenilemede yeni bir lisans anahtarı e-postayla gelir ve programa girilir. Fiyat değişecekse en az 30 gün önce e-postayla haber verilir.</li>
+    <li><strong>Ömür Boyu:</strong> lisansın süresi dolmaz. 2.x sürümlerinin güncellemeleri ücretsizdir.</li>
+  </ul>
+
+  <h3>6. Cayma hakkı</h3>
+  <p>Satın aldığınız günden başlayarak 14 gün içinde, neden göstermeden ve ceza ödemeden vazgeçebilirsiniz. Mesafeli Sözleşmeler Yönetmeliği'nin 15. maddesi, hemen teslim edilen dijital ürünlerde bu hakkı zorunlu tutmaz; biz yine de tanıyoruz. Nasıl yapılacağı <a href="#iade">İptal ve iade</a> bölümünde yazar.</p>
+
+  <h3>7. Teknik koşullar</h3>
+  <ul>
+    <li>Windows 10 ya da 11 (64 bit), önerilen bellek 16 GB. Linux için kurulum betiği vardır.</li>
+    <li>RTSP ya da ONVIF destekleyen IP kamera veya kayıt cihazı, ya da USB kamera.</li>
+    <li>Cihaz kodu yazarak aldığınız lisans yalnız o bilgisayarda çalışır. Bilgisayarınız değişirse bize yazın.</li>
+    <li>Tespit internetsiz de sürer. Telegram bildirimi ve ikinci kontrol internet ister.</li>
+  </ul>
+
+  <h3>8. Programın sınırları</h3>
+  <p>Program bir yardımcıdır. Her olayı yakalayacağı garanti edilmez, yanlış uyarı da verebilir. Satın almadan önce 14 günlük ücretsiz denemeyle kendi kameralarınızda ölçmenizi öneririz.</p>
+
+  <h3>9. Şikâyet ve başvuru</h3>
+  <p>Önce bize yazın. Tüketiciyseniz, parasal sınıra göre tüketici hakem heyetine ya da arabulucuya başvurduktan sonra tüketici mahkemesine gidebilirsiniz.</p>
+
+  <h2 id="sozlesme">Mesafeli satış sözleşmesi</h2>
+
+  <h3>Madde 1. Taraflar</h3>
+  <p>Satıcı, ön bilgilendirme formunun 1. bölümünde yazan kişi ya da şirkettir. Alıcı, sipariş formunda bilgileri yazan kişi ya da işletmedir.</p>
+
+  <h3>Madde 2. Konu</h3>
+  <p>Sözleşmenin konusu, alıcının sipariş formunda seçtiği Ghost Detection Pro lisansıdır. Paket, süre, fiyat ve teslim bilgisi sipariş özetinde ve ön bilgilendirme formunda yazar; ikisi de bu sözleşmenin parçasıdır.</p>
+
+  <h3>Madde 3. Kullanım hakkı</h3>
+  <p>Alıcı programı kendi iş yerlerinde, paketindeki kamera sayısı kadar kullanır. Lisans anahtarını satamaz ve başkasıyla paylaşamaz. Programla gelen lisans metni de geçerlidir. Programdaki açık kaynak parçaların kendi lisansları vardır ve bu sözleşme onları değiştirmez.</p>
+
+  <h3>Madde 4. Ödeme ve teslim</h3>
+  <p>Bedel siparişte bir kerede alınır. Lisans anahtarı ödeme onaylanınca, en geç 1 iş günü içinde teslim edilir. Teslim edilmezse alıcı sözleşmeyi feshedebilir; bedel 14 gün içinde geri ödenir.</p>
+
+  <h3>Madde 5. Cayma</h3>
+  <p>Alıcı 14 gün içinde neden göstermeden cayabilir. Bildirim satıcıya ulaşınca bedel 14 gün içinde, ödemenin yapıldığı yolla geri ödenir ve lisans kapatılır.</p>
+
+  <h3>Madde 6. Yenileme ve iptal</h3>
+  <p>Türk lirasıyla alınan lisans kendiliğinden yenilenmez, bu yüzden iptal edilmesi gerekmez.<span data-dolar hidden> Dolarla alınan ve yenilenen aboneliği alıcı dilediği zaman e-postayla iptal edebilir. İptal en geç 7 gün içinde yapılır; ödenmiş dönemin sonuna kadar lisans çalışır, yeni dönem için para alınmaz.</span></p>
+
+  <h3>Madde 7. Ayıplı ürün</h3>
+  <p>Program anlatıldığı gibi çalışmazsa tüketicinin 6502 sayılı Kanun'daki hakları geçerlidir: ücretsiz düzeltme, bedelde indirim, değiştirme ya da sözleşmeden dönüp parasını geri alma.</p>
+
+  <h3>Madde 8. Kameranın kullanımı</h3>
+  <p>Kameraların yasalara uygun kurulması, müşterilerin ve çalışanların bilgilendirilmesi alıcının sorumluluğudur. Uyarı bir suçlama değildir; bir kişiyle konuşma kararını alıcı verir.</p>
+
+  <h3>Madde 9. Kişisel veriler</h3>
+  <p>Alıcının bilgileri <a href="gizlilik.html">gizlilik ve aydınlatma metnine</a> göre işlenir. Alıcı kamera görüntüsünün satıcının sunucusuna gitmesine izin verecekse, önce <a href="kit/VERI_ISLEYEN_SOZLESMESI.html">veri işleme sözleşmesi</a> imzalanır.</p>
+
+  <h3>Madde 10. Uyuşmazlık</h3>
+  <p>Türk hukuku uygulanır. Tüketici olan alıcı, kendi yerleşim yerindeki tüketici hakem heyetine ya da tüketici mahkemesine başvurabilir. Tacir olan alıcı için genel mahkemeler yetkilidir.</p>
+
+  <h3>Madde 11. Kabul</h3>
+  <p>Alıcı, ön bilgilendirme formunu ve bu sözleşmeyi ödemeden önce okuduğunu ve elektronik ortamda onayladığını kabul eder. Sözleşme, ödemenin onaylandığı gün kurulur.</p>
+
+  <h2 id="iade">İptal ve iade</h2>
+  <ol>
+    <li>14 gün içinde yukarıdaki e-postaya ya da adrese vazgeçtiğinizi yazın. Aşağıdaki formu kullanabilirsiniz; başka bir açık yazı da yeterlidir.</li>
+    <li>Yazınızın ulaştığını size hemen bildiririz.</li>
+    <li>Paranız, bildiriminiz bize ulaştıktan sonra 14 gün içinde aynı karta geri ödenir. Kartınıza yansıması bankanıza göre birkaç gün sürebilir.</li>
+    <li>Lisans anahtarı kapatılır. Bilgisayarınızdaki kayıtlar silinmez; onları siz silersiniz.</li>
+  </ol>
+
+  <h3>Örnek cayma formu</h3>
+  <div class="kutu">
+    <p>(Bu form yalnız sözleşmeden cayma hakkı kullanılmak istendiğinde doldurulup gönderilir.)</p>
+    <p>Kime: Ghost Detection Pro satıcısı (adresi ve e-postası bu sayfanın başında yazar)</p>
+    <p>Bu formla aşağıdaki malların satışına veya hizmetlerin sunulmasına ilişkin sözleşmeden cayma hakkımı kullandığımı beyan ederim.</p>
+    <p>Sipariş ya da teslim tarihi: ……………………</p>
+    <p>Mal veya hizmet: Ghost Detection Pro lisansı, paket: ……………………</p>
+    <p>Bedeli: ……………………</p>
+    <p>Tüketicinin adı ve soyadı: ……………………</p>
+    <p>Tüketicinin adresi: ……………………</p>
+    <p>Tüketicinin imzası (yalnız kâğıt üzerinde gönderilirse): ……………………</p>
+    <p>Tarih: ……………………</p>
+  </div>
+
+  <h2 id="islem-rehberi">İşlem rehberi</h2>
+  <ol>
+    <li>Ana sayfada paketi ve süreyi seçip satın alma düğmesine basın.</li>
+    <li>Adınızı, e-postanızı, telefonunuzu, fatura adresinizi ve vergi ya da T.C. kimlik numaranızı yazın. Fatura şirkete kesilecekse unvanını da ekleyin. Cihaz kodu isteğe bağlıdır.</li>
+    <li>Seçtiğiniz paket, süre ve KDV dahil fiyat aynı pencerede görünür. Yanlış varsa pencereyi kapatıp değiştirin; ödeme yapana kadar her şeyi düzeltebilirsiniz.</li>
+    <li>Ön bilgilendirme formunu ve sözleşmeyi onaylayıp <em>Öde ve satın al</em> düğmesine basın. Kart bilginizi ödeme kuruluşunun kendi sayfasında yazarsınız.</li>
+    <li>Ödeme onaylanınca sözleşme kurulur. Lisans anahtarı ekranda ve e-postanızda görünür.</li>
+  </ol>
+  <p>Sözleşme metni bu sayfada durur, sipariş kayıtları 3 yıl saklanır. Kendi kaydınızın bir kopyasını bu süre içinde e-postayla isteyebilirsiniz. Ödemeden sonra yanlış yazılmış bir bilgi fark ederseniz e-postayla bildirin.</p>
+</main>
+<script src="satici.js"></script>
+</body>
+</html>

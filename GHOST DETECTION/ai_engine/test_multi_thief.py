@@ -11,9 +11,9 @@ from multi_thief import (
     FramePersonSnapshot,
     ShelfSweepTracker,
     TeamBehaviorDetector,
-    blur_multi_heads,
     draw_multi_focus_hud,
 )
+from evidence_pipeline import hide_heads
 
 
 def _make_kps(lw=(0, 0), rw=(0, 0), conf=0.9):
@@ -36,7 +36,7 @@ def test_1_parallel_multi_thief_tracker_and_merge_window() -> None:
     r1 = tr.decorate_reason("Kamera 1", 3, "alarm", "Urun bedene alindi.", 100.0)
     assert "[AYNI ANDA" not in r1
     r2 = tr.decorate_reason("Kamera 1", 7, "alarm", "Urun bedene alindi.", 104.0)
-    assert "[AYNI ANDA 2 SUPHELI: ID:3, ID:7]" in r2
+    assert "[AYNI ANDA 2 KISI ICIN UYARI: ID:3, ID:7]" in r2
     assert tr.active_ids("Kamera 1", 105.0) == [3, 7]
     # Window expiry
     assert tr.active_ids("Kamera 1", 135.0) == []
@@ -58,9 +58,10 @@ def test_1_parallel_multi_thief_tracker_and_merge_window() -> None:
 def test_2_team_handoff_and_dual_head_kvkk_blur() -> None:
     det = TeamBehaviorDetector(cooldown_sec=12.0)
     frame = np.full((720, 1280, 3), 110, dtype=np.uint8)
-    # Put bright faces at top of both persons to verify BOTH heads are locally blurred
-    frame[100:180, 220:320] = 250
-    frame[100:180, 360:460] = 250
+    # Two "faces" full of detail at the top of both persons: BOTH have to be hidden before the pictures are sent
+    frame[100:180, 220:320:4] = 250
+    frame[100:180, 360:460:4] = 250
+    heads = [(215, 95, 325, 185), (355, 95, 465, 185)]
 
     fired = []
     for step in range(6):
@@ -78,18 +79,15 @@ def test_2_team_handoff_and_dual_head_kvkk_blur() -> None:
             shelf_reach_ts=-1e9, near_shelf=True, in_cashier=False, on_phone=False,
             own_ok=True, inserted=False, bag_now=True, s_score=0.2, covered=0.0, shelf_reach_conceal=False,
         )
-        fired.extend(det.update("Reyon 1", [p_a, p_b], t, frame, (720, 1280)))
+        fired.extend(det.update("Reyon 1", [p_a, p_b], t, frame, (720, 1280), heads))
 
     assert any(ev.kind == "team_handoff" and ev.tids == (1, 2) for ev in fired), f"Expected handoff, got {fired}"
     ev = next(e for e in fired if e.kind == "team_handoff")
     assert len(ev.frames) >= 4
-    # Verify KVKK dual-head blur actually blurs BOTH persons' head areas
-    sample_crop = np.full((300, 300, 3), 100, dtype=np.uint8)
-    sample_crop[10:60, 20:80] = 250
-    sample_crop[10:60, 200:260] = 250
-    blurred = blur_multi_heads(sample_crop, [(0.0, 0.0, 0.45, 1.0), (0.55, 0.0, 1.0, 1.0)])
-    assert not np.array_equal(blurred[10:60, 20:80], sample_crop[10:60, 20:80])
-    assert not np.array_equal(blurred[10:60, 200:260], sample_crop[10:60, 200:260])
+    _, crop, _, _, _, seen = ev.frames[-1]
+    assert len(seen) == 2
+    detail = lambda img: [int(np.abs(np.diff(img[y1:y2, x1:x2, 0].astype(int), axis=1)).max()) for x1, y1, x2, y2 in seen]
+    assert min(detail(crop)) == 140 and max(detail(hide_heads(crop, seen))) < 10
     print("OK test_2_team_handoff_and_dual_head_kvkk_blur")
 
 
@@ -110,7 +108,7 @@ def test_3_team_shielding_detector() -> None:
             shelf_reach_ts=-1e9, near_shelf=True, in_cashier=False, on_phone=False,
             own_ok=True, inserted=False, bag_now=False, s_score=0.1, covered=0.5, shelf_reach_conceal=False,
         )
-        fired.extend(det.update("Reyon 2", [p_a, p_b], t, frame, (720, 1280)))
+        fired.extend(det.update("Reyon 2", [p_a, p_b], t, frame, (720, 1280), []))
     assert any(ev.kind == "team_shielding" and ev.tids == (4, 5) for ev in fired), f"Expected shielding, got {fired}"
     print("OK test_3_team_shielding_detector")
 
@@ -320,9 +318,11 @@ def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
     from pathlib import Path
     from types import SimpleNamespace
     from detector import ShopliftingDetector
+    from detector_alerts import CUE_WAIT_SEC
     from detector_models import DetectorConfig, PersonTrackState
     from incident_manager import IncidentCaseManager
     from multi_thief import ActiveThiefTracker, ConcurrentVLMDispatcher, CrossCameraTracker
+    from vlm_verifier import IncidentQuestions
 
     with tempfile.TemporaryDirectory() as td:
         det = ShopliftingDetector.__new__(ShopliftingDetector)
@@ -340,6 +340,8 @@ def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
         det._vlm_rescue_lock = threading.Lock()
         det._vlm_rescue_inflight = set()
         det._vlm_dispatcher = ConcurrentVLMDispatcher(max_workers=6, max_queued=16)
+        det.questions, det._cues, det.clip_checks = IncidentQuestions(), [], SimpleNamespace(waiting=[])
+        det.camera_trials = SimpleNamespace(noticed=lambda *a: None)
         det._camera_vlm_rescue_ts = {}
         det._camera_last_alert_tid = {}
         det._camera_alert_times = {}
@@ -362,7 +364,6 @@ def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
         det._io_worker = SimpleNamespace(submit=lambda fn: None)
         det._logger = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
         det._movement_trace = lambda *a, **k: None
-        det._extract_face_crop = lambda *a, **k: None
         det.clip_queue = SimpleNamespace(enqueue=lambda *a, **k: None, pending_count=lambda: 0)
         det._save_evidence_clip_async = lambda *a, **k: None
 
@@ -395,6 +396,7 @@ def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
                 camera_name="Kamera 1",
                 trigger_kind="vlm_candidate",
             )
+        det._settle_cues(50.0 + CUE_WAIT_SEC)
 
         assert len(det.alerts_history) == 6, f"Expected 6 simultaneous alerts, got {len(det.alerts_history)}"
         case_ids = {ev["case_id"] for ev in det.alerts_history}
@@ -419,12 +421,13 @@ def test_11_detector_e2e_6_simultaneous_and_2_consecutive_vlm_thefts() -> None:
             camera_name="Kamera 1",
             trigger_kind="shelf_reach_conceal",
         )
+        det._settle_cues(56.0 + CUE_WAIT_SEC)
 
         assert len(det.alerts_history) == 7, f"Expected 7th alert for Thief #1 Episode #2, got {len(det.alerts_history)}"
         ep2_ev = det.alerts_history[0]
         assert ep2_ev["track_id"] == 1
         assert ep2_ev["episode_num"] == 2
-        assert "[2. Eylem - Ardisik Tekrar]" in ep2_ev["reason"]
+        assert "[2. Eylem - Ardışık Tekrar]" in ep2_ev["reason"]
         assert ep2_ev["case_alert_count"] == 2
         # Verify VLM call #7 received ONLY Episode #2 timestamps (>= 50.5), ZERO Episode #1 frames!
         last_batch_ts = seen_vlm_batches[-1][1]

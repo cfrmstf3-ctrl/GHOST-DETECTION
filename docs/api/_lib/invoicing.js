@@ -1,198 +1,109 @@
 /**
- * Turkish e-Arşiv / e-Fatura Auto-Invoicing Adapter (Paraşüt + BizimHesap)
- * Zero external npm dependencies (native Node.js fetch).
- *
- * Configure EITHER Paraşüt OR BizimHesap in Vercel Environment Variables:
- *   Paraşüt:
- *     PARASUT_COMPANY_ID, PARASUT_CLIENT_ID, PARASUT_CLIENT_SECRET,
- *     PARASUT_USERNAME, PARASUT_PASSWORD
- *   BizimHesap:
- *     BIZIMHESAP_FIRM_ID, BIZIMHESAP_API_KEY
+ * Invoice records in Paraşüt or BizimHesap for sales in lira (%20 KDV is included in the price).
+ * Settings in Vercel, one of the two:
+ *   Paraşüt:    PARASUT_COMPANY_ID, PARASUT_CLIENT_ID, PARASUT_CLIENT_SECRET, PARASUT_USERNAME, PARASUT_PASSWORD
+ *   BizimHesap: BIZIMHESAP_FIRM_ID, BIZIMHESAP_API_KEY
+ * The record is a draft there: the seller turns it into the official e-Arşiv or e-Fatura.
  */
 
+const VAT = 1.2;
+const has = (...names) => names.every((name) => process.env[name]);
+const today = () => new Date().toISOString().slice(0, 10);
+const round = (n) => Number(n.toFixed(2));
+
 function invoicingProvider() {
-  if (
-    process.env.PARASUT_COMPANY_ID &&
-    process.env.PARASUT_CLIENT_ID &&
-    process.env.PARASUT_CLIENT_SECRET &&
-    process.env.PARASUT_USERNAME &&
-    process.env.PARASUT_PASSWORD
-  ) {
-    return "parasut";
-  }
-  if (process.env.BIZIMHESAP_FIRM_ID && process.env.BIZIMHESAP_API_KEY) {
-    return "bizimhesap";
-  }
+  if (has("PARASUT_COMPANY_ID", "PARASUT_CLIENT_ID", "PARASUT_CLIENT_SECRET", "PARASUT_USERNAME", "PARASUT_PASSWORD")) return "parasut";
+  if (has("BIZIMHESAP_FIRM_ID", "BIZIMHESAP_API_KEY")) return "bizimhesap";
   return null;
 }
 
-function todayYmd() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-/* ---------------- Paraşüt v4 API ---------------- */
-
-async function createParasutInvoice({ customerName, email, taxId, plan, currency, amountTotal, paymentRef }) {
-  const tokenRes = await fetch("https://api.parasut.com/oauth/token", {
+async function post(url, token, body) {
+  const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      grant_type: "password",
-      client_id: process.env.PARASUT_CLIENT_ID,
-      client_secret: process.env.PARASUT_CLIENT_SECRET,
-      username: process.env.PARASUT_USERNAME,
-      password: process.env.PARASUT_PASSWORD,
-      redirect_uri: "urn:ietf:wg:oauth:2.0:oob",
-    }),
-  });
-  const tokenData = await tokenRes.json();
-  if (!tokenRes.ok || !tokenData.access_token) {
-    return { ok: false, provider: "parasut", error: tokenData.error_description || "parasut_auth_failed" };
-  }
-
-  const companyId = process.env.PARASUT_COMPANY_ID;
-  const authHeader = {
-    Authorization: `Bearer ${tokenData.access_token}`,
-    "Content-Type": "application/json",
-  };
-
-  // 1. Create customer contact
-  const contactRes = await fetch(`https://api.parasut.com/v4/${companyId}/contacts`, {
-    method: "POST",
-    headers: authHeader,
-    body: JSON.stringify({
-      data: {
-        type: "contacts",
-        attributes: {
-          email: email || "",
-          name: customerName || "Mağaza Müşterisi",
-          contact_type: taxId && taxId.length === 10 ? "company" : "person",
-          tax_number: taxId || "11111111111",
-          account_type: "customer",
-        },
-      },
-    }),
-  });
-  const contactJson = await contactRes.json();
-  const contactId = contactJson && contactJson.data && contactJson.data.id;
-  if (!contactRes.ok || !contactId) {
-    return { ok: false, provider: "parasut", error: "parasut_contact_failed" };
-  }
-
-  // 2. Create sales invoice (20% KDV included -> net unit_price = total / 1.20)
-  const netPrice = Number((Number(amountTotal) / 1.2).toFixed(2));
-  const curCode = String(currency || "TRY").toUpperCase() === "USD" ? "USD" : "TRL";
-  const invRes = await fetch(`https://api.parasut.com/v4/${companyId}/sales_invoices`, {
-    method: "POST",
-    headers: authHeader,
-    body: JSON.stringify({
-      data: {
-        type: "sales_invoices",
-        attributes: {
-          item_type: "invoice",
-          description: `Ghost Detection Pro — ${plan.name} (${plan.cycle_label}) [Ref: ${paymentRef || "-"}]`,
-          issue_date: todayYmd(),
-          due_date: todayYmd(),
-          currency: curCode,
-          withholding_rate: 0,
-          vat_withholding_rate: 0,
-        },
-        relationships: {
-          contact: { data: { id: String(contactId), type: "contacts" } },
-          details: {
-            data: [
-              {
-                type: "sales_invoice_details",
-                attributes: {
-                  quantity: 1,
-                  unit_price: netPrice,
-                  vat_rate: 20,
-                  description: `Ghost Detection Pro ${plan.name} (${plan.max_cameras} Kamera)`,
-                },
-              },
-            ],
-          },
-        },
-      },
-    }),
-  });
-  const invJson = await invRes.json();
-  const invId = invJson && invJson.data && invJson.data.id;
-  if (!invRes.ok || !invId) {
-    return { ok: false, provider: "parasut", error: "parasut_invoice_failed" };
-  }
-  return { ok: true, provider: "parasut", invoice_id: String(invId) };
-}
-
-/* ---------------- BizimHesap B2B API ---------------- */
-
-async function createBizimHesapInvoice({ customerName, email, taxId, plan, currency, amountTotal, paymentRef }) {
-  const total = Number(Number(amountTotal).toFixed(2));
-  const net = Number((total / 1.2).toFixed(2));
-  const tax = Number((total - net).toFixed(2));
-  const cur = String(currency || "TRY").toUpperCase() === "USD" ? "USD" : "TL";
-
-  const payload = {
-    firmId: process.env.BIZIMHESAP_FIRM_ID,
-    invoiceNo: `GP-${Date.now().toString().slice(-8)}`,
-    invoiceType: 3, // Sales invoice (Satış Faturası)
-    note: `Ghost Detection Pro — ${plan.name} (${plan.cycle_label}) Ref: ${paymentRef || "-"}`,
-    dates: { invoiceDate: todayYmd(), dueDate: todayYmd() },
-    customer: {
-      customerId: email || `C-${Date.now()}`,
-      title: customerName || "Mağaza Müşterisi",
-      taxNo: taxId || "11111111111",
-      email: email || "",
-      address: "Türkiye (Dijital Yazılım Lisansı)",
-    },
-    amounts: { currency: cur, gross: net, discount: "0.00", net, tax, total },
-    details: [
-      {
-        productId: `GP2-${plan.tier}-${plan.cycle}`,
-        productName: `Ghost Detection Pro — ${plan.name} (${plan.cycle_label})`,
-        quantity: 1,
-        unitPrice: net,
-        grossPrice: net,
-        discount: "0.00",
-        net,
-        taxRate: 20,
-        tax,
-        total,
-      },
-    ],
-  };
-
-  const res = await fetch("https://bizimhesap.com/api/b2b/addinvoice", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.BIZIMHESAP_API_KEY}`,
-    },
-    body: JSON.stringify(payload),
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
   });
   const data = await res.json();
-  if (!res.ok || data.error) {
-    return { ok: false, provider: "bizimhesap", error: data.error || "bizimhesap_invoice_failed" };
-  }
-  return {
-    ok: true,
-    provider: "bizimhesap",
-    invoice_id: String(data.guid || data.invoiceNo || payload.invoiceNo),
-    invoice_url: data.url || null,
-  };
+  if (!res.ok || data.error) throw new Error(String(data.error_description || data.error || `HTTP ${res.status}`));
+  return data;
 }
 
-async function createCustomerInvoice(params) {
-  const prov = invoicingProvider();
-  if (!prov) {
-    return { ok: false, skipped: true, reason: "invoicing_not_configured" };
-  }
+async function parasutInvoice({ title, buyer, item, note, total }) {
+  const auth = await post("https://api.parasut.com/oauth/token", "", {
+    grant_type: "password",
+    client_id: process.env.PARASUT_CLIENT_ID,
+    client_secret: process.env.PARASUT_CLIENT_SECRET,
+    username: process.env.PARASUT_USERNAME,
+    password: process.env.PARASUT_PASSWORD,
+    redirect_uri: "urn:ietf:wg:oauth:2.0:oob",
+  });
+  const base = `https://api.parasut.com/v4/${process.env.PARASUT_COMPANY_ID}`;
+  const contact = await post(`${base}/contacts`, auth.access_token, {
+    data: {
+      type: "contacts",
+      attributes: {
+        name: title,
+        email: buyer.email,
+        phone: buyer.phone,
+        address: buyer.address,
+        city: buyer.city,
+        contact_type: buyer.tax_id.length === 10 ? "company" : "person",
+        tax_number: buyer.tax_id,
+        account_type: "customer",
+      },
+    },
+  });
+  const invoice = await post(`${base}/sales_invoices`, auth.access_token, {
+    data: {
+      type: "sales_invoices",
+      attributes: { item_type: "invoice", description: note, issue_date: today(), due_date: today(), currency: "TRL" },
+      relationships: {
+        contact: { data: { id: String(contact.data.id), type: "contacts" } },
+        details: {
+          data: [{ type: "sales_invoice_details", attributes: { quantity: 1, unit_price: round(total / VAT), vat_rate: 20, description: item } }],
+        },
+      },
+    },
+  });
+  return invoice.data.id;
+}
+
+async function bizimHesapInvoice({ title, buyer, item, note, total, ref, productId }) {
+  const net = round(total / VAT);
+  const sums = { net, tax: round(total - net), total, discount: "0.00" };
+  const invoice = await post("https://bizimhesap.com/api/b2b/addinvoice", process.env.BIZIMHESAP_API_KEY, {
+    firmId: process.env.BIZIMHESAP_FIRM_ID,
+    invoiceNo: `GP-${ref}`,
+    invoiceType: 3, // sales invoice
+    note,
+    dates: { invoiceDate: today(), dueDate: today() },
+    customer: { customerId: buyer.email, title, taxNo: buyer.tax_id, email: buyer.email, phone: buyer.phone, address: `${buyer.address}, ${buyer.city}` },
+    amounts: { currency: "TL", gross: net, ...sums },
+    details: [{ productId, productName: item, quantity: 1, unitPrice: net, grossPrice: net, taxRate: 20, ...sums }],
+  });
+  return invoice.guid || invoice.invoiceNo;
+}
+
+/** Answers { ok, provider, invoice_id } or { ok: false, reason }: then the seller writes the invoice. */
+async function createCustomerInvoice({ order, delivery, ref }) {
+  const provider = invoicingProvider();
+  if (!provider) return { ok: false, reason: "otomatik fatura kurulu değil" };
+  if (order.currency !== "TRY") return { ok: false, reason: "dolarlı satış, KDV'si farklı olabilir" };
+  const { plan, buyer } = order;
+  const sale = {
+    title: buyer.tax_id.length === 10 ? buyer.store : buyer.name,
+    buyer,
+    item: `Ghost Detection Pro lisansı: ${plan.name}, ${plan.cycle_name}, ${plan.max_cameras} kamera`,
+    note: `Sipariş ${order.id}, ödeme ${ref}`,
+    total: delivery.amount / 100,
+    ref,
+    productId: `GP2-${plan.tier}-${plan.cycle}`,
+  };
   try {
-    if (prov === "parasut") return await createParasutInvoice(params);
-    if (prov === "bizimhesap") return await createBizimHesapInvoice(params);
-    return { ok: false, skipped: true, reason: "unknown_provider" };
+    return { ok: true, provider, invoice_id: String(await (provider === "parasut" ? parasutInvoice(sale) : bizimHesapInvoice(sale))) };
   } catch (err) {
-    return { ok: false, provider: prov, error: String(err.message || err) };
+    return { ok: false, reason: `${provider}: ${err.message}` };
   }
 }
 

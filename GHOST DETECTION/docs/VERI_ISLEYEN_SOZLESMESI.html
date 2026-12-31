@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kişisel Veri İşleme Sözleşmesi (Taslak)</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: #334155; }
+    .toolbar p { flex: 1 1 320px; margin: 0; font-size: 13px; }
+    .toolbar a { color: #3730a3; font-weight: 600; }
+    .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    h2 { font-size: 14.5px; margin: 15px 0 5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; break-after: avoid; }
+    p, li, td, th { font-size: 13.3px; }
+    p { margin: 0 0 6px; }
+    ul, ol { margin: 4px 0 8px 20px; padding: 0; }
+    li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #f1f5f9; }
+    [data-f] { display: inline-block; min-width: 24px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
+    [data-c] { font-weight: 600; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    [hidden] { display: none !important; }
+    @media print {
+      body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+      [data-f] { color: #0f172a; border-bottom-color: transparent; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <p>Mavi yerlere tıklayıp yazın; bir belgede yazdığınız öbürlerine de geçer. Mavi olmayan süreler ve satırlar programın ayarlarına göre dolar.</p>
+    <a href="KVKK_KONTROL_LISTESI.html">Kontrol listesi</a>
+    <button class="btn" onclick="window.print()">Yazdır / PDF kaydet</button>
+    <label><input type="checkbox" data-opt="gemini" checked /> İnternetteki yapay zekâya soruluyor</label>
+    <label><input type="checkbox" data-opt="kopya" checked /> Satıcının sunucusunda kopya duruyor</label>
+  </div>
+  <article class="sheet">
+    <span class="badge">6698 SAYILI KANUN (KVKK) MADDE 12 · TASLAK</span>
+    <h1>Kişisel Veri İşleme Sözleşmesi</h1>
+    <p><strong>Veri sorumlusu (Mağaza):</strong> <span data-f="unvan">[İşletmenin unvanı]</span>, <span data-f="adres">[Mağazanın adresi]</span>, <span data-f="iletisim">[E-posta ve telefon]</span></p>
+    <p><strong>Veri işleyen (Satıcı):</strong> <span data-f="satici_unvan">[Program satıcısının unvanı]</span>, <span data-f="satici_adres">[Satıcının adresi]</span>, <span data-f="satici_iletisim">[Satıcının e-postası ve telefonu]</span></p>
+
+    <h2>1. Konu</h2>
+    <p>Mağaza, Ghost Detection Pro programını kendi bilgisayarında kullanır. Kamera görüntüsü bu bilgisayarda işlenir ve saklanır; Satıcı ona uzaktan ulaşamaz. Satıcı uzaktan yalnız uyarı hassasiyetini değiştirebilir, bildirimleri en çok 12 saat susturabilir, Mağaza'nın kendi Telegram'ına gün özeti göndertebilir ve parası iade edilen lisansı kapatabilir. Bu sözleşme, Satıcı'nın Mağaza adına işlediği aşağıdaki verileri düzenler.</p>
+
+    <h2>2. Satıcı neyi, ne için işler?</h2>
+    <table>
+      <tr><th>İş</th><th>Veri</th><th>Süre</th></tr>
+      <tr><td>Programın çalıştığını izlemek ve lisans</td><td>Mağazanın adı, internet (IP) adresi, bilgisayarın ve lisansın numarası, sürüm, bilgisayarın yükü, kamera sayısı, günlük uyarı ve ziyaretçi sayısı. Görüntü yoktur.</td><td>Yalnız son durum; mağaza 90 gün bağlanmazsa silinir</td></tr>
+      <tr data-if="gemini"><td>İkinci kontrol: program emin olamadığında Google Gemini'ye sormak</td><td>O ana ait en çok 10 küçük resim; başlar kapatılmıştır.</td><td>Satıcı'nın sunucusundan geçer, orada saklanmaz. Soru sayısı 90 gün.</td></tr>
+      <tr data-if="kopya"><td>Alarm videolarının yedeği</td><td>Yaklaşık 10 saniyelik video ve resmi; başlar kapatılmıştır.</td><td>En çok 30 gün</td></tr>
+      <tr><td>Uzaktan destek</td><td>Mağaza'nın gösterdiği ekran ve gönderdiği günlük dosyası</td><td>Destek bitene kadar</td></tr>
+    </table>
+    <p>Kişi grupları: müşteriler, çalışanlar, mağazaya girenler. Biyometrik veri işlenmez, yüz tanıma yapılmaz.</p>
+
+    <h2>3. Satıcı'nın yükümlülükleri</h2>
+    <ol>
+      <li>Verileri yalnız Mağaza'nın talimatıyla ve yukarıdaki işler için işler. Kendi amacı için kullanmaz, satmaz, model eğitiminde kullanmaz.</li>
+      <li>Verilere yalnız işi için gereken kişiler ulaşır; bu kişiler sır saklamakla yükümlüdür. Bu yükümlülük sözleşme bitince de sürer.</li>
+      <li>Verileri yolda (TLS) ve sunucuda (AES-256) şifreli tutar, sunucuya erişimi sınırlar ve kaydeder, süresi dolanı kendiliğinden siler.</li>
+      <li>Uzaktan desteği yalnız Mağaza isteyince ve Mağaza'dan biri ekranı görürken verir.</li>
+      <li>Verilere yetkisiz biri ulaşırsa bunu Mağaza'ya gecikmeden, en geç <span data-f="ihlal_saat">24</span> saat içinde bildirir. Mağaza'nın Kurul'a bildirim süresi 72 saattir.</li>
+      <li>Kendisine gelen bilgi alma ve silme isteklerini en geç 3 iş günü içinde Mağaza'ya iletir ve yanıt için gereken yardımı yapar.</li>
+      <li>Mağaza isterse aldığı önlemleri belgeler ve makul bir süre önce haber verilen denetime izin verir.</li>
+    </ol>
+
+    <h2>4. Satıcı'nın kullandığı hizmetler</h2>
+    <ul>
+      <li>Sunucu barındırma (Türkiye): <span data-f="barindirma">[Barındırma firmasının unvanı]</span></li>
+      <li>Vercel (yurt dışı): lisansın günde bir kez sorulması. Yalnız lisansın ve bilgisayarın numarası ile internet adresi gider.</li>
+      <li data-if="gemini">Google (Gemini yapay zekâ hizmeti, yurt dışı) ve sunucuya ulaşılamadığında Vercel (iletim, yurt dışı). Satıcı, Google'ın gönderilen resimleri kendi ürünlerini geliştirmek için kullanmadığı ücretli hizmeti kullanır.</li>
+    </ul>
+    <p>Satıcı yeni bir hizmete geçmeden önce Mağaza'ya haber verir; Mağaza itiraz edebilir. Bu hizmetler için de aynı koşulları sağlamak Satıcı'nın görevidir.</p>
+    <p data-if="gemini">Görüntü yurt dışına yalnız Mağaza ikinci kontrole izin verdiyse gider. Dayanağı (KVKK madde 9): <span data-f="yurtdisi">[ör. ../../.... tarihli standart sözleşme]</span>. Mağaza izni programdan dilediği an geri alabilir.</p>
+
+    <h2>5. Mağaza'nın yükümlülükleri</h2>
+    <p>Kişileri aydınlatmak, kameraları yalnız güvenlik için ve izinli yerlerde kullanmak, panelin şifrelerini korumak ve uyarı üzerine verilen kararlar Mağaza'ya aittir.</p>
+
+    <h2>6. Sorumluluk ve bitiş</h2>
+    <p>Taraflar veri güvenliğinden KVKK madde 12/2'ye göre birlikte sorumludur; aralarındaki ilişkide zararı, ona kendi ihlaliyle yol açan taraf karşılar. Sözleşme lisans süresince geçerlidir. Bittiğinde Satıcı, Mağaza'ya ait verileri 30 gün içinde siler ve bunu yazılı bildirir. Yetkili mahkeme: <span data-f="mahkeme">[şehir]</span>.</p>
+
+    <table style="margin-top:14px">
+      <tr><td style="width:50%;height:74px"><strong>Mağaza</strong><br />Ad soyad, tarih, imza:</td><td><strong>Satıcı</strong><br />Ad soyad, tarih, imza:</td></tr>
+    </table>
+    <div class="foot">Bu metin bir taslaktır; imzalamadan önce iki tarafın da avukatı okumalıdır.</div>
+  </article>
+  <script>
+    // Fields of the same name are filled together in all documents. What is written stays in this browser.
+    const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    const memory = (key, value) => {
+      try { if (value !== undefined) localStorage.setItem('belge_' + key, value); return localStorage.getItem('belge_' + key); } catch { return null; }
+    };
+    each('[data-f]', el => {
+      const name = el.dataset.f;
+      el.contentEditable = 'true';
+      el.textContent = memory(name) || el.textContent;
+      el.addEventListener('focus', () => { if (el.textContent.startsWith('[')) getSelection().selectAllChildren(el); });
+      el.addEventListener('input', () => {
+        memory(name, el.textContent);
+        each(`[data-f="${name}"]`, other => { if (other !== el) other.textContent = el.textContent; });
+      });
+    });
+    const choose = (name, on) => {
+      each(`[data-opt="${name}"]`, box => { box.checked = on; });
+      each(`[data-if="${name}"]`, el => { el.hidden = !on; });
+      const abroad = [...document.querySelectorAll('[data-opt="telegram"], [data-opt="gemini"]')].some(box => box.checked);
+      each('[data-if="yurtdisi"]', el => { el.hidden = !abroad; });
+    };
+    each('[data-opt]', box => { box.onchange = () => choose(box.dataset.opt, box.checked); });
+    each('[data-mark]', box => { box.checked = memory(box.dataset.mark) === '1'; box.onchange = () => memory(box.dataset.mark, box.checked ? '1' : '0'); });
+    // Opened from the program: what the shop has really switched on, and how long it really keeps the records.
+    if (location.protocol !== 'file:') fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+      if (!cfg || !cfg.retention_hours) return;
+      const days = n => n % 365 === 0 ? `${n / 365} yıl` : `${n} gün`;
+      each('[data-c="uyari"]', el => { el.textContent = days(Math.round(cfg.retention_hours / 24)); });
+      each('[data-c="dogru"]', el => { el.textContent = days(Math.round(cfg.confirmed_retention_days)); });
+      choose('telegram', !!(cfg.telegram_configured && cfg.telegram_video));
+      choose('gemini', !!cfg.vlm_check_enabled);
+      choose('kopya', !!cfg.hub_evidence_backup);
+      choose('egitim', !!cfg.active_learning_enabled);
+    }).catch(() => {});
+  </script>
+</body>
+</html>

@@ -192,14 +192,14 @@
     <section class="idle-card" id="idleCard">
       <div class="idle-badge">● KASA HAZIR — CANLI İZLEME AKTİF</div>
       <div class="clock" id="clockEl">--:--:--</div>
-      <div class="sub">Onaylı bir olay olduğunda şüphelinin kıyafet görüntüsü ve reyon bilgisi 2 saniye içinde burada açılır.</div>
+      <div class="sub">Şüpheli bir hareket olduğunda görüntüsü ve kamerası burada açılır. Bu ekranı müşterilerin göremeyeceği yere koyun.</div>
       <div class="cam-pills" id="camPills"></div>
     </section>
 
     <section class="alert-card" id="alertCard">
       <div class="media-box">
-        <span class="media-tag" id="mediaTag">🚨 ÇIKIŞTA KONTROL</span>
-        <img id="alertImg" alt="Şüpheli kıyafet görüntüsü (KVKK yüz bulanık)" />
+        <span class="media-tag" id="mediaTag">KONTROL EDİN</span>
+        <img id="alertImg" alt="Uyarı anının resmi" />
         <video id="alertVideo" controls autoplay loop muted playsinline style="display:none"></video>
       </div>
       <div class="info-box">
@@ -207,9 +207,10 @@
           <div class="aisle-title" id="aisleTitle">Kamera 1</div>
           <div class="meta" id="alertMeta"></div>
           <div class="reason" id="alertReason" style="margin-top:14px"></div>
+          <div class="meta" style="margin-top:14px">Uyarı suçlama değildir. Videoyu izlemeden kimseyi durdurmayın.</div>
         </div>
         <div class="actions">
-          <button class="btn-green" id="btnConfirm" type="button">✅ Doğru (Çıkışta Durduruldu)</button>
+          <button class="btn-green" id="btnConfirm" type="button">✅ Doğru</button>
           <button class="btn-red" id="btnFalse" type="button">❌ Yanlış Alarm</button>
           <button class="btn-muted" id="btnStaff" type="button">👔 Bu Kişi Personel</button>
           <button class="btn-muted" id="btnDismiss" type="button">Ekranı Temizle</button>
@@ -275,9 +276,9 @@
       $("idleCard").style.display = "none";
       $("alertCard").classList.add("active");
       $("aisleTitle").textContent = `📍 ${ev.camera_name || "Kamera 1"}`;
-      $("alertMeta").textContent = `Saat: ${ev.timestamp || ""}  •  Güven: %${ev.confidence || 0}  •  ID: ${ev.id}`;
-      $("alertReason").textContent = ev.reason || "Ürün gizleme tespit edildi — çıkışta kontrol edin.";
-      $("mediaTag").textContent = ev.level === "alarm" ? "🚨 ONAYLI ALARM — ÇIKIŞTA KONTROL" : "🟡 ŞÜPHELİ HAREKET";
+      $("alertMeta").textContent = `Saat: ${ev.timestamp || ""}  •  Programın puanı: %${ev.confidence || 0}  •  ID: ${ev.id}`;
+      $("alertReason").textContent = ev.reason || "Ürün gizleme şüphesi.";
+      $("mediaTag").textContent = ev.level === "alarm" ? "KONTROL EDİN" : "ŞÜPHELİ HAREKET";
 
       const img = $("alertImg");
       const vid = $("alertVideo");
@@ -371,6 +372,7 @@
     async function pollAlerts(initial = false) {
       try {
         const r = await fetch("/alerts");
+        if (r.status === 401) { location.reload(); return; }  // the session has ended: log in again
         if (!r.ok) return;
         const data = await r.json();
         const list = (data.alerts || []).filter((a) => a.level === "alarm");
@@ -410,6 +412,10 @@
               if (vidId && String(vidId) === String(activeAlert.id)) {
                 showAlert({ ...activeAlert, video_status: msg.video_status || "ready" }, false);
               }
+            } else if (msg.type === "alert_deleted") {
+              recentAlerts = recentAlerts.filter((a) => String(a.id) !== String(msg.id));
+              renderHistory();
+              if (activeAlert && String(activeAlert.id) === String(msg.id)) clearAlertView();
             } else if (msg.type === "stats" && msg.data && Array.isArray(msg.data.camera_statuses)) {
               const pills = $("camPills");
               pills.innerHTML = "";

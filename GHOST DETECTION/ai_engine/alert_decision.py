@@ -66,6 +66,17 @@ PERSIST_VISUAL_MAX_COVERED = 0.40
 # trousers: the model was sure for two seconds, the skeleton saw the hand inside a quarter of a second later.)
 PERSIST_VISUAL_JOIN_SEC = 1.0
 DOUBT_TRIGGER = "visual_doubt"  # without such a hand it is only a doubt (`clip_ai`: `Check.sure_only`)
+# Which of the camera's pictures are looked at is chance, and the rules above need the right ones: 4 of 39 times a theft at the
+# owner's desk was not reported when the looks came a tenth of a second earlier or later. What did not change: a hand stayed
+# where things disappear for seconds while the crop model and the skeleton both saw a theft. That was so in 29 of 82 plays of
+# a theft, those 4 among them, in 1 of 44 ordinary clips (somebody carries the camera away) and never when people put back
+# something of their own. If their hands may be empty as well, 4 ordinary clips: a jacket is taken off (30.12.2026).
+# The skeleton says 0.36 or 0.86 of the same theft, as the looks fall, and at most 0.28 of all that is none, but for that camera.
+# `own_ok` is not asked for: to the skeleton, a hand that moves about in the pocket is one that brings back something of their
+# own. Two of 54 plays of a theft were silent for that. Whose it was, the hands tell before the note goes out (`harmless`).
+HAND_STAYS_TRIGGER = "hand_stays"
+HAND_STAYS_SHARE = 0.75  # of the looks of the last PERSIST_WINDOW_SEC seconds
+HAND_STAYS_SKELETON = 0.32
 # Own cooldown per person. It never starts the normal alert cooldown, so a weak panel note cannot hold back a
 # confirmed alert that follows it (seen on DCSASS Shoplifting021).
 PERSIST_COOLDOWN_SEC = 60.0
@@ -79,6 +90,16 @@ OWN_ITEM_DISTRUST_SEC = 120.0  # what a reported person takes out of a pocket th
 
 # Triggers that already include the temporal video model and therefore skip the confirmation step.
 CONFIRMABLE_TRIGGERS = ("pose_rule", "bag_rule", "visual_hit", "visual_sustained")
+
+# Most thefts from the owner's desk are seen by the crop model alone, in one to three pictures. When it looked at a calm
+# person in every 4th to 8th picture only, and not at all at somebody with an own item, 6 of 12 recorded thefts were
+# reported; with this rhythm all 12 (30.12.2026).
+CALM_LOOK_EVERY = 2
+
+
+def crop_look_due(waited: int, active: bool, looks_so_far: int) -> bool:
+    """Is a look of the crop model at this person due? `waited`: analysed pictures with them since the latest look."""
+    return active or waited >= CALM_LOOK_EVERY or looks_so_far < 2
 
 
 class _StreakState(Protocol):
@@ -480,11 +501,16 @@ class EpisodeStateMachine:
         return sliced
 
 
+def _nothing_against(inp: DecisionInputs) -> bool:
+    return inp.cooldown_ok and inp.phone_ok and inp.own_ok and zone_ok(inp) and not inp.skel_hard_neg
+
+
 @dataclass
 class PersistentCue:
     """First-stage cues of one person over the last PERSIST_WINDOW_SEC seconds."""
 
     cues: Deque[Tuple[float, str]] = field(default_factory=deque)
+    looks: Deque[DecisionInputs] = field(default_factory=deque)
     last_fired: float = float("-inf")
     last_covered: float = float("-inf")  # the peak and mean crop scores still contain pictures from back then ...
     last_empty: float = float("-inf")  # ... and those of the hands when they held nothing
@@ -497,11 +523,15 @@ class PersistentCue:
         `again`: the act of the last alert is over (`ActWatch`), so this is a new one."""
         if inp.now < max(self.last_fired, self.last_covered, self.last_empty, self.last_sure) or (self.cues and inp.now < self.cues[-1][0]):
             self.cues.clear()  # clock went back: new video or camera reconnect
+            self.looks.clear()
             self.last_fired = self.last_covered = self.last_empty = self.last_sure = float("-inf")
         if inp.covered >= PERSIST_VISUAL_MAX_COVERED:
             self.last_covered = inp.now
         if inp.empty_hands:
             self.last_empty = inp.now
+        self.looks.append(inp)
+        while self.looks[0].now <= inp.now - PERSIST_WINDOW_SEC:
+            self.looks.popleft()
         self.doubt = False
         found = self._lasting(inp, trigger)
         if inp.now - self.last_fired < PERSIST_COOLDOWN_SEC and not again:
@@ -518,8 +548,10 @@ class PersistentCue:
         if inp.conf_t is None or not inp.near_shelf or inp.t_place >= PLACING_CONFIRM_MAX:
             return ""
         alone = crop_model_sure(inp, inp.now - self.last_empty < PERSIST_WINDOW_SEC)
+        if self._hand_stays():
+            return HAND_STAYS_TRIGGER
         if not trigger:
-            gate = inp.cooldown_ok and inp.phone_ok and inp.own_ok and zone_ok(inp) and not inp.skel_hard_neg
+            gate = _nothing_against(inp)
             if gate and mm_leaning(inp):
                 return "multimodal_lean"
             if (
@@ -569,6 +601,23 @@ class PersistentCue:
             if len(same) >= 2 and (inp.s_peak >= 0.40 or inp.t_shop >= 0.35 or inp.inserted):
                 return "bag_persistent"
         return ""
+
+    def _hand_stays(self) -> bool:
+        looks = self.looks
+        shop_thr, ema_thr = visual_thresholds(looks[-1].sensitivity)
+        return bool(
+            len(looks) >= 8
+            and looks[-1].now - looks[0].now >= PERSIST_WINDOW_SEC - 0.5
+            and sum(q.hand_there for q in looks) >= HAND_STAYS_SHARE * len(looks)
+            and max(q.s_peak for q in looks) >= shop_thr + 0.15
+            and max(q.shop_ema for q in looks) >= ema_thr + 0.13
+            and max(q.skel_prob for q in looks) >= HAND_STAYS_SKELETON
+            and all(
+                q.cooldown_ok and q.phone_ok and zone_ok(q) and not q.skel_hard_neg and not q.empty_hands
+                and q.covered < PERSIST_VISUAL_MAX_COVERED and q.height_frac >= PERSIST_VISUAL_MIN_HEIGHT
+                for q in looks
+            )
+        )
 
 
 @dataclass

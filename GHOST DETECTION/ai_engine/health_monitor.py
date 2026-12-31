@@ -3,7 +3,7 @@
 Provides:
   1) Real-time service health: per-camera connectivity, last frame age, measured FPS,
      reconnect count, downtime, disk free space, model status, and actionable warnings.
-  2) Step-by-step connection diagnostics for operators troubleshooting cameras, network, or remote mobile access.
+  2) Step-by-step connection diagnostics for operators troubleshooting cameras, network, or alerts on the phone.
   3) Per-store and per-camera performance report: false alarms, operator-reported missed events,
      camera downtime, and average alert detection latency.
 """
@@ -22,13 +22,17 @@ from gpu_twin import graphics
 from system_setup import get_local_lan_ip
 from version import APP_VERSION
 
+TUNNEL_REMEDY = "Mağazanın internetini ve Cloudflare tünelinin anahtarını kontrol edin."
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class MissedEventStore:
-    """Stores operator-logged missed theft events per camera for honest recall/performance reporting."""
+    """Stores operator-logged missed theft events per camera for honest recall/performance reporting, for a year at most."""
+
+    KEEP_DAYS = 365.0
 
     def __init__(self, config_dir: Path) -> None:
         self.path = Path(config_dir) / "missed_events.json"
@@ -39,9 +43,10 @@ class MissedEventStore:
             return []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            return list(raw) if isinstance(raw, list) else []
         except (OSError, json.JSONDecodeError):
             return []
+        oldest = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - self.KEEP_DAYS * 86400.0))
+        return [ev for ev in raw if str(ev.get("utc", "")) >= oldest] if isinstance(raw, list) else []
 
     def add_event(self, camera_name: str, note: str = "", actor: str = "staff", occurred_at: str = "") -> Dict[str, Any]:
         entry = {
@@ -152,13 +157,13 @@ def build_service_health(
         })
 
     t_st = tunnel_status or {}
-    if config.get("cloudflare_tunnel_enabled", True) and not t_st.get("running"):
+    if config.get("cloudflare_tunnel_enabled") and not t_st.get("running"):
         warnings.append({
             "severity": "warn",
             "component": "remote_tunnel",
-            "title": "Uzaktan Mobil Erişim Tüneli kapalı",
-            "cause": str(t_st.get("error") or "Cloudflare Tüneli henüz başlatılmadı."),
-            "remedy": "Telefonun mağaza Wi-Fi dışında da (4G/5G) bağlanabilmesi için Kurulum > Mobil sekmesinden 'Uzaktan Erişimi Başlat' butonuna basın.",
+            "title": "Panele internetten erişim açılamadı",
+            "cause": str(t_st.get("error") or "Cloudflare tüneli henüz başlatılmadı."),
+            "remedy": TUNNEL_REMEDY,
         })
 
     overall = "ok"
@@ -201,7 +206,6 @@ def run_step_by_step_diagnostics(
     config: Dict[str, Any],
     data_root: Path,
     tunnel_status: Optional[Dict[str, Any]] = None,
-    firebase_status: Optional[Dict[str, Any]] = None,
     port: int = 8080,
 ) -> Dict[str, Any]:
     """Run an operator-friendly 6-step diagnostic checklist for connection & setup issues."""
@@ -269,27 +273,27 @@ def run_step_by_step_diagnostics(
         "fix": "İşlem gerekmiyor." if lan_ok else "Bilgisayarı mağaza modemine/Wi-Fi ağına bağlayın.",
     })
 
-    # 5. Remote Mobile Access (Outside Wi-Fi / 4G-5G)
+    # 5. The way in from the internet: closed, unless somebody has set up a tunnel
     t_st = tunnel_status or {}
     t_url = str(t_st.get("public_url") or "")
     t_ok = bool(t_st.get("running") and t_url)
+    t_off = not config.get("cloudflare_tunnel_enabled")
     steps.append({
         "step": 5,
-        "title": "İnternet Üzerinden Uzaktan Mobil Erişim (4G/5G)",
-        "status": "pass" if t_ok else "warn",
-        "detail": f"Aktif uzaktan adres: {t_url}" if t_ok else (str(t_st.get("error") or "Cloudflare Tüneli kapalı — telefon şu an sadece aynı Wi-Fi'de bağlanabilir.")),
-        "fix": "Telefon farklı ağda veya mobil verideyken bile anında bağlanır." if t_ok else "Kurulum > Mobil sekmesinden 'Uzaktan Erişimi Başlat' butonuna tıklayın (ücretsiz, port açma gerektirmez).",
+        "title": "Panele internetten erişim",
+        "status": "pass" if t_ok or t_off else "warn",
+        "detail": f"Açık: {t_url}" if t_ok else ("Kapalı: panel yalnız mağazanın içinden açılır." if t_off else str(t_st.get("error") or "Cloudflare tüneli açılmadı.")),
+        "fix": "İşlem gerekmiyor." if t_ok or t_off else TUNNEL_REMEDY,
     })
 
-    # 6. Push Notifications (Firebase)
-    fb_st = firebase_status or {}
-    fb_ok = bool(fb_st.get("configured"))
+    # 6. Alerts on the phone
+    tg_ok = bool(config.get("telegram_bot_token") and str(config.get("telegram_chat_id") or "").strip())
     steps.append({
         "step": 6,
-        "title": "Arka Plan Telefon Bildirimi (FCM Push)",
-        "status": "pass" if fb_ok else "warn",
-        "detail": f"Firebase bağlı (Proje: {fb_st.get('project_id', '')})" if fb_ok else "Firebase Service Account henüz yüklenmedi (canlı WebSocket bildirimi aktif).",
-        "fix": "Kilitli telefon ekranında bile anlık uyarı düşer." if fb_ok else "İsteğe bağlı: Kilitli ekran push için Firebase JSON dosyasını Kurulum > Mobil bölümünden yükleyin.",
+        "title": "Telefona uyarı (Telegram)",
+        "status": "pass" if tg_ok else "warn",
+        "detail": "Telegram bağlı." if tg_ok else "Telegram bağlı değil: uyarılar yalnız panelde ve kasa ekranında görünür.",
+        "fix": "İşlem gerekmiyor." if tg_ok else "Ayarlar sayfasındaki Telegram bölümünden bağlayın.",
     })
 
     return {

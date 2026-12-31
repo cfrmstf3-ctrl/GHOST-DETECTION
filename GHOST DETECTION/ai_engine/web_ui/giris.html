@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Giriş - Ghost Detection Pro</title>
+  <link rel="icon" type="image/png" href="/web_assets/favicon.png">
+  <link rel="stylesheet" href="/web_assets/style.css">
+</head>
+<body>
+  <main class="card" style="width:min(420px,calc(100vw - 24px));margin:10vh auto 0">
+    <div style="text-align:center;margin-bottom:16px">
+      <img class="brand-logo" src="/web_assets/logo.png" alt="" style="margin:0 auto 10px;width:62px;height:62px;object-fit:cover">
+      <h1 style="margin:0;font-size:1.25rem" id="title">Giriş</h1>
+      <div class="card-sub" style="margin:4px auto 0" id="intro">Kamera kayıtları kişisel veridir. Bu ekranı yalnız yetkili kişiler açabilir.</div>
+    </div>
+
+    <form id="login">
+      <div class="field"><label for="user">Kullanıcı adı</label><input class="input" id="user" autocomplete="username" autocapitalize="none" required></div>
+      <div class="field"><label for="pass">Şifre</label><input class="input" id="pass" type="password" autocomplete="current-password" required></div>
+      <button class="btn btn-primary btn-lg" style="width:100%">Giriş yap</button>
+    </form>
+
+    <form id="change" style="display:none">
+      <div class="field"><label for="new1">Yeni şifre (en az 10 karakter)</label><input class="input" id="new1" type="password" autocomplete="new-password" required></div>
+      <div class="field"><label for="new2">Yeni şifre (tekrar)</label><input class="input" id="new2" type="password" autocomplete="new-password" required></div>
+      <button class="btn btn-primary btn-lg" style="width:100%">Şifreyi kaydet</button>
+    </form>
+
+    <div id="error" role="alert" style="color:#f08a82;font-size:0.88rem;margin-top:10px"></div>
+    <div class="card-sub" style="margin-top:12px" id="hint">Yönetici şifresini unuttuysanız kurulum klasöründeki KURULUM.txt dosyasında çözümü var.</div>
+  </main>
+
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const till = location.pathname === '/kasa';
+    if (till) $('title').textContent = 'Kasa ekranı girişi';
+    $('user').value = till ? 'personel' : 'admin';
+    $('pass').focus();
+
+    async function post(url, body) {
+      try {
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        return { ok: r.ok, ...(await r.json()) };
+      } catch (e) { return { ok: false, error: 'Program yanıt vermiyor.' }; }
+    }
+
+    function enter(role) {
+      if (role === 'admin' || till) { location.reload(); return; }
+      location.href = '/kasa';  // a shop worker's account opens the till screen only
+    }
+
+    let role = '';
+    $('login').onsubmit = async e => {
+      e.preventDefault();
+      $('error').textContent = '';
+      const r = await post('/api/auth/login', { username: $('user').value.trim(), password: $('pass').value });
+      if (!r.ok) { $('error').textContent = r.error || 'Giriş yapılamadı.'; return; }
+      role = r.session.role;
+      if (!r.session.must_change_password) { enter(role); return; }
+      $('login').style.display = $('hint').style.display = 'none';
+      $('change').style.display = 'block';
+      $('title').textContent = 'Yeni şifre belirleyin';
+      $('intro').textContent = 'Size verilen şifre bir kez kullanılır. Harf ve rakam içeren yeni bir şifre seçin.';
+      $('new1').focus();
+    };
+
+    $('change').onsubmit = async e => {
+      e.preventDefault();
+      if ($('new1').value !== $('new2').value) { $('error').textContent = 'Yeni şifreler eşleşmiyor.'; return; }
+      const r = await post('/api/auth/change-password', { old_password: $('pass').value, new_password: $('new1').value });
+      if (!r.ok) { $('error').textContent = r.error || 'Şifre kaydedilemedi.'; return; }
+      enter(role);
+    };
+  </script>
+</body>
+</html>

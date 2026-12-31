@@ -33,7 +33,7 @@ from alert_decision import (
 )
 from body_intake_rule import InsertionTracker, cut_view_hand, hand_point, phone_in_use
 from hand_item import HandWatch
-from pipeline_utils import AsyncTaskWorker, LightweightBoxPropagator, SpeedWatch, analysis_due
+from pipeline_utils import AsyncTaskWorker, LightweightBoxPropagator, SpeedWatch, look_due, looked
 from store_calibrator import StoreAutoCalibrator, VerdictMemory
 
 BOX = (180, 90, 280, 380)  # shoulders at y=140, hips at y=260, torso 60 px wide
@@ -182,20 +182,21 @@ def test_event_waits_for_the_late_answers_of_the_video_models():
     assert tr.active(at + 2.4) and not tr.active(at + 2.6)
 
 
-def _looks_per_second(camera_fps, step, analysis_sec):
+def _looks_per_second(camera_fps, every, analysis_sec):
     looks, last, free = 0, -1.0, 0.0
     for i in range(int(20 * camera_fps)):
         t = i / camera_fps
-        if t >= free and analysis_due(step, t - last):
-            looks, last, free = looks + 1, t, t + analysis_sec
+        if t >= free and look_due(last, t, every):
+            looks, last, free = looks + 1, looked(last, t, every), t + analysis_sec
     return looks / 20.0
 
 
 def test_load_shedding_spares_slow_cameras_and_slow_analyses():
-    assert _looks_per_second(30, 3, 0.05) == 10.0 and 8.0 <= _looks_per_second(25, 3, 0.05) <= 8.5  # as before
-    assert _looks_per_second(12, 3, 0.05) >= 6.0  # every 3rd picture was 4
-    assert _looks_per_second(30, 3, 0.27) >= 3.2  # every 3rd picture was 3.3 at best and 2.3 measured next to a game
-    assert analysis_due(1, 1 / 30) and analysis_due(3, -5.0)  # every picture; clock set back
+    for camera_fps in (6, 8, 10, 12, 15, 20, 25, 30, 47, 60, 73, 100, 240):  # with 12 pictures a second there were four looks, with six only three
+        for analysis_sec in (0.0, 0.05):
+            assert 4.9 <= _looks_per_second(camera_fps, 0.2, analysis_sec) <= 5.1, (camera_fps, analysis_sec)
+    assert _looks_per_second(30, 0.1, 0.27) >= 3.2  # every 3rd picture was 3.3 at best and 2.3 measured next to a game
+    assert look_due(0.0, 1 / 30, 1 / 30) and look_due(5.0, 0.0, 0.1) and looked(5.0, 0.0, 0.1) == 0.0  # clock set back
 
 
 def test_the_check_an_alarm_waits_for_goes_first():
@@ -235,9 +236,9 @@ def test_the_models_load_with_the_first_picture_not_with_the_first_person():
     new, asked, empty_shop = types.SimpleNamespace, [], np.zeros((48, 64, 3), np.uint8)
     slot = new(tracks={}, camera=None, scene=None, name="K", propagator=None, tracker=None, drawn_seq=0)
     det = new(
-        _closer_look_ready=lambda: asked.append(True), _analyze_frame=lambda *a, **k: empty_shop, model=None, _infer_half=False,
+        _closer_look_ready=lambda: asked.append(True), _analyze_frame=lambda *a, **k: empty_shop, _turn_to=lambda slot: None, model=None, _infer_half=False,
         config=new(imgsz=320, conf_threshold=0.35, nms_iou=0.5, agnostic_nms=False), stats={"stage_ms": {}, "person_count": 0},
-        _analyze_count=0, _frame_lock=threading.Lock(),
+        _analyze_count=0, _last_candidate_ms=0.0, _frame_lock=threading.Lock(),
     )
     before, fast_backend.predict = fast_backend.predict, lambda *a, **k: []
     try:
@@ -841,14 +842,14 @@ class _FakeRequests(types.ModuleType):
         return types.SimpleNamespace(status_code=status, json=lambda: {"parameters": {"retry_after": 0}})
 
 
-def _telegram(clip, status=200, **kw):
+def _telegram(clip, status=200, level="alarm", **kw):
     import app_storage
 
+    event = {"timestamp": "t", "camera_name": "K", "confidence": 80, "reason": "r", "level": level}
     fake, old = _FakeRequests(status), sys.modules.get("requests")
     sys.modules["requests"] = fake
     try:
-        app_storage.send_telegram_alert_async("1:TEST", "42", {"timestamp": "t", "camera_name": "K", "confidence": 80, "reason": "r"},
-                                              video_path=clip, reply_markup="{}", **kw).join(10)
+        app_storage.send_telegram_alert_async("1:TEST", "42000", event, video_path=clip, reply_markup="{}", **kw).join(10)
     finally:
         if old is not None:
             sys.modules["requests"] = old
@@ -866,6 +867,18 @@ def test_telegram_gets_one_video_and_never_a_photo():
         assert [c[0] for c in _telegram(clip, 413)] == ["sendVideo", "sendMessage"]
         assert [c[0] for c in _telegram(None)] == ["sendMessage"]
         assert _telegram(clip, hint="Az mesaj")[0][1]["data"]["caption"].endswith("ℹ️ Az mesaj")
+
+
+def test_a_note_comes_without_a_sound_and_only_to_the_owner():
+    with tempfile.TemporaryDirectory() as td:
+        clip = Path(td) / "k.mp4"
+        clip.write_bytes(b"0" * 100)
+        for level, readers in (("alarm", ["42000", "43000"]), ("suspect", ["42000"])):
+            video = [kw["data"] for _, kw in _telegram(clip, level=level, extra_chat_ids="43000")]
+            text = [kw["json"] for _, kw in _telegram(None, level=level, extra_chat_ids="43000")]
+            assert [m["chat_id"] for m in video] == [m["chat_id"] for m in text] == readers, level
+            assert [m.get("disable_notification") for m in video] == ["true" if level == "suspect" else None] * len(readers)
+            assert [m.get("disable_notification") for m in text] == [True if level == "suspect" else None] * len(readers)
 
 
 def test_telegram_video_is_sent_again_after_a_lost_connection():
@@ -1186,8 +1199,7 @@ def test_every_catch_reaches_telegram_unless_switched_off():
     from detector import ShopliftingDetector
     from detector_models import DetectorConfig
 
-    # Off by default so unconfirmed suspects never spam Telegram; confirmed alarms always reach Telegram
-    assert DEFAULT_SETTINGS["notify_suspects"] is False and DetectorConfig().notify_suspects is False
+    assert DEFAULT_SETTINGS["notify_suspects"] is True and DetectorConfig().notify_suspects is True  # without a sound
 
     def goes(level, suspects=True, event_type="theft", muted=0.0, token="1:T"):
         cfg = types.SimpleNamespace(notify_suspects=suspects, telegram_bot_token=token, telegram_chat_id="42")
@@ -1404,6 +1416,8 @@ def test_every_picture_is_shown_and_the_cameras_own_stays_clean():
             assert all((raw == 90).all() and (work == 90).all() for raw, work in looks)
         finally:
             det.stop()
+        shown = cv2.imdecode(np.frombuffer(det.get_latest_jpeg(), np.uint8), cv2.IMREAD_GRAYSCALE)
+        assert np.median(shown) < 40  # "Izleme durdu" and not the last picture, which would look live
 
 
 def test_the_panel_says_when_the_computer_cannot_keep_up():
@@ -1701,7 +1715,16 @@ def test_settings_saved_by_the_build_of_25_december_return_to_the_measured_ones(
 
         assert read(config_schema_version=5, imgsz=480, conf_threshold=0.22) == (320, 0.30, CONFIG_SCHEMA_VERSION)
         assert read(config_schema_version=5, imgsz=480, conf_threshold=0.4, performance_profile="pro") == (416, 0.4, CONFIG_SCHEMA_VERSION)
-        assert read(config_schema_version=4, imgsz=480, conf_threshold=0.22) == (480, 0.22, 4)  # somebody's own choice
+        assert read(config_schema_version=4, imgsz=480, conf_threshold=0.22) == (480, 0.22, CONFIG_SCHEMA_VERSION)  # somebody's own choice
+
+        # Switched off while they still rang: silent notes start switched on once, and then it is the user's choice.
+        for before in ({}, {"config_schema_version": 4}, {"config_schema_version": 5}):
+            store.path.write_text(json.dumps({**before, "notify_suspects": False}), "utf-8")
+            assert store.load()["notify_suspects"] is True, before
+        store.merge_partial({"notify_suspects": False})
+        assert store.load()["notify_suspects"] is False
+        store.merge_partial({"store_name": "Market"})
+        assert store.load()["notify_suspects"] is False
 
 
 def test_settings_and_advertisement_of_the_panel():
@@ -1786,11 +1809,10 @@ def test_real_server_mirror_zones_clip_and_feedback():
                 assert requests.get(f"{base}/health", timeout=10).ok and time.monotonic() - t0 < 1.0 and probe.is_alive()
                 probe.join()
 
-            assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is False
-            assert s.post(f"{base}/config", json={"notify_suspects": True}, timeout=20).status_code == 200
             assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is True
-            assert s.post(f"{base}/config", json={"notify_suspects": False}, timeout=20).status_code == 200
-            assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is False
+            for choice in (False, True):
+                assert s.post(f"{base}/config", json={"notify_suspects": choice}, timeout=20).status_code == 200
+                assert s.get(f"{base}/config", timeout=5).json()["notify_suspects"] is choice
 
             aid = post("/test-alert", {})["event"]["id"]
             video = None

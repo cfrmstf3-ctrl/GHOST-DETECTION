@@ -145,9 +145,11 @@ def test_3_store_vlm_context_memory_persistence_and_sanitization() -> None:
 
 def test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm() -> None:
     from detector import ShopliftingDetector
+    from detector_alerts import CUE_WAIT_SEC
     from detector_models import DetectorConfig, PersonTrackState
     from incident_manager import IncidentCaseManager
     from multi_thief import ActiveThiefTracker, ConcurrentVLMDispatcher, CrossCameraTracker
+    from vlm_verifier import IncidentQuestions
 
     with tempfile.TemporaryDirectory() as td:
         det = ShopliftingDetector.__new__(ShopliftingDetector)
@@ -167,6 +169,8 @@ def test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm() -> None:
         det._vlm_rescue_lock = threading.Lock()
         det._vlm_rescue_inflight = set()
         det._vlm_dispatcher = ConcurrentVLMDispatcher(max_workers=2, max_queued=8)
+        det.questions, det._cues, det.clip_checks = IncidentQuestions(), [], SimpleNamespace(waiting=[])
+        det.camera_trials = SimpleNamespace(noticed=lambda *a: None)
         det._camera_vlm_rescue_ts = {}
         det._camera_last_alert_tid = {}
         det._camera_alert_times = {}
@@ -191,7 +195,6 @@ def test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm() -> None:
         det._io_worker = SimpleNamespace(submit=lambda fn: None)
         det._logger = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
         det._movement_trace = lambda *a, **k: None
-        det._extract_face_crop = lambda *a, **k: None
         det.clip_queue = SimpleNamespace(enqueue=lambda *a, **k: None, pending_count=lambda: 0)
 
         captured: dict = {}
@@ -221,6 +224,8 @@ def test_4_e2e_detector_passes_post_trigger_and_store_context_to_vlm() -> None:
             trigger_kind="item_vanish_conceal",
             escalate_borderline=True,
         )
+        assert not captured  # the rules may still raise an alert about it: then only that one asks
+        det._settle_cues(10.0 + CUE_WAIT_SEC)
         assert captured.get("trigger") == "item_vanish_conceal"
         assert "kendi telefonu" in str(captured.get("store_context", ""))
         assert "Siyah el sepeti kullanilir" in str(captured.get("store_context", ""))

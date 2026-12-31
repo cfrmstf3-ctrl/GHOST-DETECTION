@@ -58,7 +58,9 @@ VANISH_AT_BODY = 3.0  # it leaves the hand at the body and yet does not go into 
 PASS = 1.0  # from one hand to the other ...
 HANDS_APART = 1.6  # ... when the wrists are so close (forearm lengths)
 SHOWS, SHARED_SEC = 0.3, 0.5  # an item that turned up while the other hand, right there, showed one so clearly is the same item
-BACK = 0.8  # forearm lengths: so close to where it came from an item is being put back
+# Forearm lengths: so close to where it came from an item is being put back. With 0.8 somebody's own box, back in the trouser
+# pocket, still raised an alarm now and then; up to 1.2 none of the 810 judgements about recorded thefts changes.
+BACK = 1.0
 ASTRAY = 1.5  # an item that came out of a pocket, a bag or a basket disappears elsewhere at the body
 FORGET_PER_SEC = 0.2  # what went into the pocket matters less and less
 OUT_OF_SIGHT_SEC = 0.45
@@ -72,7 +74,10 @@ SURE_OWN = 0.7  # ... or so much, when the item in the hand has also been seen t
 WATCHED_SEC = 1.0  # ... and nothing is said about a hand that has just come into view
 GONE_SEC = 1.5  # a hand last seen longer ago may have fetched something ...
 AWAY_SEC, AWAY_CLEAN = 1.2, 1.0  # ... but one that was empty when last seen, and has rested out of sight this long, no longer matters
-RUN_SEC, RUN_MAX = 2.0, 0.7  # a hand in which looks one after the other have just shown an item so clearly is not called empty
+# A hand in which looks one after the other have lately shown an item so clearly is not called empty. The alert can come three
+# seconds after the item has gone (`alert_decision`: PENDING_CONFIRM_SEC, PERSIST_WINDOW_SEC). With two seconds here one of the
+# recorded thefts was dropped as "empty" in every play; the 16 ordinary moments that are called empty stay so with four.
+RUN_SEC, RUN_MAX = 4.0, 0.7
 
 # Is an item to be seen in the hand right now? Then nothing has been put away yet.
 CLEAR = 0.15  # a look that says something
@@ -302,7 +307,7 @@ def judge(now: float, hands: Iterable[HandLog]) -> str:
             return ""
         return "own"
     showing = any(log.looks[-1].read and log.looks[-1].fits[1] > log.looks[-1].fits[0] for log in hands)
-    return "empty" if calm and not showing and max(log.item_run(now) for log in hands) <= RUN_MAX else ""
+    return "empty" if calm and not pending and not showing and max(log.item_run(now) for log in hands) <= RUN_MAX else ""
 
 
 def _hidden_after_empty(log: HandLog) -> bool:
@@ -314,7 +319,7 @@ def _hidden_after_empty(log: HandLog) -> bool:
     for look in reversed(looks[:-1]):
         if look.item >= CLEAR:
             return saw_empty
-        if look.fits[0] > look.fits[1]:
+        if look.item <= -CLEAR:
             saw_empty = True
     return False
 
@@ -449,14 +454,18 @@ def colourless(small: np.ndarray) -> bool:
     return bool((some.max(2) - some.min(2) >= 4).mean() < 0.01)
 
 
-BATCH = 4
+BATCH = 4  # so many are read at the same time
 AHEAD_MS = 90.0  # a reader that needs longer for a hand does not start before it has to
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _SPREAD = np.array([0.229, 0.224, 0.225], np.float32)
 
 
 class HandReader:
-    """empty / item / hidden / cloth for pictures of hands. Without its file nobody is asked and nothing changes."""
+    """empty / item / hidden / cloth for pictures of hands. Without its file nobody is asked and nothing changes.
+
+    Every picture is read by itself. The network rounds its numbers by what else is read with them: four hands in one batch
+    changed each other's answers by up to 0.14, and whether something was somebody's own came to depend on how fast the
+    computer was at that moment. One thread each, side by side, is just as fast."""
 
     def __init__(self, folder: Optional[Path] = None) -> None:
         self.ms = 0.0  # for one hand, lately
@@ -466,23 +475,25 @@ class HandReader:
             import onnxruntime as ort
 
             options = ort.SessionOptions()
-            options.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 4) // 2))
-            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.intra_op_num_threads = 1
             self.session = ort.InferenceSession(str(file), sess_options=options, providers=["CPUExecutionProvider"])
             self.side = int(self.session.get_inputs()[0].shape[-1])
+            self._readers = ThreadPoolExecutor(max(1, min(BATCH, (os.cpu_count() or 4) // 2)), "ghost-hand")
 
     def __call__(self, pictures: Sequence[bytes]) -> np.ndarray:
         """`pictures`: as in `Glance`."""
         began = time.perf_counter()
-        batch = np.empty((len(pictures), self.side, self.side, 3), np.float32)
-        for row, picture in zip(batch, pictures):
-            seen = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
-            row[:] = cv2.resize(seen, (self.side, self.side), interpolation=cv2.INTER_AREA if self.side < CROP else cv2.INTER_CUBIC)[..., ::-1]
-        batch = np.ascontiguousarray(((batch / 255.0 - _MEAN) / _SPREAD).transpose(0, 3, 1, 2))
-        probs = self.session.run(None, {self.session.get_inputs()[0].name: batch})[0]
+        probs = np.concatenate(list(self._readers.map(self._one, pictures)))
         took = 1000.0 * (time.perf_counter() - began) / len(pictures)
         self.ms = took if self.ms == 0.0 else 0.8 * self.ms + 0.2 * took
         return probs
+
+    def _one(self, picture: bytes) -> np.ndarray:
+        seen = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
+        way = cv2.INTER_AREA if self.side < CROP else cv2.INTER_CUBIC
+        small = cv2.resize(seen, (self.side, self.side), interpolation=way)[..., ::-1].astype(np.float32)
+        blob = np.ascontiguousarray(((small / 255.0 - _MEAN) / _SPREAD).transpose(2, 0, 1)[None])
+        return self.session.run(None, {self.session.get_inputs()[0].name: blob})[0]
 
 
 class HandStates:

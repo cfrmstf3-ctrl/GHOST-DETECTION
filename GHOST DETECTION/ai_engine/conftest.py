@@ -44,6 +44,8 @@ def _skip_reason(name: str) -> str | None:
         return "ghost_native_core.dll yalnızca Windows sürüm paketinde yüklenebilir"
     if name == "test_the_process_ends_with_the_program_however_that_ends" and os.name != "nt":
         return "klip sürecini programla birlikte kapatan koruma (Job Object) yalnızca Windows'ta var"
+    if name == "test_the_running_program_asks_before_it_sends_and_opens_only_to_those_who_may" and os.name != "nt":
+        return "programın gerçek açılışı ürünün çalıştığı sistemde, Windows'ta denenir"
     if name == "test_the_reader_is_there_and_answers" and not (ENGINE_DIR / "hand_look.onnx").is_file():
         return "hand_look.onnx depoda yok (yalnızca sürüm paketinde)"
     if name.startswith("test_real_cpu_fps") and os.environ.get("CI"):

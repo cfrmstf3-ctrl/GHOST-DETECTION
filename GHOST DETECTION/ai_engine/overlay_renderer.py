@@ -216,7 +216,7 @@ def _draw_pill(
 # ---------------------------------------------------------------------------
 # Internal ASCII labels -> what the operator sees.
 DISPLAY_TEXT: Dict[str, str] = {
-    "Urun bedene alindi. Cikista kontrol edin.": "Ürün bedene alındı. Çıkışta kontrol edin.",
+    "Urun gizlenmis olabilir. Videoyu izleyin.": "Ürün gizlenmiş olabilir. Videoyu izleyin.",
     "Dusme / Bayilma tespit edildi! Acil kontrol edin.": "Düşme / bayılma tespit edildi! Acil kontrol edin.",
     "Yasak bolgeye giris. Kontrol edin.": "Yasak bölgeye giriş. Kontrol edin.",
     "Bolgede uzun sure bekleme. Kontrol edin.": "Bölgede uzun süre bekleme. Kontrol edin.",
@@ -227,6 +227,32 @@ DISPLAY_TEXT: Dict[str, str] = {
     "Masked Zone": "Maskeli bölge",
     "Normal": "Normal",
 }
+# Pieces of what an alert says (`readable`), longer ones first.
+_ALERT_WORDS: Tuple[Tuple[str, str], ...] = tuple((k, v) for k, v in DISPLAY_TEXT.items() if k.endswith((".", "!"))) + (
+    ("Raftan urun alan kisi kasaya ugramadan cikisa yoneldi.", "Raftan ürün alan kişi kasaya uğramadan çıkışa yöneldi."),
+    ("Magazada bir sey yiyor ya da iciyor. Parasi odendi mi bakin.", "Mağazada bir şey yiyor ya da içiyor. Parası ödendi mi, bakın."),
+    ("Yapay zeka 10 saniyelik klibi izledi ve dogruladi.", "Yapay zekâ 10 saniyelik klibi izledi ve doğruladı."),
+    ("ACIL: KAP-KAC / KOSARAK KACIS!", "ACİL: kapkaç / koşarak kaçış!"),
+    ("ACIK CANTAYA URUN BIRAKMA!", "Açık çantaya ürün bırakma!"),
+    ("ARKA DONEREK GIZLEME SUPHESI!", "Arkasını dönerek gizleme şüphesi!"),
+    ("BEL / MONT ICINE GIZLEME SUPHESI!", "Bele / mont içine gizleme şüphesi!"),
+    ("ALT RAF COMELEREK GIZLEME SUPHESI!", "Çömelerek gizleme şüphesi!"),
+    ("MAGAZA ICI TUKETIM SUPHESI!", "Mağazada tüketme şüphesi!"),
+    ("PAKET ACMA / ALARM SOKME SUPHESI!", "Paket açma / alarm sökme şüphesi!"),
+    ("KRITIK: EKIP PASLASMA SUPHESI", "Elden ele verme şüphesi"),
+    ("KRITIK: PERDELEME / GOZCU SUPHESI", "Önünü kapatma / gözcü şüphesi"),
+    ("KRITIK: TOPLU RAF SUPURME", "Raftan toplu ürün alma"),
+    ("COKLU KANIT!", "Birden çok işaret!"),
+    ("CAPRAZ KAMERA TAKIBI:", "Başka kamerada:"),
+    ("uyarisindaki kisiye", "uyarısındaki kişiye"),
+    ("kamerasinda goruldu", "kamerasında görüldü"),
+    ("giysi benzerligi", "giysi benzerliği"),
+    ("benzer giyinmis", "benzer giyinmiş"),
+    ("KISI ICIN UYARI", "KİŞİ İÇİN UYARI"),
+    ("Ardisik Tekrar", "Ardışık Tekrar"),
+    ("hizli alim", "hızlı alım"),
+    ("AI Dogrulama:", "Yapay zekâ:"),
+)
 _SV_LOCK = threading.Lock()
 _SV_STATE = {"status": "idle", "mod": None, "cache": {}}
 _FONT_CANDIDATES = (
@@ -248,6 +274,13 @@ def display_text(text: str) -> str:
     if text.startswith("Checking "):
         return "Kontrol " + text[len("Checking "):]
     return text
+
+
+def readable(reason: str) -> str:
+    """The text of an alert with Turkish letters. The rules write it without them: OpenCV cannot draw them."""
+    for plain, shown in _ALERT_WORDS:
+        reason = reason.replace(plain, shown)
+    return reason
 
 
 def _sv_import() -> None:

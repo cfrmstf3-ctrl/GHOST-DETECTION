@@ -35,19 +35,19 @@ CAMERA = "Denetim"
 
 
 class Auditor:
-    def __init__(self, profile: str, sensitivity: float) -> None:
+    def __init__(self, profile: str, sensitivity: float, **settings: object) -> None:
         from detector import DetectorConfig, ShopliftingDetector
         from smart_analytics import resolve_performance_profile
 
         self.alerts: list = []
         self.cur_sec = 0.0
         tmp = Path(tempfile.mkdtemp(prefix="ghost_fa_"))
-        self.cfg = DetectorConfig(
+        self.cfg = DetectorConfig(**{**dict(
             source="audit", camera_name=CAMERA, mode="pose", sensitivity=sensitivity,
             performance_profile=profile, cooldown_seconds=20.0, motion_gate=False,
             process_every_n=int(resolve_performance_profile(profile)[1]["process_every_n"]),
             alerts_dir=str(tmp / "alerts"),
-        )
+        ), **settings})
         self.det = ShopliftingDetector(self.cfg, on_alert=lambda ev: self.alerts.append({**ev, "video_sec": self.cur_sec}))
         self.det._load_models_async()
         t0 = time.time()
@@ -74,7 +74,8 @@ class Auditor:
                 obj.clear()
         if hasattr(d, "fall_detector"):
             d.fall_detector.prune(set())
-        d._zoom_tick = 0
+        d._pictures.clear()
+        d.motion_zoomer.reset()
         d._signal_trace = [] if trace else None
         d._fall_trace = [] if trace else None
         self.alerts.clear()

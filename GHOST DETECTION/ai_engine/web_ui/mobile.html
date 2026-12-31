@@ -42,6 +42,7 @@
     <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
+  <div style="font-size:12px;color:var(--muted);margin:0 2px 10px">Uyarı suçlama değildir. Videoyu izlemeden kimseyi durdurmayın.</div>
   <div id="alertsFeed"></div>
   <aside class="bottom-bar" id="ghostAdBanner" aria-label="Reklam"></aside>
   <script type="module" src="/web_assets/firebase_auth_ads.js"></script>
@@ -134,7 +135,7 @@ async function doPair(code, name) {
     connectMobileWS();
   } catch {
     document.getElementById('pairCard').style.display = 'block';
-    document.getElementById('pairErr').textContent = 'Mağaza PC veya 4G/5G tünele ulaşılamadı. Bağlantıyı kontrol edin.';
+    document.getElementById('pairErr').textContent = 'Mağaza bilgisayarına ulaşılamadı. Telefon mağazanın Wi-Fi ağında mı, bakın.';
   }
 }
 document.getElementById('btnPair').onclick = () => doPair(document.getElementById('pairCode').value.trim(), document.getElementById('devName').value.trim());
@@ -199,6 +200,9 @@ async function connectMobileWS() {
     } else if (msg.type === 'feedback') {
       const a = alerts.find(x => x.id === msg.id);
       if (a) { a.status = msg.status; if (msg.false_alarm_reason) a.false_alarm_reason = msg.false_alarm_reason; renderAlerts(); }
+    } else if (msg.type === 'alert_deleted') {
+      alerts = alerts.filter(x => x.id !== msg.id);
+      renderAlerts();
     }
   };
   ws.onclose = ev => {
@@ -231,17 +235,21 @@ window.sendFalseAlarm = id => {
   sendVerdict(id, 'false_alarm', sel ? sel.value : FA_REASONS[0]);
 };
 
+const NO_VIDEO = { recording: 'Video hazırlanıyor.', expired: 'Saklama süresi doldu, görüntüler silindi.' };
+
 function renderAlerts(freshId='') {
   const root = document.getElementById('alertsFeed');
   if (!alerts.length) {
-    root.innerHTML = '<div class="card" style="text-align:center;padding:36px 18px;color:var(--muted)">Uyarı yok. Şüpheli bir hareket algılandığında kanıt klibiyle birlikte burada görünür.</div>';
+    root.innerHTML = '<div class="card" style="text-align:center;padding:36px 18px;color:var(--muted)">Uyarı yok. Şüpheli bir hareket algılandığında videosuyla birlikte burada görünür.</div>';
     return;
   }
   root.innerHTML = alerts.slice(0, 20).map(a => {
     const imgSrc = a.suspect_image_base64 ? `data:image/jpeg;base64,${a.suspect_image_base64}` : `${activeBase}/media/alert/${esc(a.id)}/body.jpg?ticket=${encodeURIComponent(mediaTicket)}`;
     const vidSrc = `${activeBase}/media/alert/${esc(a.id)}/video.mp4?ticket=${encodeURIComponent(mediaTicket)}`;
-    const stLbl = a.status === 'caught' ? 'Doğrulandı' : (a.status === 'keep_evidence' ? 'Kanıt Saklandı' : (a.status === 'false_alarm' ? 'Yanlış Alarm' : 'Çıkışta Kontrol'));
-    const stCls = (a.status === 'caught' || a.status === 'keep_evidence') ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red');
+    const kept = a.keep_evidence || a.status === 'keep_evidence';
+    const yes = kept || a.status === 'caught' || a.status === 'confirmed';
+    const stLbl = kept ? 'Saklanıyor' : (yes ? 'Doğrulandı' : (a.status === 'false_alarm' ? 'Yanlış alarm' : 'Bekliyor'));
+    const stCls = yes ? 'pill-green' : (a.status === 'false_alarm' ? '' : 'pill-red');
     const caseTag = a.case_id ? `<span class="pill pill-violet">${esc(a.case_id)}${a.case_alert_count > 1 ? ' (' + a.case_alert_count + ' olay)' : ''}</span>` : '';
     return `
       <div class="m-alert ${a.id === freshId ? 'fresh' : ''}">
@@ -261,11 +269,11 @@ function renderAlerts(freshId='') {
 
           ${a.video_status === 'ready'
             ? `<video controls playsinline preload="metadata" style="border-radius:8px;margin-top:6px" src="${vidSrc}"></video>`
-            : `<div style="font-size:11.5px;color:var(--amber);margin:6px 0">Kanıt klibi hazırlanıyor.</div>`}
+            : `<div style="font-size:11.5px;color:var(--amber);margin:6px 0">${NO_VIDEO[a.video_status] || 'Bu olayın videosu yok.'}</div>`}
 
           <div class="m-actions">
-            <button class="btn btn-success btn-sm" onclick="sendVerdict('${esc(a.id)}','confirmed')" ${a.status==='caught'?'disabled':''}>Doğrulandı</button>
-            <button class="btn btn-primary btn-sm" onclick="sendVerdict('${esc(a.id)}','keep_evidence')" ${a.keep_evidence?'disabled':''}>Kanıtı sakla</button>
+            <button class="btn btn-success btn-sm" onclick="sendVerdict('${esc(a.id)}','confirmed')" ${yes?'disabled':''}>Doğrulandı</button>
+            <button class="btn btn-primary btn-sm" onclick="sendVerdict('${esc(a.id)}','keep_evidence')" ${kept?'disabled':''}>Kanıtı sakla</button>
           </div>
           <div style="display:flex;gap:6px;margin-top:8px">
             <select class="select" id="fa_${esc(a.id)}" style="padding:7px 9px;font-size:12px">${FA_REASONS.map(r => `<option>${esc(r)}</option>`).join('')}</select>

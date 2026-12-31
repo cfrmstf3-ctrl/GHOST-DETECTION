@@ -6,7 +6,7 @@ Verifies:
   3) Partial `/config` merge preserving unspecified fields (`cooldown_seconds`, `conf_threshold`, etc.).
   4) Local API `X-Ghost-Token` enforcement: `/health` 200 (version 2.1.0), unauthenticated `/alerts` & `/test-alert` 401,
      authenticated `/alerts` & `/config` 200, and NO wildcard CORS header.
-  5) KVKK face-crop default OFF: zero `face_*.jpg` files written when `save_face_crops=False`.
+  5) KVKK: nobody's face is cut out of a picture, and there is no switch for it any more.
   6) Feedback audit trail: `alerts.db` records Windows username + UTC timestamp.
   7) Zero `ultralytics` import in shipping runtime (`fast_backend.load_yolo` on OpenVINO).
   8) Standalone embedded `runtime\\python.exe` boots & serves `/health`, `401`/`200`, partial `/config`,
@@ -100,21 +100,21 @@ def test_persistent_config_and_partial_merge() -> None:
     print("TEST_CONFIG_PERSIST_AND_PARTIAL_MERGE_OK")
 
 
-def test_kvkk_face_crop_default_off_and_feedback_audit() -> None:
+def test_kvkk_no_face_pictures_and_feedback_audit() -> None:
     # On a busy PC the clip of the alert may still be written when the test is over
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         alerts_dir = Path(td) / "alerts"
-        cfg = DetectorConfig(alerts_dir=str(alerts_dir), save_face_crops=False)
+        cfg = DetectorConfig(alerts_dir=str(alerts_dir))
         det = ShopliftingDetector(cfg)
         det._io_worker.start()
         try:
             frame = np.full((360, 480, 3), 80, dtype=np.uint8)
             ev = det._emit_alert(frame, (100, 50, 260, 320), 0.91, "KVKK test", 7)
             time.sleep(0.4)
-            assert ev["face_image_path"] == "", f"Expected empty face_image_path, got {ev['face_image_path']}"
+            assert not ev.get("face_image_path")
             face_files = list(alerts_dir.glob("face_*.jpg"))
             body_files = list(alerts_dir.glob("body_*.jpg"))
-            assert len(face_files) == 0, f"KVKK violation: face files written while disabled: {face_files}"
+            assert len(face_files) == 0, f"KVKK violation: face files written: {face_files}"
             assert len(body_files) == 1, "Expected body JPEG to be written"
 
             # Verify feedback persists Windows username + UTC timestamp in alerts.db
@@ -214,7 +214,7 @@ def test_embedded_runtime_clean_path_and_api_auth() -> None:
             cfg_out = r_cfg.json()["config"]
             assert cfg_out["camera_name"] == "Test Reyon 1"
             assert cfg_out["cooldown_seconds"] == 20.0
-            assert cfg_out["save_face_crops"] is False
+            assert "save_face_crops" not in cfg_out and cfg_out["vlm_check_enabled"] is False and cfg_out["kvkk_blur_faces"] is True
 
             # Graceful /shutdown must exit cleanly in <3s
             r_sd = requests.post(f"{base}/shutdown", headers=hdrs, timeout=2.0)
@@ -236,7 +236,7 @@ def test_embedded_runtime_clean_path_and_api_auth() -> None:
 if __name__ == "__main__":
     test_dpapi_roundtrip_and_redaction()
     test_persistent_config_and_partial_merge()
-    test_kvkk_face_crop_default_off_and_feedback_audit()
+    test_kvkk_no_face_pictures_and_feedback_audit()
     test_zero_ultralytics_shipping_inference()
     test_embedded_runtime_clean_path_and_api_auth()
     print("ALL_V21_PRODUCT_TESTS_PASSED")

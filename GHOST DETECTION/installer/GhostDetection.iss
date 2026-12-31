@@ -1,7 +1,9 @@
 #define MyAppName "Ghost Detection Pro"
-#define MyAppVersion "2.4.0"
+#define MyAppVersion "2.7.0"
 #define MyAppPublisher "Ghost Detection Security"
 #define MyServiceName "GhostDetectionService"
+; Microsoft's C++ runtime (put here by scripts\build_release.ps1), see NeedsRuntime
+#define RuntimeVersion GetVersionNumbersString(AddBackslash(SourcePath) + "..\vc_redist.x64.exe")
 
 [Setup]
 AppId={{8D4F6C21-9A2B-4E11-8B5E-77C0A12E9F01}
@@ -11,7 +13,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
 AppSupportURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
 AppUpdatesURL=https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/
-VersionInfoVersion=2.4.0.0
+VersionInfoVersion=2.7.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Kurulum Paketi
 VersionInfoProductName={#MyAppName}
@@ -41,25 +43,39 @@ SignedUninstaller=yes
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[CustomMessages]
+turkish.DeleteRecords=Kamera kayıtları, uyarılar ve ayarlar bu bilgisayarda duruyor:%n%1%n%nOnlar da silinsin mi? Silinen kayıtlar geri getirilemez.%n%nProgramı yeniden kuracaksanız ya da delil olarak saklamanız gereken bir kayıt varsa Hayır'ı seçin.
+english.DeleteRecords=Recordings, alerts and settings are still on this computer:%n%1%n%nDelete them as well? This cannot be undone.%n%nChoose No if you are going to install the program again or have to keep a recording as evidence.
+turkish.RecordsLeft=Kayıtların bir kısmı silinemedi. Bilgisayarı yeniden başlatıp bu klasörü elle silin:%n%1
+english.RecordsLeft=Some of the recordings could not be deleted. Restart the computer and delete this folder yourself:%n%1
+
+turkish.RuntimeMissing=Programın gerek duyduğu Microsoft Visual C++ bileşeni kurulamadı. Program bu yüzden açılmayabilir.%n%nBilgisayarı yeniden başlatın ve bu kurulumu bir kez daha çalıştırın.
+english.RuntimeMissing=A Microsoft Visual C++ component that the program needs could not be installed. The program may therefore not open.%n%nRestart the computer and run this setup once more.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Dirs]
-Name: "{commonappdata}\Ghost Detection"; Permissions: users-modify
+; Records, settings and backups: the service closes this folder to ordinary Windows users at every start (close_data_root in app_storage.py)
+Name: "{commonappdata}\Ghost Detection"
 
 [Files]
-; Native Win32 Edge Service, Watchdog/Browser Launcher & Desktop Binaries (SSE2 x64 — runs on old PCs too)
+; Microsoft's C++ runtime: unpacked and run only where it is missing or older
+Source: "..\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall nocompression; Check: NeedsRuntime
+; Native Win32 Edge Service and Watchdog/Browser Launcher (SSE2 x64 — runs on old PCs too)
 Source: "..\ghost_detection_cpp\build\core_engine.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ghost_detection_cpp\build\updater_service.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ghost_detection_cpp\build\GhostDetection.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Optional zero-cost Cloudflare Tunnel binary (place cloudflared.exe next to installer before compiling to auto-bundle)
 Source: "..\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\ghost_logo.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\ghost_logo.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\KURULUM.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; Notices and forms the shop needs for law 6698 (KVKK), opened from the panel and the wizard (server.py, /belgeler)
+Source: "..\docs\*.html"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 ; Standalone Embedded CPython 3.12 Runtime (Zero system Python dependency)
 Source: "..\runtime\*"; DestDir: "{app}\runtime"; Excludes: "*.whl"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -95,6 +111,8 @@ Source: "..\ai_engine\evidence_pipeline.py"; DestDir: "{app}\ai_engine"; Flags: 
 Source: "..\ai_engine\server_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\routers\*.py"; DestDir: "{app}\ai_engine\routers"; Flags: ignoreversion
 Source: "..\ai_engine\body_intake_rule.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\own_item_shield.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\pose_track_manager.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\camera_discovery.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\detector.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\detector_inference.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -107,6 +125,8 @@ Source: "..\ai_engine\gpu_twin.py"; DestDir: "{app}\ai_engine"; Flags: ignorever
 Source: "..\ai_engine\hand_item.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\hand_state.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\last_look.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\hub_link.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
+Source: "..\ai_engine\camera_trial.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\clip_ai.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\vlm_verifier.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\multi_thief.py"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
@@ -144,9 +164,9 @@ Source: "..\ai_engine\fusion_weights.json"; DestDir: "{app}\ai_engine"; Flags: i
 Source: "..\ai_engine\multimodal_head_meta.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\compression_report.json"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 
-; Optional offline local MiniCPM-V clip AI (~1.3 GB). Disabled by default so the setup EXE stays lean (~360 MB)
-; and opens instantaneously on Windows without Defender scanning 1.6 GB (Cloud 2-Stage Gemini VLM handles verification).
-; Pass /DBundleClipAI to ISCC.exe to bundle offline GGUF weights.
+; Optional offline local MiniCPM-V clip AI (~1.3 GB). Disabled by default so the setup EXE stays lean (~470 MB)
+; and opens instantaneously on Windows without Defender scanning 1.7 GB (Cloud 2-Stage Gemini VLM handles verification).
+; Pass /DBundleClipAI to ISCC.exe to bundle offline GGUF weights, and /F<name> so that it does not replace the lean one.
 #ifdef BundleClipAI
 Source: "..\clip_ai\*"; DestDir: "{app}\clip_ai"; Excludes: "*.gguf"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\clip_ai\*.gguf"; DestDir: "{app}\clip_ai"; Flags: ignoreversion nocompression skipifsourcedoesntexist
@@ -165,8 +185,8 @@ Source: "..\ai_engine\multimodal_ensemble.joblib"; DestDir: "{app}\ai_engine"; F
 Source: "..\ai_engine\multimodal_ensemble.npz"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\hand_look.onnx"; DestDir: "{app}\ai_engine"; Flags: ignoreversion
 Source: "..\ai_engine\models\*"; DestDir: "{app}\ai_engine\models"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ai_engine\yolo26n-pose_int8_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_int8_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
-Source: "..\ai_engine\shoplifting_model_int8_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_int8_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\ai_engine\yolo26n-pose_int8_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_int8_openvino_model"; Flags: ignoreversion skipifsourcedoesntexist recursesubdirs createallsubdirs
+Source: "..\ai_engine\shoplifting_model_int8_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_int8_openvino_model"; Flags: ignoreversion skipifsourcedoesntexist recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolo26n-pose_openvino_model\*"; DestDir: "{app}\ai_engine\yolo26n-pose_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\shoplifting_model_openvino_model\*"; DestDir: "{app}\ai_engine\shoplifting_model_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ai_engine\yolov8n-seg_openvino_model\*"; DestDir: "{app}\ai_engine\yolov8n-seg_openvino_model"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -178,6 +198,8 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Para
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\updater_service.exe"; Parameters: "--open-panel"; IconFilename: "{app}\ghost_logo.ico"; Tasks: desktopicon
 
 [Run]
+; 0) Microsoft's C++ runtime comes first: without it the service cannot start
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; Check: NeedsRuntime; AfterInstall: TellIfRuntimeIsMissing; StatusMsg: "Microsoft Visual C++ bileseni kuruluyor..."
 ; 1) Register Windows Background Service (starts automatically even before user login)
 Filename: "sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; StatusMsg: "Mevcut servis kontrol ediliyor..."
 Filename: "sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden
@@ -202,6 +224,28 @@ Filename: "sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden; Run
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ghost Detection Pro LAN (8080)"""; Flags: runhidden; RunOnceId: "DelGhostFw"
 
 [Code]
+function RuntimeFileIsOld(const Name: String): Boolean;
+var
+  Here, Ours: Int64;
+begin
+  StrToVersion('{#RuntimeVersion}', Ours);
+  Result := not GetPackedVersion(ExpandConstant('{sys}\') + Name, Here) or (ComparePackedVersion(Here, Ours) < 0);
+end;
+
+{ Our programs, the parts of Python and the AI for the clips do not start without Microsoft's C++ runtime, and a new Windows does
+  not have it. True if a file of it is missing here or older than the one we bring. }
+function NeedsRuntime(): Boolean;
+begin
+  Result := RuntimeFileIsOld('msvcp140.dll') or RuntimeFileIsOld('msvcp140_1.dll') or
+    RuntimeFileIsOld('vcruntime140.dll') or RuntimeFileIsOld('vcruntime140_1.dll');
+end;
+
+procedure TellIfRuntimeIsMissing();
+begin
+  if NeedsRuntime() and not WizardSilent() then
+    MsgBox(CustomMessage('RuntimeMissing'), mbError, MB_OK);
+end;
+
 procedure StopGhostProcessesAndService();
 var
   ResultCode: Integer;
@@ -292,10 +336,23 @@ begin
   StopGhostProcessesAndService();
 end;
 
+{ The recordings show people, so the shop decides about them: they are neither left behind without a word nor deleted without a yes. }
+procedure OfferToDeleteRecords();
+var
+  Folder: String;
+begin
+  Folder := ExpandConstant('{commonappdata}\Ghost Detection');
+  if DirExists(Folder) and (MsgBox(FmtMessage(CustomMessage('DeleteRecords'), [Folder]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    if not DelTree(Folder, True, True, True) then
+      MsgBox(FmtMessage(CustomMessage('RecordsLeft'), [Folder]), mbError, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
     StopGhostProcessesAndService();
   end;
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
+    OfferToDeleteRecords();
 end;

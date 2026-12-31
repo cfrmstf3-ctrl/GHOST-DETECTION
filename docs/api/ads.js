@@ -1,9 +1,8 @@
 /**
  * Ghost Detection Pro — Central Remote Ad & Sponsor Feed (Vercel Serverless).
  *
- * All desktop installations fetch this endpoint (or Firebase Firestore
- * `ghost-detection-2413b` -> `ads/active`) so you can rotate real sponsors, affiliate
- * banners, or hosted iframe ad-network tags WITHOUT rebuilding the .exe!
+ * The panel's bottom bar fetches this feed, so sponsors and banners can change without a new installer.
+ * An "iframe" campaign (ad network) is shown only in stores that allowed the ad network.
  *
  * Configure via Vercel Env Vars (optional):
  *   AD_MODE            = "sponsor" | "iframe" | "upgrade"

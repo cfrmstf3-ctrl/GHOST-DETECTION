@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kamera Levhası</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: #334155; }
+    .toolbar p { flex: 1 1 320px; margin: 0; font-size: 13px; }
+    .toolbar a { color: #3730a3; font-weight: 600; }
+    .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    h2 { font-size: 14.5px; margin: 15px 0 5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; break-after: avoid; }
+    p, li, td, th { font-size: 13.3px; }
+    p { margin: 0 0 6px; }
+    ul, ol { margin: 4px 0 8px 20px; padding: 0; }
+    li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #f1f5f9; }
+    [data-f] { display: inline-block; min-width: 24px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
+    [data-c] { font-weight: 600; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    [hidden] { display: none !important; }
+    @media print {
+      body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+      [data-f] { color: #0f172a; border-bottom-color: transparent; }
+    }
+    .sheet { text-align: center; padding: 46px 48px; }
+    .sheet svg { width: 210px; height: 150px; color: #0f172a; }
+    .sheet h1 { font-size: 46px; line-height: 1.15; margin: 14px 0 20px; letter-spacing: 0.01em; }
+    .sheet p { font-size: 21px; margin: 0 auto 16px; max-width: 620px; }
+    .sheet .who { font-size: 19px; border-top: 2px solid #0f172a; margin-top: 26px; padding-top: 20px; }
+    .sheet .foot { font-size: 14px; border: 0; }
+    @media print { .sheet { min-height: 255mm; display: flex; flex-direction: column; justify-content: center; align-items: center; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <p>Mavi yerleri doldurun, A4 yazdırın ve her girişe göz hizasında asın.</p>
+    <a href="KVKK_KONTROL_LISTESI.html">Kontrol listesi</a>
+    <button class="btn" onclick="window.print()">Yazdır / PDF kaydet</button>
+  </div>
+  <article class="sheet">
+    <svg viewBox="0 0 140 100" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+      <path d="M14 22 92 8l8 34-78 18z" fill="currentColor" stroke="none" />
+      <path d="M103 14l20-4 5 23-20 4z" />
+      <path d="M46 58v18H18M18 64v24" />
+      <circle cx="113" cy="24" r="3" fill="currentColor" stroke="none" />
+    </svg>
+    <h1>BU MAĞAZA KAMERAYLA İZLENMEKTEDİR</h1>
+    <p>Amaç: mağazanın, müşterilerin ve çalışanların güvenliği ve hırsızlığın önlenmesi.</p>
+    <p>Görüntüler bir bilgisayar programıyla da incelenir.<br /><strong>Yüz tanıma yapılmaz, ses kaydedilmez.</strong></p>
+    <p class="who"><strong>Veri sorumlusu:</strong> <span data-f="unvan">[İşletmenin unvanı]</span><br />
+      <strong>İletişim:</strong> <span data-f="iletisim">[E-posta ve telefon]</span><br />
+      Ayrıntılı aydınlatma metni: <span data-f="metin_yeri">[kasada]</span></p>
+    <div class="foot">6698 sayılı Kişisel Verilerin Korunması Kanunu, madde 10</div>
+  </article>
+  <script>
+    // Fields of the same name are filled together in all documents. What is written stays in this browser.
+    const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    const memory = (key, value) => {
+      try { if (value !== undefined) localStorage.setItem('belge_' + key, value); return localStorage.getItem('belge_' + key); } catch { return null; }
+    };
+    each('[data-f]', el => {
+      const name = el.dataset.f;
+      el.contentEditable = 'true';
+      el.textContent = memory(name) || el.textContent;
+      el.addEventListener('focus', () => { if (el.textContent.startsWith('[')) getSelection().selectAllChildren(el); });
+      el.addEventListener('input', () => {
+        memory(name, el.textContent);
+        each(`[data-f="${name}"]`, other => { if (other !== el) other.textContent = el.textContent; });
+      });
+    });
+    const choose = (name, on) => {
+      each(`[data-opt="${name}"]`, box => { box.checked = on; });
+      each(`[data-if="${name}"]`, el => { el.hidden = !on; });
+      const abroad = [...document.querySelectorAll('[data-opt="telegram"], [data-opt="gemini"]')].some(box => box.checked);
+      each('[data-if="yurtdisi"]', el => { el.hidden = !abroad; });
+    };
+    each('[data-opt]', box => { box.onchange = () => choose(box.dataset.opt, box.checked); });
+    each('[data-mark]', box => { box.checked = memory(box.dataset.mark) === '1'; box.onchange = () => memory(box.dataset.mark, box.checked ? '1' : '0'); });
+    // Opened from the program: what the shop has really switched on, and how long it really keeps the records.
+    if (location.protocol !== 'file:') fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+      if (!cfg || !cfg.retention_hours) return;
+      const days = n => n % 365 === 0 ? `${n / 365} yıl` : `${n} gün`;
+      each('[data-c="uyari"]', el => { el.textContent = days(Math.round(cfg.retention_hours / 24)); });
+      each('[data-c="dogru"]', el => { el.textContent = days(Math.round(cfg.confirmed_retention_days)); });
+      choose('telegram', !!(cfg.telegram_configured && cfg.telegram_video));
+      choose('gemini', !!cfg.vlm_check_enabled);
+      choose('kopya', !!cfg.hub_evidence_backup);
+      choose('egitim', !!cfg.active_learning_enabled);
+    }).catch(() => {});
+  </script>
+</body>
+</html>

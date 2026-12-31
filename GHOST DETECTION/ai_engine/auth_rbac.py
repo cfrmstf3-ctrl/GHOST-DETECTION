@@ -6,8 +6,8 @@ Roles:
   - `staff` (Magaza Personeli): live camera monitoring, alert claiming, incident verdicts,
     camera reconnect & step-by-step diagnostics.
 
-Passwords are stored ONLY as PBKDF2-HMAC-SHA256 hashes with per-user random salt.
-All sensitive actions (who, role, action, target, details, UTC timestamp) are recorded in SQLite.
+Passwords are stored ONLY as PBKDF2-HMAC-SHA256 hashes with per-user random salt, session tokens as SHA-256 hashes.
+All sensitive actions (who, role, action, target, details, UTC timestamp) are recorded in SQLite and kept for two years.
 """
 
 from __future__ import annotations
@@ -28,7 +28,10 @@ from typing import Any, Dict, List, Optional
 DEFAULT_ADMIN_USER = "admin"
 DEFAULT_STAFF_USER = "personel"
 INITIAL_CREDENTIALS_FILE = "initial_credentials.json"
+PASSWORD_RESET_FILE = "sifre_sifirla.txt"  # put into the config folder by an administrator of the PC: a forgotten password
 MIN_PASSWORD_LEN = 10
+
+AUDIT_DAYS = 730.0
 
 # Brute-force protection: N failed attempts inside the window lock the user/IP pair.
 LOGIN_MAX_FAILURES = 5
@@ -74,6 +77,10 @@ def _hash_password(password: str, salt_hex: Optional[str] = None) -> tuple[str, 
     return salt.hex(), dk.hex()
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def _verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
     try:
         _, computed = _hash_password(password, salt_hex=salt_hex)
@@ -115,6 +122,7 @@ class RBACAuditManager:
         self._failures: Dict[str, List[float]] = {}
         self._locked_until: Dict[str, float] = {}
         self._init_db()
+        self._reset_forgotten_password()
         self._seed_default_users()
 
     @contextmanager
@@ -170,6 +178,18 @@ class RBACAuditManager:
             if "must_change" not in cols:
                 # Existing installs were seeded with the old public default passwords -> force a change.
                 conn.execute("ALTER TABLE users ADD COLUMN must_change INTEGER NOT NULL DEFAULT 1")
+
+    def _reset_forgotten_password(self) -> None:
+        """Only administrators of the PC can write into this folder (app_storage.close_data_root). The account gets a new one-time
+        password, which the panel shows on this computer until the owner has chosen another."""
+        flag = self.config_dir / PASSWORD_RESET_FILE
+        if not flag.is_file():
+            return
+        flag.unlink()
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE username = ?", (DEFAULT_ADMIN_USER,))
+            conn.execute("DELETE FROM users WHERE username = ?", (DEFAULT_ADMIN_USER,))
+        self.record_audit("windows_yoneticisi", "local", "auth.password_reset", target=DEFAULT_ADMIN_USER, summary="Unutulan yonetici sifresi sifirlandi")
 
     def _seed_default_users(self) -> None:
         """Seed admin/staff with random one-time passwords (never a hard-coded default)."""
@@ -264,7 +284,7 @@ class RBACAuditManager:
             conn.execute("DELETE FROM sessions WHERE expires_ts < ?", (now_ts,))
             conn.execute(
                 "INSERT INTO sessions(token, username, role, display_name, created_ts, expires_ts) VALUES (?, ?, ?, ?, ?, ?)",
-                (token, row["username"], row["role"], row["display_name"], now_ts, exp_ts),
+                (_token_hash(token), row["username"], row["role"], row["display_name"], now_ts, exp_ts),
             )
             session = {
                 "token": token,
@@ -285,17 +305,17 @@ class RBACAuditManager:
         now_ts = time.time()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT s.token, s.username, s.role, s.display_name, s.expires_ts, u.must_change "
+                "SELECT s.username, s.role, s.display_name, s.expires_ts, u.must_change "
                 "FROM sessions s JOIN users u ON u.username = s.username WHERE s.token = ? AND u.active = 1",
-                (tok,),
+                (_token_hash(tok),),
             ).fetchone()
             if row is None:
                 return None
             if float(row["expires_ts"]) < now_ts:
-                conn.execute("DELETE FROM sessions WHERE token = ?", (tok,))
+                conn.execute("DELETE FROM sessions WHERE token = ?", (_token_hash(tok),))
                 return None
             return {
-                "token": str(row["token"]),
+                "token": tok,
                 "username": str(row["username"]),
                 "role": str(row["role"]),
                 "display_name": str(row["display_name"]),
@@ -337,7 +357,7 @@ class RBACAuditManager:
             return False
         sess = self.verify_session(tok)
         with self._lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM sessions WHERE token = ?", (tok,))
+            cur = conn.execute("DELETE FROM sessions WHERE token = ?", (_token_hash(tok),))
             removed = cur.rowcount > 0
         if removed and sess:
             self.record_audit(sess["username"], sess["role"], "auth.logout", target=sess["username"], summary="Oturum kapatildi")
@@ -453,6 +473,14 @@ class RBACAuditManager:
             if self._logger is not None:
                 self._logger.warning("Audit log yazilamadi (%s): %s", action, exc)
             return 0
+
+    def clean_audit(self, now: Optional[float] = None) -> int:
+        """Forgets what is older than `AUDIT_DAYS` and sessions that have ended."""
+        now = time.time() if now is None else float(now)
+        oldest = datetime.fromtimestamp(now - AUDIT_DAYS * 86400.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires_ts < ?", (now,))
+            return int(conn.execute("DELETE FROM audit_log WHERE utc < ?", (oldest,)).rowcount)
 
     def list_audit(
         self,

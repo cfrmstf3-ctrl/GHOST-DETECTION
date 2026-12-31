@@ -20,11 +20,11 @@ def _read_version() -> str:
                 return val
     except OSError:
         pass
-    return "2.4.0"
+    return "2.5.0"
 
 
 APP_VERSION: str = _read_version()
 API_VERSION: str = "2.4"
-CONFIG_SCHEMA_VERSION: int = 3
+CONFIG_SCHEMA_VERSION: int = 6  # 4 and 5 were written by builds of December 2026 (`ConfigStore.load`)
 MODEL_MANIFEST_VERSION: str = "2026.12"
 LICENSE_TEXT_VERSION: str = "2.1.0"  # Section 4 legal text hash binding (unchanged)

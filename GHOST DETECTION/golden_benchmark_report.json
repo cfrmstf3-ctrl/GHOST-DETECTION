@@ -1,0 +1,102 @@
+{
+  "utc": "2026-12-31T12:02:05Z",
+  "mode": "builtin_multi_perspective_12",
+  "counts": {
+    "tp": 6,
+    "fn": 0,
+    "fp": 0,
+    "tn": 6,
+    "total": 12
+  },
+  "recall": 1.0,
+  "precision": 1.0,
+  "f1": 1.0,
+  "latency_p50_ms": 0.258,
+  "latency_p95_ms": 1.086,
+  "scenarios": [
+    {
+      "name": "theft_close_pocket_1.0x",
+      "scale": 1.0,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "theft_distant_ceiling_0.25x",
+      "scale": 0.25,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "theft_mid_inner_coat_0.50x",
+      "scale": 0.5,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "theft_bag_insertion_0.75x",
+      "scale": 0.75,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "theft_side_aisle_far_0.35x",
+      "scale": 0.35,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "theft_anti_bypass_after_phone_1.0x",
+      "scale": 1.0,
+      "expected": "theft",
+      "predicted": "theft",
+      "passed": true
+    },
+    {
+      "name": "normal_own_phone_same_pocket_1.0x",
+      "scale": 1.0,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    },
+    {
+      "name": "normal_own_pocket_to_belly_1.0x",
+      "scale": 1.0,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    },
+    {
+      "name": "normal_own_pocket_to_belly_far_0.30x",
+      "scale": 0.3,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    },
+    {
+      "name": "normal_ear_call_to_coat_0.60x",
+      "scale": 0.6,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    },
+    {
+      "name": "normal_walking_idle_arms_1.0x",
+      "scale": 1.0,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    },
+    {
+      "name": "normal_shelf_to_cashier_0.70x",
+      "scale": 0.7,
+      "expected": "normal",
+      "predicted": "normal",
+      "passed": true
+    }
+  ]
+}

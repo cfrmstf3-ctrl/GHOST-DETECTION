@@ -12,15 +12,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import py_compile
 import shutil
 import threading
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 import urllib.error
 import urllib.request
+import zipfile
 
 from app_storage import ConfigStore, ensure_data_dirs
+import hub_link
 import vendor_signing
 from version import APP_VERSION, CONFIG_SCHEMA_VERSION, MODEL_MANIFEST_VERSION
 
@@ -32,6 +36,26 @@ MANAGED_MODEL_FILES = (
     "temporal_action_model_v3_int8.onnx",
     "multimodal_ensemble.joblib",
 )
+ALLOWED_OTA_CODE_EXTS = frozenset({".py", ".html", ".js", ".css", ".json"})
+MAX_OTA_BUNDLE_BYTES = 25 * 1024 * 1024  # 25 MB cap for code/UI OTA ZIP bundles
+
+
+def _safe_ota_relpath(raw_name: str) -> Optional[Path]:
+    """Validate an archive member path: only whitelisted code/UI files inside ai_engine/, zero traversal."""
+    cleaned = str(raw_name or "").replace("\\", "/").strip().lstrip("/")
+    if not cleaned or cleaned.endswith("/") or ".." in cleaned.split("/"):
+        return None
+    if cleaned.startswith("ai_engine/"):
+        cleaned = cleaned[len("ai_engine/"):]
+    p = Path(cleaned)
+    if p.is_absolute() or any(part in ("", ".", "..") for part in p.parts):
+        return None
+    if p.suffix.lower() not in ALLOWED_OTA_CODE_EXTS:
+        return None
+    # Restrict top-level directory to root ai_engine/*.py, routers/*.py, or web_ui/*
+    if len(p.parts) > 1 and p.parts[0] not in ("routers", "web_ui"):
+        return None
+    return p
 
 
 def _sha256_file(path: Path) -> str:
@@ -184,9 +208,13 @@ class UpdateRollbackManager:
                 p_local = Path(url)
                 if p_local.is_file():
                     return p_local.read_bytes()
+                if url.startswith("http://") and hub_link.HUB.is_safe(url):
+                    req = urllib.request.Request(url, headers={"User-Agent": f"GhostDetection-OTA/{APP_VERSION}"})
+                    with hub_link.urlopen(req, timeout=45.0, private=True) as resp:
+                        return resp.read()
                 if not url.startswith("https://"):
                     raise ValueError(f"Güncelleme dosyası yalnızca HTTPS ile indirilebilir: {url[:60]}")
-                with urllib.request.urlopen(url, timeout=30.0) as resp:
+                with urllib.request.urlopen(url, timeout=45.0) as resp:
                     return resp.read()
 
             fetcher = fetch_bytes or _default_fetch
@@ -215,6 +243,68 @@ class UpdateRollbackManager:
                     shutil.copy2(st_path, dst_path)
                     updated_files.append(dst_path.name)
 
+                # 2b) Optional Ed25519-signed Code + UI OTA ZIP bundle with compile gate & auto-rollback
+                bundle = manifest.get("bundle")
+                restart_required = False
+                if isinstance(bundle, dict) and bundle.get("url"):
+                    b_url = str(bundle.get("url", "")).strip()
+                    want_bsha = str(bundle.get("sha256", "")).strip().lower()
+                    if len(want_bsha) != 64:
+                        raise ValueError("OTA paketinde geçersiz SHA-256 özeti.")
+                    raw_zip = fetcher(b_url)
+                    if not raw_zip or len(raw_zip) > MAX_OTA_BUNDLE_BYTES:
+                        raise ValueError("OTA paketi boş veya boyut sınırını aşıyor.")
+                    got_bsha = hashlib.sha256(raw_zip).hexdigest().lower()
+                    if got_bsha != want_bsha:
+                        raise ValueError(f"OTA ZIP SHA-256 uyuşmazlığı: beklenen={want_bsha[:12]} gelen={got_bsha[:12]}")
+                    zip_path = staging / "ota_bundle.zip"
+                    zip_path.write_bytes(raw_zip)
+                    code_snap_dir = self.snapshots_dir / snap_id / "code"
+                    code_snap_dir.mkdir(parents=True, exist_ok=True)
+                    backed_up_code: List[str] = []
+                    added_code: List[str] = []
+                    staged_code: List[tuple[Path, Path, str]] = []
+                    with zipfile.ZipFile(zip_path, "r") as zf:
+                        for info in zf.infolist():
+                            if info.is_dir():
+                                continue
+                            rel = _safe_ota_relpath(info.filename)
+                            if rel is None:
+                                raise ValueError(f"OTA paketinde izin verilmeyen dosya yolu: {info.filename}")
+                            if info.file_size > 8 * 1024 * 1024:
+                                raise ValueError(f"OTA üye dosyası çok büyük: {info.filename}")
+                            member_bytes = zf.read(info)
+                            st_file = staging / "code_stage" / rel
+                            st_file.parent.mkdir(parents=True, exist_ok=True)
+                            st_file.write_bytes(member_bytes)
+                            if rel.suffix.lower() == ".py":
+                                py_compile.compile(str(st_file), doraise=True)
+                            staged_code.append((st_file, self.models_dir / rel, rel.as_posix()))
+                    if not staged_code:
+                        raise ValueError("OTA ZIP paketi geçerli dosya içermiyor.")
+                    for _, dst_file, rel_posix in staged_code:
+                        if dst_file.is_file():
+                            bk = code_snap_dir / rel_posix
+                            bk.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(dst_file, bk)
+                            backed_up_code.append(rel_posix)
+                        else:
+                            added_code.append(rel_posix)
+                    # Persist rollback map BEFORE modifying live code files
+                    meta_f = self.snapshots_dir / snap_id / "snapshot.json"
+                    snap_meta = json.loads(meta_f.read_text(encoding="utf-8"))
+                    snap_meta["code_files"] = backed_up_code
+                    snap_meta["added_code_files"] = added_code
+                    meta_f.write_text(json.dumps(snap_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                    # Atomic write of verified staged code/UI files
+                    for st_file, dst_file, rel_posix in staged_code:
+                        dst_file.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_dst = dst_file.with_suffix(dst_file.suffix + ".ota_tmp")
+                        shutil.copy2(st_file, tmp_dst)
+                        os.replace(tmp_dst, dst_file)
+                        updated_files.append(rel_posix)
+                    restart_required = True
+
                 # 3) Apply optional config schema migrations / defaults
                 cfg_patch = manifest.get("config_patch")
                 if isinstance(cfg_patch, dict) and cfg_patch:
@@ -227,6 +317,8 @@ class UpdateRollbackManager:
                     raise RuntimeError("Güncelleme sonrası doğrulama testi başarısız oldu.")
 
                 now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if manifest.get("version"):
+                    self._state["ota_bundle_version"] = str(manifest["version"])
                 self._state["model_manifest_version"] = str(manifest.get("model_manifest_version", MODEL_MANIFEST_VERSION))
                 self._state["last_update_utc"] = now_utc
                 self._state["last_status"] = f"Güncellendi ({len(updated_files)} dosya)"
@@ -238,11 +330,12 @@ class UpdateRollbackManager:
                 return {
                     "ok": True,
                     "rolled_back": False,
+                    "restart_required": restart_required,
                     "snapshot_id": snap_id,
                     "updated_files": updated_files,
                     "model_manifest_version": self._state["model_manifest_version"],
                 }
-            except (OSError, ValueError, RuntimeError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError, RuntimeError, urllib.error.URLError, json.JSONDecodeError, zipfile.BadZipFile, py_compile.PyCompileError) as exc:
                 if self._logger is not None:
                     self._logger.error("Guncelleme basarisiz, geri aliniyor (%s): %s", snap_id, exc)
                 rb = self.rollback(snap_id)
@@ -284,6 +377,28 @@ class UpdateRollbackManager:
                 if src.is_file():
                     shutil.copy2(src, self.models_dir / fn)
                     restored.append(fn)
+
+            # Restore backed-up OTA code/UI files and remove any files added by the failed OTA bundle
+            for rel_str in meta.get("code_files") or []:
+                rel = _safe_ota_relpath(rel_str)
+                if rel is None:
+                    continue
+                src_code = sdir / "code" / rel
+                if src_code.is_file():
+                    dst_code = self.models_dir / rel
+                    dst_code.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_code, dst_code)
+                    restored.append(rel.as_posix())
+            for rel_str in meta.get("added_code_files") or []:
+                rel = _safe_ota_relpath(rel_str)
+                if rel is None:
+                    continue
+                added_dst = self.models_dir / rel
+                if added_dst.is_file():
+                    try:
+                        added_dst.unlink()
+                    except OSError:
+                        pass
 
             cfg_src = sdir / "config" / "settings_portable.json"
             if cfg_src.is_file():

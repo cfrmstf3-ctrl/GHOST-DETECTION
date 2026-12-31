@@ -32,6 +32,8 @@ GHOST DETECTION/clip_ai/
 !GHOST DETECTION/ai_engine/skeleton_stgcn_action.onnx
 !GHOST DETECTION/ai_engine/temporal_action_model_int8.onnx
 !GHOST DETECTION/ai_engine/temporal_action_model_v3_int8.onnx
+!GHOST DETECTION/ai_engine/temporal_action_model_int8_emb.onnx
+!GHOST DETECTION/ai_engine/hand_look.onnx
 !GHOST DETECTION/ai_engine/models/face_detection_yunet_2023mar.onnx
 
 # Media, alerts, local test clips & drafts
@@ -87,6 +89,10 @@ night_trainer/STOP
 *.keystore
 # Vendor Ed25519 private key
 vendor_signing.key
+# Settings, key and data of the central hub
+.env
+hub_data.key
+central_hub/data/
 
 # Local nested repo copies & local agent instructions
 GHOST-DETECTION-main/

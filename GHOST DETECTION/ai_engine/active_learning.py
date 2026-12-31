@@ -1,10 +1,9 @@
 """Active Learning Loop + Camera Hardware Quality / Motion-Blur Monitor.
 
 1) ActiveLearningRecorder:
-   Automatically saves short clips + keyframes + telemetry whenever the model's
-   calibrated confidence lands in the uncertain band [0.65, 0.85] during live store
-   operation. Weekly operator review moves clips into labeled folders and retrains
-   the multimodal + temperature-scaled models in one command (`--retrain`).
+   Keeps copies of the alerts that the shop has judged, if the shop wants that
+   (`active_learning_enabled`, off by default). They are what `--retrain` learns from.
+   People about whom there was no alert are never recorded.
 
 2) CameraQualityMonitor:
    Monitors incoming camera FPS (target >= 25 FPS to prevent hand motion blur) and
@@ -20,101 +19,20 @@ import collections
 import json
 import os
 import shutil
-import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Sequence
+from typing import Any, Deque, Dict, Optional
 
 import cv2
 import numpy as np
 
 
 class ActiveLearningRecorder:
-    """Captures uncertain [0.65, 0.85] live clips for weekly active-learning fine-tuning."""
+    """Copies of the alerts that the shop has judged (`active_learning_enabled`), to train a model with."""
 
-    def __init__(
-        self,
-        base_dir: Path,
-        low_band: float = 0.65,
-        high_band: float = 0.85,
-        cooldown_sec: float = 45.0,
-        max_clips: int = 250,
-    ) -> None:
-        self.base_dir = Path(base_dir) / "active_learning"
-        self.uncertain_dir = self.base_dir / "uncertain"
-        self.labeled_dir = self.base_dir / "labeled"
-        self.low_band = float(low_band)
-        self.high_band = float(high_band)
-        self.cooldown_sec = float(cooldown_sec)
-        self.max_clips = int(max_clips)
-        self._last_saved_ts: Dict[str, float] = {}
-        self.saved_count = 0
-
-    def should_capture(self, camera_name: str, prob: float, now: float) -> bool:
-        if not (self.low_band <= float(prob) <= self.high_band):
-            return False
-        last = self._last_saved_ts.get(camera_name, -1e9)
-        return (now - last) >= self.cooldown_sec
-
-    def save_uncertain_sample(
-        self,
-        camera_name: str,
-        prob: float,
-        frame: np.ndarray,
-        frames_clip: Sequence[np.ndarray],
-        telemetry: Dict[str, Any],
-        now: float,
-        fps: float = 10.0,
-    ) -> Optional[Path]:
-        if not self.should_capture(camera_name, prob, now):
-            return None
-        self._last_saved_ts[camera_name] = now
-        try:
-            self.uncertain_dir.mkdir(parents=True, exist_ok=True)
-            # Disk cap: prune oldest clips when exceeding max_clips
-            existing = sorted(self.uncertain_dir.glob("uncertain_*.json"), key=lambda p: p.stat().st_mtime)
-            while len(existing) >= self.max_clips:
-                old = existing.pop(0)
-                stem = old.stem
-                for ext in (".json", ".jpg", ".mp4"):
-                    (self.uncertain_dir / f"{stem}{ext}").unlink(missing_ok=True)
-
-            uid = f"uncertain_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:6]}"
-            jpg_p = self.uncertain_dir / f"{uid}.jpg"
-            mp4_p = self.uncertain_dir / f"{uid}.mp4"
-            meta_p = self.uncertain_dir / f"{uid}.json"
-
-            cv2.imwrite(str(jpg_p), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-            clip = list(frames_clip)[-int(max(12, fps * 4)):]
-            if clip:
-                fh, fw = clip[0].shape[:2]
-                writer = cv2.VideoWriter(str(mp4_p), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (fw, fh))
-                for fr in clip:
-                    if fr.shape[1] != fw or fr.shape[0] != fh:
-                        fr = cv2.resize(fr, (fw, fh))
-                    writer.write(fr)
-                writer.release()
-
-            meta_p.write_text(
-                json.dumps(
-                    {
-                        "id": uid,
-                        "camera_name": camera_name,
-                        "prob": round(float(prob), 4),
-                        "band": [self.low_band, self.high_band],
-                        "timestamp": datetime.now().isoformat(),
-                        "telemetry": telemetry,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            self.saved_count += 1
-            return mp4_p
-        except Exception:
-            return None
+    def __init__(self, base_dir: Path) -> None:
+        self.labeled_dir = Path(base_dir) / "active_learning" / "labeled"
 
     def record_operator_label(
         self,
@@ -212,23 +130,21 @@ def apply_shutter_tuning(cap: cv2.VideoCapture, target_fps: int = 30) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ghost Detection Active Learning manager")
     parser.add_argument("--alerts-dir", default=str(Path(__file__).resolve().parent / "alerts"))
-    parser.add_argument("--status", action="store_true", help="Bekleyen belirsiz ve geri bildirim kliplerini raporla")
+    parser.add_argument("--status", action="store_true", help="Geri bildirim kliplerini raporla")
     parser.add_argument("--retrain", action="store_true", help="Onayli + geri bildirim verileriyle modeli guncelle")
     parser.add_argument("--retrain-pilot", action="store_true", help="Pilot magaza etiketleriyle yerel kalibratoru guncelle")
     args = parser.parse_args()
 
     alerts = Path(args.alerts_dir)
-    uncertain = list((alerts / "active_learning" / "uncertain").glob("*.mp4")) if (alerts / "active_learning" / "uncertain").is_dir() else []
     fb_pos = list((alerts / "feedback" / "confirmed").rglob("*.mp4")) if (alerts / "feedback" / "confirmed").is_dir() else []
     fb_neg = list((alerts / "feedback" / "false_alarm").rglob("*.mp4")) if (alerts / "feedback" / "false_alarm").is_dir() else []
     lbl_pos = list((alerts / "active_learning" / "labeled" / "shoplifting").glob("*.json")) if (alerts / "active_learning" / "labeled" / "shoplifting").is_dir() else []
     lbl_neg = list((alerts / "active_learning" / "labeled" / "normal").glob("*.json")) if (alerts / "active_learning" / "labeled" / "normal").is_dir() else []
 
     info = {
-        "bekleyen_belirsiz_klip": len(uncertain),
-        "feedback_onayli_hirsizlik": len(fb_pos),
+        "feedback_dogrulanan": len(fb_pos),
         "feedback_yanlis_alarm": len(fb_neg),
-        "etiketlenmis_yeni_hirsizlik": len(lbl_pos),
+        "etiketlenmis_yeni_dogrulanan": len(lbl_pos),
         "etiketlenmis_yeni_normal": len(lbl_neg),
     }
     print("ACTIVE_LEARNING_DURUM:", json.dumps(info, ensure_ascii=False, indent=2))

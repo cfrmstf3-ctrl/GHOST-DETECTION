@@ -281,9 +281,11 @@ class FirebasePushBridge:
                 self._access_token = str(creds.token)
                 self._token_exp = time.time() + 3300.0
                 return self._access_token
+        except ImportError:  # not in the installed program: the exchange below does without it
+            pass
         except (OSError, ValueError) as exc:
             if self._logger:
-                self._logger.warning("Cloudflare Tunnel cikti okuyucu durdu: %s", exc)
+                self._logger.warning("Firebase girisi yapilamadi, ikinci yol deneniyor: %s", exc)
 
         try:
             import base64
@@ -354,7 +356,7 @@ class FirebasePushBridge:
             aid = str(alert.get("id", ""))
             cam = str(alert.get("camera_name", "Kamera"))
             ts = str(alert.get("timestamp", ""))
-            reason = str(alert.get("reason", "Ürün bedene alındı. Çıkışta kontrol edin."))
+            reason = str(alert.get("reason", "Ürün gizlenmiş olabilir. Videoyu izleyin."))
             conf = str(round(float(alert.get("confidence", 0.0))))
             case_id = str(alert.get("case_id", ""))
             clip_rel = f"/clips/{aid}.mp4"
@@ -485,6 +487,7 @@ class FirebasePushBridge:
                     oauth,
                     f"stores/{store_id}/alerts/{aid}",
                     {"video_status": status, "video_duration_sec": dur, "clip_path": clip_rel},
+                    update_mask=("video_status", "video_duration_sec", "clip_path"),  # leaves the rest of the document alone
                 )
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -625,17 +628,33 @@ class FirebasePushBridge:
                     {"device_id": str(device_id), "added_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                 )
                 return
-            url = f"https://firestore.googleapis.com/v1/projects/{self._project_id}/databases/(default)/documents/{doc_path}"
-            try:
-                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {oauth}"}, method="DELETE")
-                with urllib.request.urlopen(req, timeout=5.0):
-                    pass
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
-                self.last_error = str(exc)
-                if self._logger:
-                    self._logger.warning("Firestore uye silme hatasi (%s): %s", doc_path, exc)
+            self._delete_firestore_doc(oauth, doc_path)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def forget_alerts_async(self, store_id: str, alert_ids: List[str]) -> None:
+        """What the phones could read about these alerts goes from Firestore as well."""
+        ids = [aid for aid in alert_ids if aid and "/" not in aid]
+        if not self.configured or not store_id or not ids:
+            return
+
+        def _worker() -> None:
+            oauth = self._get_oauth_token()
+            for aid in ids if oauth else ():
+                self._delete_firestore_doc(oauth, f"stores/{store_id}/alerts/{aid}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _delete_firestore_doc(self, oauth: str, doc_path: str) -> None:
+        url = f"https://firestore.googleapis.com/v1/projects/{self._project_id}/databases/(default)/documents/{doc_path}"
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {oauth}"}, method="DELETE")
+            with urllib.request.urlopen(req, timeout=5.0):
+                pass
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            self.last_error = str(exc)
+            if self._logger:
+                self._logger.warning("Firestore silme hatasi (%s): %s", doc_path, exc)
 
     def status(self) -> Dict[str, Any]:
         return {

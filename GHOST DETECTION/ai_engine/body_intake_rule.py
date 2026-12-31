@@ -3,7 +3,7 @@
 Core principle:
   The app NEVER accuses anyone of theft. It tracks the PATH OF THE OBJECT (with each
   wrist acting as proxy) independently for the left and right wrists, and only emits:
-    "Urun bedene alindi. Cikista kontrol edin."
+    "Urun gizlenmis olabilir. Videoyu izleyin."
   when an item acquired OUTSIDE the body enters a bag or concealed body zone.
 
 Per-wrist 4-state machine:
@@ -33,167 +33,46 @@ from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-ALERT_MESSAGE = "Urun bedene alindi. Cikista kontrol edin."
+# A suspicion and what to do about it, no verdict: whether something was stolen is for people to decide.
+ALERT_MESSAGE = "Urun gizlenmis olabilir. Videoyu izleyin."
 
-KP_L_SHOULDER = 5
-KP_R_SHOULDER = 6
-KP_L_ELBOW = 7
-KP_R_ELBOW = 8
-KP_L_WRIST = 9
-KP_R_WRIST = 10
-KP_L_HIP = 11
-KP_R_HIP = 12
-
-KP_MIN_CONF = 0.22
-
-
-def _pt_in_rect(x: float, y: float, r: Tuple[float, float, float, float]) -> bool:
-    return r[0] <= x <= r[2] and r[1] <= y <= r[3]
-
-
-def _dist_to_rect(x: float, y: float, r: Tuple[float, float, float, float]) -> float:
-    dx = max(r[0] - x, 0.0, x - r[2])
-    dy = max(r[1] - y, 0.0, y - r[3])
-    return math.hypot(dx, dy)
-
-
-def _pt_in_polys(x: float, y: float, polys: Sequence[np.ndarray]) -> bool:
-    for poly in polys:
-        if len(poly) >= 3 and cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0:
-            return True
-    return False
-
-
-def _kp_valid(kps: Optional[np.ndarray], confs: Optional[np.ndarray], idx: int, thr: float = KP_MIN_CONF) -> Optional[Tuple[float, float]]:
-    if kps is None or confs is None or len(kps) <= idx or len(confs) <= idx:
-        return None
-    if float(confs[idx]) < thr:
-        return None
-    x, y = float(kps[idx][0]), float(kps[idx][1])
-    if x <= 0.0 and y <= 0.0:
-        return None
-    return (x, y)
-
-
-def elbow_angle_deg(
-    shoulder: Optional[Tuple[float, float]],
-    elbow: Optional[Tuple[float, float]],
-    wrist: Tuple[float, float],
-) -> Optional[float]:
-    """Interior angle at elbow (degrees). Straight arm ~170-180 deg; bent/concealing < 110 deg."""
-    if shoulder is None or elbow is None:
-        return None
-    v1x, v1y = shoulder[0] - elbow[0], shoulder[1] - elbow[1]
-    v2x, v2y = wrist[0] - elbow[0], wrist[1] - elbow[1]
-    n1 = math.hypot(v1x, v1y)
-    n2 = math.hypot(v2x, v2y)
-    if n1 < 1e-3 or n2 < 1e-3:
-        return None
-    cos_a = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (n1 * n2)))
-    return math.degrees(math.acos(cos_a))
-
-
-@dataclass
-class BodyGeometry:
-    torso_rect: Tuple[float, float, float, float]
-    coat_rect: Tuple[float, float, float, float]
-    pocket_rect: Tuple[float, float, float, float]
-    torso_w: float
-    torso_h: float
-    top_y: float
-    bot_y: float
-    center_xy: Tuple[float, float]
-
-
-def compute_body_geometry(
-    kps: Optional[np.ndarray],
-    confs: Optional[np.ndarray],
-    bbox: Tuple[int, int, int, int],
-    kp_thr: float = KP_MIN_CONF,
-) -> BodyGeometry:
-    """Compute torso, coat interior, and hip/waist pocket band (+25% torso_w outward) from pose.
-
-    Perspective-resilient for pilot store cameras at diverse angles & distances:
-      - Side-profile (90 deg aisle): expands narrow overlapping shoulder/hip X-span symmetrically to torso_w.
-      - High-angle ceiling (45-75 deg): prevents vertical torso_h foreshortening collapse.
-      - Distant shoppers (36-80 px tall): scales minimums proportionally instead of inflated pixel constants.
-    """
-    x1, y1, x2, y2 = [float(v) for v in bbox]
-    bw = max(8.0, x2 - x1)
-    bh = max(14.0, y2 - y1)
-    min_tw = max(6.0, min(16.0, bw * 0.36))
-    min_th = max(8.0, min(20.0, bh * 0.26))
-
-    sx_vals: List[float] = []
-    sy_vals: List[float] = []
-    hx_vals: List[float] = []
-    hy_vals: List[float] = []
-
-    for idx in (KP_L_SHOULDER, KP_R_SHOULDER):
-        pt = _kp_valid(kps, confs, idx, kp_thr)
-        if pt is not None:
-            sx_vals.append(pt[0])
-            sy_vals.append(pt[1])
-    for idx in (KP_L_HIP, KP_R_HIP):
-        pt = _kp_valid(kps, confs, idx, kp_thr)
-        if pt is not None:
-            hx_vals.append(pt[0])
-            hy_vals.append(pt[1])
-
-    if sx_vals and hx_vals:
-        s_span = (max(sx_vals) - min(sx_vals)) if len(sx_vals) >= 2 else 0.0
-        h_span = (max(hx_vals) - min(hx_vals)) if len(hx_vals) >= 2 else 0.0
-        torso_w = max(min_tw, s_span, h_span, bw * 0.36)
-        top_y = min(sy_vals)
-        bot_y = max(hy_vals)
-        raw_th = bot_y - top_y
-        # High-angle / oblique foreshortening guard: keep realistic torso height when top-down compresses Y
-        torso_h = max(min_th, raw_th, 0.26 * bh if bh >= 36.0 else min_th)
-        if raw_th < torso_h:
-            mid_y = 0.5 * (top_y + bot_y)
-            top_y = max(y1, mid_y - 0.45 * torso_h)
-            bot_y = min(y2, top_y + torso_h)
-        raw_cx_min = min(sx_vals + hx_vals)
-        raw_cx_max = max(sx_vals + hx_vals)
-        # Side-profile (90 deg) guard: ensure torso_rect / coat_rect NEVER collapse to a thin line
-        if (raw_cx_max - raw_cx_min) < torso_w:
-            cx_mid = 0.5 * (raw_cx_min + raw_cx_max)
-            cx_min = cx_mid - 0.5 * torso_w
-            cx_max = cx_mid + 0.5 * torso_w
-        else:
-            cx_min = raw_cx_min
-            cx_max = raw_cx_max
-    else:
-        torso_w = max(min_tw, bw * 0.48)
-        top_y = y1 + 0.18 * bh
-        bot_y = y1 + 0.56 * bh
-        torso_h = max(min_th, bot_y - top_y)
-        cx_mid = 0.5 * (x1 + x2)
-        cx_min = cx_mid - 0.5 * torso_w
-        cx_max = cx_mid + 0.5 * torso_w
-
-    # Core body bounding rect (shoulders to hips)
-    torso_rect = (cx_min, top_y, cx_max, bot_y + 0.15 * torso_h)
-    # Coat interior: below chest down to hip, front of torso
-    coat_rect = (cx_min, top_y + 0.15 * torso_h, cx_max, bot_y + 0.10 * torso_h)
-    # Pocket band: both sides of hips & waist level, extending 25% of torso_w outward
-    pocket_rect = (
-        cx_min - 0.25 * torso_w,
-        bot_y - 0.35 * torso_h,
-        cx_max + 0.25 * torso_w,
-        bot_y + 0.35 * torso_h,
-    )
-    center_xy = (0.5 * (cx_min + cx_max), 0.5 * (top_y + bot_y))
-    return BodyGeometry(
-        torso_rect=torso_rect,
-        coat_rect=coat_rect,
-        pocket_rect=pocket_rect,
-        torso_w=torso_w,
-        torso_h=torso_h,
-        top_y=top_y,
-        bot_y=bot_y,
-        center_xy=center_xy,
-    )
+from own_item_shield import (
+    BodyGeometry,
+    KP_L_EAR,
+    KP_L_ELBOW,
+    KP_L_EYE,
+    KP_L_HIP,
+    KP_L_SHOULDER,
+    KP_L_WRIST,
+    KP_MIN_CONF,
+    KP_NOSE,
+    KP_R_EAR,
+    KP_R_ELBOW,
+    KP_R_EYE,
+    KP_R_HIP,
+    KP_R_SHOULDER,
+    KP_R_WRIST,
+    OWN_SHIELD_RETURN_COOLOFF_SEC,
+    OWN_SHIELD_VISUAL_COS_THR,
+    OWN_SHIELD_WINDOW_SEC,
+    OwnItemShield,
+    _ShieldHandMem,
+    _classify_personal_zone,
+    _dist_to_rect,
+    _hist_cosine,
+    _in_chest_viewing_zone,
+    _is_hanging_idle_arm,
+    _kp_valid,
+    _pt_in_polys,
+    _pt_in_rect,
+    _wrist_hsv_hist,
+    compute_body_geometry,
+    elbow_angle_deg,
+    hand_point,
+    norm_torso_dist,
+    norm_torso_speed,
+    perspective_torso_height,
+)
 
 
 def compute_body_region(
@@ -286,6 +165,7 @@ class _WristTrack:
     # Own-item origin tracking (non-sticky: clears cleanly when episode ends!)
     in_own_ready: bool = False
     in_own_frames: int = 0
+    in_own_origin_xy: Optional[Tuple[float, float]] = None
     just_returned_own: bool = False
     kendinden_start_ts: float = -1.0
     kendinden_drop_start_ts: float = -1.0
@@ -314,6 +194,7 @@ class _WristTrack:
         self.state = "BOS"
         self.in_own_ready = False
         self.in_own_frames = 0
+        self.in_own_origin_xy = None
         self.just_returned_own = just_returned_own
         self.kendinden_start_ts = -1.0
         self.kendinden_drop_start_ts = -1.0
@@ -444,6 +325,7 @@ class BodyIntakeState:
         cashier_polys: Sequence[np.ndarray],
         cooldown_sec: float,
         grasp_min_sec: float,
+        head_pts: Sequence[Tuple[float, float]] = (),
     ) -> Dict[str, Any]:
         wx, wy = wrist
         shelf_polys = shelf_polys or ()
@@ -451,7 +333,7 @@ class BodyIntakeState:
         has_shelf = len(shelf_polys) > 0
         has_cashier = len(cashier_polys) > 0
 
-        # Wrist speed in px/s (walking swing >= 1.2 * torso_w / s is NOT a grasp)
+        # Perspective-normalized wrist speed (`torso_heights / second`): consistent for near AND far shoppers!
         speed_px_s = 0.0
         if wt.prev_xy is not None and wt.prev_ts > 0.0:
             dt = now - wt.prev_ts
@@ -459,7 +341,9 @@ class BodyIntakeState:
                 speed_px_s = math.hypot(wx - wt.prev_xy[0], wy - wt.prev_xy[1]) / dt
         wt.prev_xy = wrist
         wt.prev_ts = now
-        is_slow = speed_px_s < (1.2 * geom.torso_w)
+        torso_h = max(6.0, float(geom.torso_h))
+        speed_th = speed_px_s / torso_h
+        is_slow = speed_th < 0.78
 
         in_bag = (bag_r is not None) and _pt_in_rect(wx, wy, bag_r)
         in_secret_body = _is_secret_body_entry(wrist, elbow, shoulder, geom)
@@ -516,8 +400,8 @@ class BodyIntakeState:
                     wt.reset_to_bos(just_returned_own=False)
                     return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
-            # Keep KENDINDEN alive up to 12s (checking own phone/wallet/keys and returning to pocket)
-            if wt.kendinden_start_ts > 0.0 and (now - wt.kendinden_start_ts) >= 12.0:
+            # Keep KENDINDEN alive up to 18s (checking own phone/wallet/keys T+3..15s and returning to pocket/belly)
+            if wt.kendinden_start_ts > 0.0 and (now - wt.kendinden_start_ts) >= 18.0:
                 wt.reset_to_bos(just_returned_own=False)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
@@ -531,11 +415,13 @@ class BodyIntakeState:
             # hand entering the body zone; the detector may discover the bag on that frame.
             if bag_r is not None and not in_bag and not wt.in_own_ready:
                 prev_distance = wt.bag_prev_distance
+                d_bag_n = d_bag / torso_h
+                prev_n = (prev_distance / torso_h) if prev_distance is not None else None
                 approaching = (
-                    d_bag <= max(32.0, 0.85 * geom.torso_w)
+                    d_bag_n <= 0.56
                     and (
-                        (prev_distance is None and d_bag <= 0.50 * geom.torso_w)
-                        or (prev_distance is not None and d_bag < prev_distance - 0.04 * geom.torso_w)
+                        (prev_n is None and d_bag_n <= 0.34)
+                        or (prev_n is not None and d_bag_n < prev_n - 0.025)
                     )
                 )
                 if approaching and wt.bag_approach_ts < 0.0:
@@ -570,6 +456,8 @@ class BodyIntakeState:
                     wt.in_own_frames += 1
                     # Mark own-body origin on the 1st frame inside own pocket/coat/bag so fast pulls at 5 FPS are NEVER missed!
                     wt.in_own_ready = True
+                    if wt.in_own_origin_xy is None:
+                        wt.in_own_origin_xy = wrist
                 return {
                     "state": "BOS",
                     "needs_bag_check": False,
@@ -584,11 +472,19 @@ class BodyIntakeState:
                 # Empty hand exiting pocket/body after returning own item -> fresh BOS!
                 wt.just_returned_own = False
                 wt.in_own_ready = False
+                wt.in_own_origin_xy = None
 
-            if wt.in_own_ready and outside_far:
+            # Allow BOS -> KENDINDEN both when moving sideways away from torso AND when pulling straight UP
+            # out of a pants pocket in front of the chest/belly facing the camera (e.g. phone/wallet check).
+            exited_own = outside_far or (
+                wt.in_own_origin_xy is not None
+                and math.hypot(wx - wt.in_own_origin_xy[0], wy - wt.in_own_origin_xy[1]) >= 0.28 * geom.torso_w
+            )
+            if wt.in_own_ready and exited_own:
                 # Hand started inside own body/pocket/bag and moved outside -> KENDINDEN!
                 wt.state = "KENDINDEN"
                 wt.in_own_ready = False
+                wt.in_own_origin_xy = None
                 wt.kendinden_start_ts = now
                 wt.kendinden_drop_start_ts = -1.0
                 wt.kendinden_drop_xy = None
@@ -598,8 +494,11 @@ class BodyIntakeState:
 
             # Check slow outside grasp -> DISARDAN
             # If shelf polygon is drawn, slow wrist inside shelf polygon is sufficient & strong source;
-            # otherwise any outside point >= 0.35 * torso_w away from body & own bag qualifies.
-            source_ok = (in_shelf and not in_own and not in_bag) if has_shelf else outside_far
+            # otherwise any outside point >= 0.35 * torso_w away from body & own bag qualifies
+            # (excluding a straight relaxed arm hanging naturally beside the thigh).
+            hanging_idle = _is_hanging_idle_arm(wrist, elbow, shoulder, geom)
+            near_head_ear = bool(head_pts) and min(norm_torso_dist(wrist, hp, torso_h) for hp in head_pts) <= 0.28
+            source_ok = (in_shelf and not in_own and not in_bag) if has_shelf else (outside_far and not hanging_idle and not near_head_ear)
             if source_ok and is_slow and not wt.in_own_ready:
                 if wt.grasp_start_ts < 0.0:
                     wt.grasp_start_ts = now
@@ -696,6 +595,13 @@ class BodyIntakeState:
             ("L", self.left, KP_L_WRIST, KP_L_ELBOW, KP_L_SHOULDER),
             ("R", self.right, KP_R_WRIST, KP_R_ELBOW, KP_R_SHOULDER),
         )
+        head_pts = [
+            p for p in (
+                _kp_valid(kps, confs, KP_L_EAR, 0.22),
+                _kp_valid(kps, confs, KP_R_EAR, 0.22),
+                _kp_valid(kps, confs, KP_NOSE, 0.25),
+            ) if p is not None
+        ]
         for side, wt, wi, ei, si in wrist_specs:
             wpt = _kp_valid(kps, confs, wi, KP_MIN_CONF)
             if wpt is None:
@@ -715,6 +621,7 @@ class BodyIntakeState:
                 cashier_polys=cashier_polys,
                 cooldown_sec=cooldown_sec,
                 grasp_min_sec=outside_min_sec,
+                head_pts=head_pts,
             )
             outputs.append((side, out_w))
 
@@ -745,6 +652,23 @@ class BodyIntakeState:
         bag_req = next(((s, o) for s, o in outputs if o["needs_bag_check"]), None)
         probe_req = next(((s, o) for s, o in outputs if o.get("needs_bag_probe", False)), None)
         item_req = next(((s, o) for s, o in outputs if o.get("needs_item_check", False)), None)
+
+        # Cross-hand own-item propagation: if one hand actively pulled an own item (KENDINDEN)
+        # and passes it to the other hand (not grasping a shelf), protect the receiving hand too.
+        if (
+            self.left.prev_xy is not None
+            and self.right.prev_xy is not None
+            and math.hypot(self.left.prev_xy[0] - self.right.prev_xy[0], self.left.prev_xy[1] - self.right.prev_xy[1])
+            <= 0.52 * geom.torso_w
+        ):
+            for src_w, dst_w in ((self.left, self.right), (self.right, self.left)):
+                if src_w.state == "KENDINDEN" and dst_w.state == "BOS" and dst_w.grasp_start_ts < 0.0:
+                    dst_w.state = "KENDINDEN"
+                    dst_w.kendinden_start_ts = src_w.kendinden_start_ts if src_w.kendinden_start_ts > 0.0 else now
+                    dst_w.in_own_ready = False
+                    dst_w.in_own_origin_xy = None
+                    dst_w.grasp_start_ts = -1.0
+                    dst_w.grasp_dwell = 0.0
 
         # Priority summary state for screen label: GIZLI > DISARDAN ("Elinde") > KENDINDEN ("Kendi esyasi") > BOS
         if any_alert:
@@ -787,7 +711,7 @@ class BodyIntakeState:
                     continue
                 wx, wy = wrist_track.prev_xy
                 distance = _dist_to_rect(wx, wy, geom.pocket_rect)
-                if distance <= max(32.0, 0.9 * geom.torso_w):
+                if (distance / max(6.0, float(geom.torso_h))) <= 0.58:
                     retry_options.append((distance, side))
             if retry_options and (now - self.last_candidate_check_ts) >= 0.65:
                 active_bag_side = min(retry_options)[1]
@@ -940,13 +864,6 @@ HANDS_FREE_SHARE = 0.70  # share of the looks that showed both hands
 HAND_THERE_SHARE = 0.20  # ... and the share with a hand inside from which on it was really there, not just passing
 PHONE_MIN_CONF = 0.25
 ITEM_KEEP_CONF = 0.18  # an item already seen in the hand counts as still there down to this score
-
-
-def hand_point(wrist: Tuple[float, float], elbow: Optional[Tuple[float, float]]) -> Tuple[float, float]:
-    """Middle of the hand: the wrist joint pushed on along the forearm."""
-    if elbow is None:
-        return wrist
-    return (wrist[0] + 0.30 * (wrist[0] - elbow[0]), wrist[1] + 0.30 * (wrist[1] - elbow[1]))
 
 
 def phone_in_use(

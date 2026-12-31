@@ -1,63 +1,51 @@
-const { resolvePlan, verifyDefenderCoupon } = require("./_lib/plans");
-const { verifyPaidLicenseKey } = require("./_lib/license");
-const { providerStatus, createIyzicoCheckout, createStripeCheckout } = require("./_lib/providers");
+const { SOZLESME_TARIHI } = require("../satici.js");
+const { readBuyer } = require("./_lib/buyer");
+const { createOrder, tooManyOrders } = require("./_lib/orders");
+const { resolvePlan } = require("./_lib/plans");
+const { salesOpen, createIyzicoCheckout, createStripeCheckout } = require("./_lib/providers");
 
+/** POST /api/checkout: writes the order down and answers with the address of the provider's payment page. */
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   if (req.method === "OPTIONS") return res.status(204).end();
-  if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
-
-  const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-  const couponCode = String(body.coupon_code || "").trim().toUpperCase();
-  const hwid = String(body.hwid || "").replace(/\s+/g, "").toUpperCase();
-  const defenderDiscount =
-    verifyDefenderCoupon(couponCode) ||
-    verifyPaidLicenseKey(body.ghost_detection_license, hwid);
-  const plan = resolvePlan(body.tier, body.cycle, { defenderDiscount });
-  if (!plan) {
-    return res.status(400).json({ ok: false, error: "Gecersiz paket veya abonelik donemi." });
-  }
-
-  const email = String(body.email || "").trim();
-  if (!email || !email.includes("@")) {
-    return res.status(400).json({ ok: false, error: "Lisans teslimati icin gecerli bir e-posta adresi girin." });
-  }
-  const storeName = String(body.store_name || "").trim() || "Magaza";
-  const taxId = String(body.tax_id || "").replace(/\D+/g, "").slice(0, 11);
-  const provider = String(body.provider || "iyzico").toLowerCase() === "stripe" ? "stripe" : "iyzico";
-  const status = providerStatus();
-
-  const proto = req.headers["x-forwarded-proto"] || "https";
-  const host = req.headers["x-forwarded-host"] || req.headers.host || "ghost-detection-pro.vercel.app";
-  const siteOrigin = `${proto}://${host}`;
-  const buyerIp = String(req.headers["x-forwarded-for"] || "85.34.78.112").split(",")[0].trim();
+  const refuse = (status, error, field) => res.status(status).json({ ok: false, error, field });
+  if (req.method !== "POST") return refuse(405, "Method not allowed");
 
   try {
-    if (provider === "iyzico" && status.iyzico_ready) {
-      const out = await createIyzicoCheckout({ plan, email, storeName, hwid, taxId, siteOrigin, buyerIp });
-      return res.status(out.ok ? 200 : 502).json(out);
+    const body = (typeof req.body === "string" ? JSON.parse(req.body) : req.body) || {};
+    const provider = body.provider === "stripe" ? "stripe" : "iyzico";
+    if (!salesOpen(provider)) {
+      return refuse(503, provider === "stripe" && salesOpen("iyzico")
+        ? "Dolarla ödeme açık değil. TL ile ödeyebilir ya da WhatsApp'tan yazabilirsiniz."
+        : "Siteden satış henüz açılmadı. Lisans için WhatsApp'tan yazın.");
     }
-    if (provider === "stripe" && status.stripe_ready) {
-      const out = await createStripeCheckout({ plan, email, storeName, hwid, taxId, siteOrigin });
-      return res.status(out.ok ? 200 : 502).json(out);
-    }
+    if (body.terms_accepted !== true) return refuse(400, "Ödemeden önce ön bilgilendirme formunu ve sözleşmeyi onaylayın.");
 
-    // Live provider keys are not configured in Vercel yet -> return structured setup/sandbox response
-    return res.status(200).json({
-      ok: true,
-      mode: "pending_keys",
+    const { buyer, hwid, error, field } = readBuyer(body, provider);
+    if (error) return refuse(400, error, field);
+    const plan = resolvePlan(body.tier, body.cycle);
+    if (!plan) return refuse(400, "Paket ya da süre seçilmemiş. Pencereyi kapatıp paketi yeniden seçin.");
+
+    const ip = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    if (ip && (await tooManyOrders(ip))) return refuse(429, "Çok fazla deneme yapıldı. Bir saat sonra yeniden deneyin.");
+
+    const dollars = provider === "stripe";
+    const order = await createOrder({
       provider,
       plan,
-      email,
-      hwid_bound: Boolean(hwid),
-      message:
-        provider === "iyzico"
-          ? "iyzico canli odeme anahtarlari (IYZICO_API_KEY, IYZICO_SECRET_KEY) Vercel ortam degiskenlerine eklendiginde 3D Secure kart/taksit sayfasi otomatik acilacaktir."
-          : "Stripe canli odeme anahtari (STRIPE_SECRET_KEY) Vercel ortam degiskenlerine eklendiginde uluslararasi kart/abonelik sayfasi otomatik acilacaktir.",
+      renews: dollars && plan.recurring,
+      amount: Math.round((dollars ? plan.price_usd : plan.price_try) * 100),
+      currency: dollars ? "USD" : "TRY",
+      hwid,
+      buyer,
+      terms: { accepted_at: new Date().toISOString(), version: SOZLESME_TARIHI },
     });
+    const checkout_url = await (dollars ? createStripeCheckout(order) : createIyzicoCheckout(order, ip));
+    return res.status(200).json({ ok: true, provider, checkout_url });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: `Odeme baslatma hatasi: ${err.message || err}` });
+    console.error(`checkout: ${err.message}`);
+    return refuse(502, "Ödeme sayfası açılamadı, kartınızdan para çekilmedi. Biraz sonra yeniden deneyin; olmazsa WhatsApp'tan yazın.");
   }
 };

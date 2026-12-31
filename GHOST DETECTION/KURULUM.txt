@@ -1,58 +1,70 @@
-﻿Ghost Detection Pro v2.3.0 — Mağaza Kurulum ve Kullanım Kılavuzu
+﻿Ghost Detection Pro v2.5.0 — Mağaza Kurulum ve Kullanım Kılavuzu
 ==================================================================
 
-1. Tek Tıkla Kurulum (Windows Arka Plan Servisi — Sistem Python Gerekmez)
-- GhostDetection_Setup.exe dosyasını yönetici olarak çalıştırın.
-- Kurulum şunları arka planda sessizce tamamlar:
-  * Donanım profili (CPU/AVX2/VNNI/RAM) taranır; eski PC'lerde SSE2 / Eko mod
-    otomatik seçilir.
-  * Gömülü Python 3.12 (runtime\), FFmpeg ve isteğe bağlı cloudflared.exe kurulur.
-  * GhostDetectionService adlı Windows Hizmeti kaydedilir (oturum açılmadan
-    otomatik başlar, çökme durumunda 5 saniyede kendi kendini yeniden başlatır).
-  * Windows Defender Firewall üzerinden YALNIZCA yerel ağ (LAN) için 8080 portu
-    açılır; dışarıdan doğrudan erişim kapalı kalır.
-- Kurulum bitince tarayıcıda program açılır (http://localhost:8080). İlk kurulumda
-  önce kurulum sihirbazı gelir; güncellemede doğrudan canlı izleme ekranı açılır.
+1. Kurulum
+- GhostDetection_Setup.exe dosyasını yönetici olarak çalıştırın. Gereken her şey paketin içindedir.
+- Program Windows hizmeti olarak kurulur: bilgisayar açılınca, oturum açılmadan da kendiliğinden
+  başlar; çökerse kendini yeniden başlatır.
+- Güvenlik duvarında 8080 portu yalnız mağazanın kendi ağına açılır, internetten erişim kapalı kalır.
+- Kurulum bitince tarayıcıda program açılır (http://localhost:8080). İlk kurulumda önce kurulum
+  sihirbazı gelir; güncellemede doğrudan program açılır.
+- Windows SmartScreen uyarısı çıkarsa: "Ek bilgi" -> "Yine de çalıştır".
 
-2. Kurulum Sihirbazı (yalnızca ilk kurulumda; sonra Ayarlar > Kurulum sihirbazı)
+2. Kurulum sihirbazı (sonra da açılır: Ayarlar > Kurulum sihirbazı)
   Adım 1 — Mağaza ve lisans: Mağaza adı ve lisans anahtarı ya da deneme süresi.
-  Adım 2 — Yönetici şifresi: İlk şifre yalnızca bu bilgisayarda gösterilir.
-  Adım 3 — Kameralar: USB kameralar ve ağdaki kameralar/NVR'ler (Hikvision, Dahua,
-           Uniview, XMeye) bulunur ve önizlemeyle listelenir.
-  Adım 4 — Bölgeler (isteğe bağlı): Raf ve kasa alanları çizilir.
-  Adım 5 — Personel telefonları: Uyarı videoları Telegram ile gönderilir.
+  Adım 2 — Yönetici şifresi: "Panel açılırken şifre sor" işaretli kalsın. Kasa ekranı için personel
+           hesabına da şifre verebilirsiniz.
+  Adım 3 — Kameralar: USB kameralar ve ağdaki kameralar/kayıt cihazları (Hikvision, Dahua, Uniview,
+           XMeye) bulunur ve önizlemeyle listelenir.
+  Adım 4 — Bölgeler (isteğe bağlı): Raf ve kasa alanları. Sokak, komşu iş yeri ya da kasadaki PIN
+           tuşları görünüyorsa üzerine "Gizlilik maskesi" çizin: orası her yerde siyah görünür.
+  Adım 5 — Gizlilik (KVKK): Belgeler ve internetteki ikinci kontrol için "Evet" ya da "Hayır".
+  Adım 6 — Telegram (isteğe bağlı): Uyarı videoları telefona gelir.
 
-  Ayarlar, kapatma ve açma
-  * Ayarlar sayfasında kameralar, uyarılar, Telegram, Google hesabı, mağaza adı,
-    lisans, görüntü ve kayıt seçenekleri vardır. Değişiklik hemen kaydedilir.
-  * Programı kapatmak için: Ayarlar > Hesap ve program > Programı kapat. Kapalıyken
-    izleme yapılmaz. Masaüstündeki simge programı yeniden başlatır; bilgisayar
-    yeniden açıldığında program da kendiliğinden başlar.
-  * Alttaki reklam alanı kapatılamaz. "Programı çalıştırmak için reklam engelleyiciyi
-    kapatın" yazısı çıkarsa tarayıcının reklam engelleyicisini bu sayfa için kapatın.
+  Bilgisayar ve kameraların yeri
+  * 16 GB bellek önerilir. Bellek dolunca program saniyede daha az bakar ve hırsızlık
+    kaçabilir. Aynı bilgisayarda oyun ve ağır program çalıştırmayın.
+  * Kamera elleri, cepleri ve rafın önünü görmelidir. Müşterinin yalnız sırtını gören kamera
+    hırsızlığı kaçırır.
+  * Kişi, görüntünün yüksekliğinin en az üçte birini doldurmalıdır. Sık kullanılan 2,8 mm mercekli
+    kamerada bu yaklaşık 4-5 metredir. Beşte birinden küçük görünen kişi hiç fark edilmeyebilir.
+  * Kurulumdan sonra Sistem durumu > Kamera denemesi: her kameranın önünde 10 kez bir
+    ürün saklayın, program kaçını gördüğünü sayar. 9'dan az gören kameranın yerini
+    değiştirip denemeyi yineleyin. Kamera yerinden oynarsa da yeniden deneyin.
 
-3. 7/24 Akıllı İzleme ve Mağaza İçi Müdahale
-- Uyku / Uyanma: Reyonda hareket yoksa yapay zekâ bekleme modunda kalır (düşük CPU).
-- 10 sn Yeşil Odak Klibi: Şüpheli hareket doğrulandığında RAM tamponundan 5 sn önce +
-  5 sn sonra alınarak Oxania tarzı yeşil odak daireli MP4 kanıt klibi üretilir.
-- Ekip Koordinasyonu: Bildirimi açan ilk personel "Ben İlgileniyorum" butonuna basar;
-  tüm çalışanların ekranında kart yeşile döner.
-- Vaka Gruplama & Hukuki Kanıt: Aynı kişinin birden fazla reyondaki hareketleri
-  tek Vaka Dosyası (VAKA-YYYYAAGG-NNN) altında toplanır; tek tıkla SHA-256 dijital
-  delil özetli yazdırılabilir Polis Tutanağı (PDF), tutanak ZIP paketi ve Günlük
-  Yönetici Özet Raporu (PDF) alınır.
-- Mağaza İçi Otomatik Kalibrasyon: Personelin "Doğrulandı / Yanlış Alarm" geri
-  bildirimleriyle sistem kendi mağaza ışığına ve kamera açısına yerel PC'de uyum sağlar.
+3. Her günkü kullanım
+- Bir hareket şüpheli görünürse uyarı gelir: "Ürün gizlenmiş olabilir. Videoyu izleyin." Kırmızı uyarı
+  daha kesindir, sarı not emin olunmayan durumdur ve telefonu çaldırmaz.
+- Uyarı suçlama değildir. Önce 10 saniyelik videoyu izleyin, kararı siz verin (bkz. Ayarlar > Gizlilik >
+  KVKK belgeleri > Personel rehberi).
+- "İlgileniyorum" diyen kişi öteki ekranlarda da görünür. "Doğru" ve "Yanlış" düğmeleri programı o
+  kameraya alıştırır; yalnız gerçekten yanlışsa "Yanlış"a basın.
+- Aynı kişinin hareketleri tek olay dosyasında toplanır. Olaylar sayfasından tutanak (PDF) ve olay
+  dosyası (ZIP) alınır. Bunlar mağazanın kendi iç kaydıdır, resmî belge değildir.
+- Kasa ekranı: aynı ağdaki bir bilgisayar ya da tablette http://<bilgisayarın adresi>:8080/kasa
+- Ayarlarda değişiklik hemen kaydedilir. Programı kapatmak için: Ayarlar > Hesap ve program >
+  Programı kapat. Kapalıyken izleme yapılmaz; masaüstündeki simge yeniden başlatır.
+- Alttaki reklam bandı kapatılamaz. Reklam ağının reklamları ancak siz izin verirseniz yüklenir.
 
-4. KVKK Uyumu, Otomatik Temizlik ve Veri Yolları
-- Tüm kalıcı veriler kurulum klasörünün DIŞINDA tutulur:
-    %ProgramData%\Ghost Detection\config\   (ayarlar, ROI, DPAPI şifreli şifreler)
-    %ProgramData%\Ghost Detection\logs\     (engine.log — 5 MB x 3 maskeli günlük)
-    %ProgramData%\Ghost Detection\alerts\   (kanıt MP4/JPEG, alerts.db, vakalar)
-- Video ve görüntüler KESİNLİKLE buluta yüklenmez (0 TL bant genişliği, %100 KVKK).
-- Yüz kırpıntısı varsayılan olarak KAPALIDIR.
-- Gece Otomatik Temizlik: "Hırsızlık Doğrulandı" veya "Kanıt Olarak Sakla" olarak
-  işaretlenmeyen rutin klipler 24–72 saat içinde kalıcı olarak silinir.
-- Windows SmartScreen uyarısı çıkarsa (imzasız sürüm): "Ek bilgi" -> "Yine de çalıştır".
-- Tüm verileri kalıcı silmek için kaldırma sonrası C:\ProgramData\Ghost Detection\
-  klasörünü silebilirsiniz.
+4. KVKK, kayıtlar ve silme
+- Kamera görüntüsünden mağaza sorumludur. Kamera levhası, müşteri ve çalışan aydınlatma metinleri,
+  sözleşme örneği ve kontrol listesi: Ayarlar > Gizlilik > KVKK belgeleri. Kurulum klasöründe docs
+  klasöründe de dururlar.
+- Kayıtlarda herkesin başı kapatılır. Bunu program yapar; arada bir yüz açık kalabilir.
+- Onaylanmayan uyarıların görüntüsü 2 gün, "Doğru" denenlerinki 180 gün sonra kendiliğinden silinir
+  (süreler Ayarlar > Gizlilik bölümünden değişir). "Kanıtı sakla" denen kayıt siz silene kadar durur.
+- Görüntü mağazadan yalnız siz isterseniz çıkar: Telegram'a video, internetteki ikinci kontrol (Google
+  Gemini, başlar kapatılmış birkaç resim) ve satıcının sunucusunda kopya. Üçü de kapalıysa hiçbir
+  görüntü dışarı çıkmaz. Dışarı çıkanı aydınlatma metninize yazın.
+- Kayıtlar kurulum klasöründe değil, C:\ProgramData\Ghost Detection klasöründedir. Bu klasörü yalnız
+  Windows yöneticileri açabilir.
+- Yedek (Yönetim > Yedekleme) sizin belirlediğiniz şifreyle şifrelenir. Bu şifre unutulursa yedek açılamaz.
+- Programı kaldırırken kayıtların da silinip silinmeyeceği sorulur. "Hayır" derseniz
+  C:\ProgramData\Ghost Detection klasöründe kalırlar; o klasörü sonradan kendiniz silebilirsiniz.
+
+5. Yönetici şifresini unuttuysanız
+  Bu bilgisayarın Windows yöneticisi, PowerShell'i "Yönetici olarak çalıştır" ile açıp şu iki satırı yazar:
+    New-Item "C:\ProgramData\Ghost Detection\config\sifre_sifirla.txt"
+    Restart-Service GhostDetectionService
+  Sonra programı açın: Yönetim sayfası yeni, geçici bir yönetici şifresi gösterir. Onunla girip hemen kendi
+  şifrenizi belirleyin. Kayıtlar ve ayarlar silinmez.

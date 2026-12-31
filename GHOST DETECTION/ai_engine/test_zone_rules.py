@@ -70,7 +70,7 @@ def test_privacy_and_storage():
     zm.set_zone("K1", "privacy", [overlap], append=True)
     assert len(ZoneMaskManager(zm.path).privacy_polygons("K1")) == 2
     cam = LegacyCameraAdapter("0", frame_filter=lambda x: apply_privacy_masks(x, zm.privacy_polygons("K1")))
-    assert cam._prepare_frame(np.full((480, 640), 200, np.uint8))[:, :470].max() == 0
+    assert cam.prepare_frame(np.full((480, 640), 200, np.uint8))[:, :470].max() == 0
     zm.set_zone("K1", "privacy", [])
     assert zm.privacy_polygons("K1") == [] and zm.privacy_polygons("yok") == []
 
@@ -140,6 +140,7 @@ def test_email():
                 break
             time.sleep(0.05)
         assert len(sent) == 4 and sent[3]["Bcc"] is None
+        assert sent[3].get_content_type() == "text/plain" and "Videoyu panelde izleyin" in sent[3].get_content()  # and no picture
     finally:
         smtplib.SMTP = real
     assert app_storage._SMTP_BY_DOMAIN["gmail.com"] == "smtp.gmail.com"

@@ -3,6 +3,7 @@
     Ghost Detection Pro — 1-Click Windows Release & Installer Packager.
     Prepares embedded CPython 3.12 runtime/, installs lean OpenVINO+ONNX+FastAPI deps,
     fetches ffmpeg.exe, cloudflared.exe (0 TL tunnel) & the AI that watches the clips (clip_ai\), optionally rebuilds C++ EXEs,
+    makes sure that no theft is missed that was caught before (scripts\theft_exam.py; -SkipExam leaves that out),
     compiles dist\GhostDetection_Setup.exe via Inno Setup 6, and optionally signs it.
 
 .EXAMPLE
@@ -15,6 +16,7 @@ param(
     [switch]$SkipRuntimeDownload,
     [switch]$SkipCloudflared,
     [switch]$SkipFfmpeg,
+    [switch]$SkipExam,
     [string]$PythonVersion = "3.12.10",
     [string]$SignThumbprint = $env:GHOST_SIGN_THUMBPRINT,
     [string]$SignSubject = $env:GHOST_SIGN_SUBJECT,
@@ -42,9 +44,9 @@ Write-Host "=== Ghost Detection Pro v$AppVer Release Packager ===" -ForegroundCo
 Write-Host "Root: $Root"
 
 # ---------------------------------------------------------------------------
-# 1. C++ Native Service & Launcher Binaries (core_engine.exe, updater_service.exe, GhostDetection.exe)
+# 1. C++ Native Service & Launcher Binaries (core_engine.exe, updater_service.exe)
 # ---------------------------------------------------------------------------
-$reqExes = @("core_engine.exe", "updater_service.exe", "GhostDetection.exe")
+$reqExes = @("core_engine.exe", "updater_service.exe")
 $missingExe = $reqExes | Where-Object { -not (Test-Path (Join-Path $CppBuild $_)) }
 if ($RebuildCpp -or $missingExe.Count -gt 0) {
     Write-Host "`n[1/5] Building native SSE2 x64 C++ binaries..." -ForegroundColor Yellow
@@ -138,10 +140,28 @@ if (-not $SkipCloudflared -and -not (Test-Path $CfDst)) {
     Write-Host "`n[4/5] cloudflared.exe ready (or skipped)." -ForegroundColor Green
 }
 
+# Microsoft's C++ runtime, without which nothing of ours starts on a new Windows. It must not be older than the compiler that built
+# our programs: the newest of what lies here and in Visual Studio. The installer runs it only where it is missing or older.
+$VcRuntime = Join-Path $Root "vc_redist.x64.exe"
+$InVisualStudio = "Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\vc_redist.x64.exe"
+$NewestRuntime = Get-Item $VcRuntime, (Join-Path $env:ProgramFiles $InVisualStudio), (Join-Path ${env:ProgramFiles(x86)} $InVisualStudio) -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.VersionInfo.FileVersion } | Select-Object -Last 1
+if (-not $NewestRuntime) {
+    throw "vc_redist.x64.exe yok. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist adresinden indirip $Root klasorune koyun."
+}
+if ($NewestRuntime.FullName -ne $VcRuntime) { Copy-Item $NewestRuntime.FullName $VcRuntime -Force }
+
 # Ready-made AI that watches the 10 s clip of an alert (llama.cpp + MiniCPM-V 4.6, 1.7 GB are downloaded the first time)
 $ClipAiFiles = "llama-server.exe", "model.gguf", "mmproj.gguf" | ForEach-Object { Join-Path $Root "clip_ai\$_" }
 if (($ClipAiFiles | Where-Object { -not (Test-Path $_) }).Count -gt 0) {
     & (Join-Path $PSScriptRoot "fetch_clip_ai.ps1") -Cache $TempDir
+}
+
+# The detection exam: no installer for a version that catches less than the one before (passes where the clips are not at hand)
+if (-not $SkipExam) {
+    Write-Host "`nTespit sinavi: etiketli goruntulerde hirsizliklar hala yakalaniyor mu? (dakikalar surer)" -ForegroundColor Yellow
+    & $PyExe (Join-Path $PSScriptRoot "theft_exam.py")
+    if ($LASTEXITCODE -ne 0) { throw "Tespit sinavi gecilemedi, kurulum dosyasi hazirlanmadi." }
 }
 
 # ---------------------------------------------------------------------------

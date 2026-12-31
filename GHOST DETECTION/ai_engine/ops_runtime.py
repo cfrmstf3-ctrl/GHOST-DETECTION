@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import deque
 import json
 import os
@@ -588,9 +589,10 @@ class ClipRecorderQueue:
         on_quick: Optional[Callable[[Optional[Path]], None]] = None,
         kvkk_blur: bool = False,
         head_norm: Optional[Tuple[float, float, float, float]] = None,
-        person_paths: Optional[List[List[Tuple[float, Tuple[float, float, float, float]]]]] = None,
+        person_paths: Optional[Callable[[], List[List[Tuple[float, Tuple[float, float, float, float]]]]]] = None,
     ) -> None:
-        """`on_quick` receives a shorter clip (written to `quick_path`) soon after the alert, or None if it failed."""
+        """`on_quick` receives a shorter clip (written to `quick_path`) soon after the alert, or None if it failed.
+        `person_paths`: asked when the clip is written, since people also walk about after the alert."""
         dropped_job = None
         with self._cond:
             if len(self._pending) >= self.max_pending:
@@ -683,12 +685,46 @@ class ClipRecorderQueue:
         if ref_pair is None:
             return 0, "none"
 
-        def fit_pairs(pairs: List[Tuple[float, np.ndarray]], n: int) -> List[Tuple[float, np.ndarray]]:
+        def fit_pairs_by_time(
+            pairs: List[Tuple[float, np.ndarray]],
+            n: int,
+            t_start: float,
+            t_end: float,
+        ) -> List[Tuple[float, np.ndarray]]:
+            """Resample frames uniformly by WALL-CLOCK TIMESTAMP (never raw array index) so 2->8 FPS
+            buffer transitions or busy-CPU jitter never shift the theft moment off-center."""
             src = pairs or [ref_pair]
-            return [src[int(k)] for k in np.linspace(0, len(src) - 1, n, dtype=int)]
+            if len(src) == 1 or n <= 1:
+                return [src[-1]] * max(1, n)
+            ts_arr = [float(t) for t, _ in src]
+            span = ts_arr[-1] - ts_arr[0]
+            if span < 0.25 or t_end <= t_start + 1e-4:
+                return [src[int(k)] for k in np.linspace(0, len(src) - 1, n, dtype=int)]
+            # Clamp target range to available recorded window so we never freeze the start/end excessively
+            lo = max(ts_arr[0], float(t_start))
+            hi = min(ts_arr[-1], float(t_end))
+            if hi <= lo + 0.15:
+                lo, hi = ts_arr[0], ts_arr[-1]
+            out_p: List[Tuple[float, np.ndarray]] = []
+            for target_t in np.linspace(lo, hi, n):
+                pos = bisect_left(ts_arr, float(target_t))
+                if pos <= 0:
+                    out_p.append(src[0])
+                elif pos >= len(src):
+                    out_p.append(src[-1])
+                else:
+                    before_d = abs(target_t - ts_arr[pos - 1])
+                    after_d = abs(ts_arr[pos] - target_t)
+                    out_p.append(src[pos - 1] if before_d <= after_d else src[pos])
+            return out_p
 
+        alert_ts_f = float(job["alert_ts"])
         n_pre = max(1, int(round(pre_sec * fps)))
-        picked_pairs = fit_pairs(pre_pairs, n_pre) + fit_pairs(post_pairs, max(1, int(round(post_sec * fps))))
+        n_post = max(1, int(round(post_sec * fps)))
+        picked_pairs = (
+            fit_pairs_by_time(pre_pairs, n_pre, alert_ts_f - pre_sec, alert_ts_f)
+            + fit_pairs_by_time(post_pairs, n_post, alert_ts_f, alert_ts_f + post_sec)
+        )
         all_ts = [float(t) for t, _ in picked_pairs]
         fh, fw = picked_pairs[0][1].shape[:2]
         all_frames = [
@@ -696,32 +732,34 @@ class ClipRecorderQueue:
             for _, f in picked_pairs
         ]
 
-        # Dynamic head-tracking KVKK anonymization across EVERY frame (saved panel clip + Telegram clip)
+        # The heads of everybody are hidden in EVERY frame (saved panel clip + Telegram clip). If that is not possible
+        # there is no clip: one in which people can be recognised must not be written by accident.
         tracked_heads: Optional[List[List[Tuple[int, int, int, int]]]] = None
         if job.get("kvkk_blur"):
             try:
                 from evidence_pipeline import blur_faces_for_kvkk, compute_dynamic_kvkk_head_boxes
 
+                people = job.get("person_paths")
                 tracked_heads = compute_dynamic_kvkk_head_boxes(
                     all_frames,
                     timestamps=all_ts,
                     head_norm=job.get("head_norm"),
                     alert_frame_idx=max(0, min(len(all_frames) - 1, n_pre - 1)),
-                    person_paths=job.get("person_paths"),
+                    person_paths=people() if people is not None else None,
                 )
             except Exception as exc:
                 if job.get("logger") is not None:
-                    job["logger"].warning("Dinamik KVKK yuz takibi hatasi: %s", exc)
-                tracked_heads = None
+                    job["logger"].error("Yuzler kapatilamadi, video kaydedilmedi (id=%s): %s", event.get("id", ""), exc)
+                return 0, "none"
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         writer, codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
         if writer is None:
             return 0, "none"
         try:
-            from smart_analytics import draw_oxania_focus_circle
+            from smart_analytics import draw_focus_circle
         except Exception:
-            draw_oxania_focus_circle = None
+            draw_focus_circle = None
         focus_norm = job.get("focus_norm")
         stamp = f"GHOST DETECTION | {event.get('timestamp', '')} | {event.get('camera_name', '')}"
         focus_start, focus_end = max(0, n_pre - int(fps * 1.5)), min(len(all_frames), n_pre + int(fps * 3.0))
@@ -730,10 +768,10 @@ class ClipRecorderQueue:
                 if tracked_heads is not None and idx < len(tracked_heads) and tracked_heads[idx]:
                     fr = blur_faces_for_kvkk(fr, head_boxes=tracked_heads[idx])
                 # Green focus circle in the evidence clip around the alert moment
-                if focus_norm is not None and draw_oxania_focus_circle is not None and focus_start <= idx <= focus_end:
+                if focus_norm is not None and draw_focus_circle is not None and focus_start <= idx <= focus_end:
                     nx, ny, nr = focus_norm
                     fx, fy, frad = int(nx * fw), int(ny * fh), max(18, int(nr * min(fw, fh)))
-                    draw_oxania_focus_circle(fr, fx, fy, frad, pulse_phase=idx * 0.45)
+                    draw_focus_circle(fr, fx, fy, frad, pulse_phase=idx * 0.45)
                     cv2.putText(fr, "ODAK", (max(6, fx - 22), max(18, fy - frad - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (75, 235, 95), 2, cv2.LINE_AA)
                 cv2.putText(fr, stamp, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
                 writer.write(fr)

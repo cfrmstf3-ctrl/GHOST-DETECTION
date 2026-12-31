@@ -44,6 +44,17 @@ $Tests = @(
     "ai_engine\test_v24_live_feedback.py",
     "ai_engine\test_v25_own_items.py",
     "ai_engine\test_v26_clip_ai.py",
+    "ai_engine\test_v26_every_theft.py",
+    "ai_engine\test_v26_private_pictures.py",
+    "ai_engine\test_v26_camera_trial.py",
+    "ai_engine\test_v26_kvkk.py",
+    "ai_engine\test_v26_licence.py",
+    "ai_engine\test_retail_advanced.py",
+    "ai_engine\test_object_tracker.py",
+    "ai_engine\test_multi_thief.py",
+    "ai_engine\test_detection_boosters.py",
+    "ai_engine\test_bottlenecks.py",
+    "ai_engine\test_pilot_store_features.py",
     "scripts\windows_acceptance_check.py"
 )
 

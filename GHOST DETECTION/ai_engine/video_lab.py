@@ -128,12 +128,11 @@ class VideoLabJob:
                 process_every_n=int(live.get("process_every_n", 1)),
                 cooldown_seconds=float(live.get("cooldown_seconds", 8.0)),
                 performance_profile=str(live.get("performance_profile", "balanced")),
-                vlm_check_enabled=bool(live.get("vlm_check_enabled", True)),
+                vlm_check_enabled=bool(live.get("vlm_check_enabled", False)),
                 cloud_vlm_url=str(live.get("cloud_vlm_url", "") or ""),
                 license_key=str(live.get("license_key", "") or ""),
                 license_id=str(live.get("license_id", "") or ""),
                 motion_gate=False,
-                save_face_crops=False,
                 clip_pre_seconds=2,
                 clip_post_seconds=2,
                 alerts_dir=str(tmp_dir / "alerts"),
@@ -340,6 +339,7 @@ class VideoLabJob:
 
 
 MULTI_CAM_MAX = 8
+UPLOAD_HOURS = 24.0
 
 
 class MultiCameraLab:
@@ -351,7 +351,7 @@ class MultiCameraLab:
     store's alert history.
     """
 
-    def __init__(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65, logger: Any = None) -> None:
+    def __init__(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65, logger: Any = None, vlm_check_enabled: bool = False) -> None:
         if not videos:
             raise ValueError("En az bir video gerekli.")
         if len(videos) > MULTI_CAM_MAX:
@@ -360,6 +360,7 @@ class MultiCameraLab:
         self.videos = [(Path(p), str(name)) for p, name in videos]
         self.cam_names = [f"Test Kamera {i + 1}" for i in range(len(self.videos))]
         self.sensitivity = float(sensitivity)
+        self.vlm_check_enabled = bool(vlm_check_enabled)
         self._logger = logger
         self._lock = threading.Lock()
         self.status = "starting"  # starting | running | stopped | error
@@ -385,9 +386,8 @@ class MultiCameraLab:
             mode="pose",
             sensitivity=self.sensitivity,
             cooldown_seconds=8.0,
-            vlm_check_enabled=True,
+            vlm_check_enabled=self.vlm_check_enabled,
             motion_gate=True,
-            save_face_crops=False,
             clip_pre_seconds=2,
             clip_post_seconds=2,
             alerts_dir=str(self._tmp_dir / "alerts"),
@@ -496,6 +496,24 @@ class VideoLabManager:
         self._jobs: Dict[str, VideoLabJob] = {}
         self._multi: Optional[MultiCameraLab] = None
 
+    def clean(self, now: Optional[float] = None) -> int:
+        """Uploaded test videos show people too: they go after a day, unless a test is using them."""
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if j.status in ("starting", "running")]
+            multi = self._multi if self._multi is not None and self._multi.status in ("starting", "running") else None
+        used = {j.video_path.resolve() for j in jobs} | ({p.resolve() for p, _ in multi.videos} if multi else set())
+        removed = 0
+        old_folder = self.uploads_dir.parent / "uploads" / "video_lab"  # versions before 2.5 had a second one
+        for p in (p for folder in (self.uploads_dir, old_folder) if folder.is_dir() for p in folder.iterdir()):
+            try:
+                if p.is_file() and p.resolve() not in used and now - p.stat().st_mtime > UPLOAD_HOURS * 3600.0:
+                    p.unlink()
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
     def save_upload(self, video_bytes: bytes, filename: str) -> Path:
         safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in Path(filename).name)
         if not safe.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
@@ -504,9 +522,9 @@ class VideoLabManager:
         target.write_bytes(video_bytes or b"")
         return target
 
-    def start_multi(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65) -> MultiCameraLab:
+    def start_multi(self, videos: List[Tuple[Path, str]], sensitivity: float = 0.65, vlm_check_enabled: bool = False) -> MultiCameraLab:
         """One multi-camera test at a time; single-video tests are stopped so the CPU load is honest."""
-        session = MultiCameraLab(videos, sensitivity=sensitivity, logger=self._logger)
+        session = MultiCameraLab(videos, sensitivity=sensitivity, logger=self._logger, vlm_check_enabled=vlm_check_enabled)
         with self._lock:
             old = self._multi
             running_jobs = [j for j in self._jobs.values() if j.status == "running"]

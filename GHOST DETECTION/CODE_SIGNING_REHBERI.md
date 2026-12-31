@@ -20,7 +20,7 @@ Windows'un **"Windows bilgisayarınızı korudu / Bilinmeyen Yayımcı"** (Smart
 ## 2. Certum SimplySign Cloud Alınca Tek Komutla İmzalama (Hazır Altyapı)
 
 Projedeki `installer/GhostDetection.iss`, `scripts/sign_release.ps1` ve `scripts/build_release.ps1` **tamamen hazır** hale getirildi:
-- Paketlemeden önce iç EXE ve DLL'leri (`core_engine.exe`, `updater_service.exe`, `GhostDetection.exe`, `ghost_native_core.dll`) imzalar,
+- Paketlemeden önce iç EXE ve DLL'leri (`core_engine.exe`, `updater_service.exe`, `ghost_native_core.dll`) imzalar,
 - Inno Setup içinden **kaldırma aracını (`unins000.exe`)** ve son **`GhostDetection_Setup.exe`** kurulum dosyasını çift zaman damgası (DigiCert + Certum + Sectigo yedeği) ile imzalar.
 
 ### Adım Adım (Windows'ta):

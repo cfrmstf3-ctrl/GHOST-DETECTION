@@ -131,3 +131,19 @@ def issue_signed_license(
         "max_cameras": int(cams_str),
         "hwid_bound": bind != "*",
     }
+
+
+def sign_ota_manifest(manifest: Dict[str, Any], private_key_hex: str = "") -> Dict[str, Any]:
+    """Ed25519-sign an OTA update manifest identically to `vendor_signing._canonical_manifest`."""
+    import json
+
+    seed = (private_key_hex or os.environ.get("GHOST_LICENSE_PRIVATE_KEY_HEX") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", seed):
+        raise ValueError("GHOST_LICENSE_PRIVATE_KEY_HEX tanimli degil; OTA manifest imzalanamadi.")
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    body = {k: v for k, v in manifest.items() if k != "signature"}
+    canon = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    priv = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed))
+    sig_b64 = base64.b64encode(priv.sign(canon)).decode("ascii")
+    return {**body, "signature": sig_b64}

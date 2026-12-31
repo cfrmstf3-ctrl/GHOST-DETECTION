@@ -1,3 +1,5 @@
+// Not built and not shipped since 2.5.0 (build.bat): the panel in the browser replaced this window. Before it is used again it must
+// stop showing faces close up and opening the recordings past the rules of the engine (KVKK).
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -53,7 +55,7 @@
 using namespace Gdiplus;
 using json = nlohmann::json;
 
-static constexpr const wchar_t* kAppVersionW = L"2.4.0";
+static constexpr const wchar_t* kAppVersionW = L"2.5.0";
 // License acceptance stays bound to the 2.1.0 legal text (Section 4 unchanged).
 static constexpr const char* kAppVersionA = "2.1.0";
 static constexpr UINT WM_PROBE_RESULT = WM_APP + 11;
@@ -2335,7 +2337,7 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
     draw_text(g, pd[pcur], F.small.get(), th::sky, RectF(c1.X + 18, c1.Y + 196, c1.Width - 36, 18), 0, 1);
     draw_text(g, L"Uyarı başına bekleme: 20 sn • Kasa bırakma ve geri koyma sessiz geçilir.", F.small.get(), th::dim, RectF(c1.X + 18, c1.Y + 218, c1.Width - 36, 18), 0, 1);
 
-    // 2) Smart Oxania Features & Display
+    // 2) Smart features & display
     RectF c2(a.X, c1.Y + c1.Height + gap, colW, (std::max)(220.f, a.Y + contentH - (c1.Y + c1.Height + gap)));
     draw_card(g, c2);
     card_header(g, c2, L"Akıllı Özellikler, Görüntü ve KVKK");
@@ -2365,14 +2367,12 @@ static void page_settings(Graphics& g, const Snapshot& s, const RectF& a) {
 
     RectF r2(r1.X, r1.Y + r1.Height + gap, colW, a.Y + contentH - (r1.Y + r1.Height + gap));
     draw_card(g, r2);
-    card_header(g, r2, wfmt(L"Hakkında — Ghost Detection Pro %s", kAppVersionW), L"4 Katmanlı Yerel AI • Buluta görüntü gitmez");
+    card_header(g, r2, wfmt(L"Hakkında — Ghost Detection Pro %s", kAppVersionW), L"4 Katmanlı Yerel AI • Videolar bu bilgisayarda kalır");
     std::vector<std::pair<std::wstring, std::wstring>> perf = {
         {L"Katman A • Nesne", L"YOLOv8 OpenVINO (kişi, çanta, telefon, ürün)"},
         {L"Katman B • Takip", L"ByteTrack / BoT-SORT çoklu kimlik (MOT)"},
         {L"Katman C • Poz", L"YOLOv8-Pose 17 eklem (KVKK yüzsüz analiz)"},
-        {L"Katman D • Zamansal", L"R(2+1)D-18 INT8 + Multimodal Ensemble"},
-        {L"Kısa 182 klip", L"yakalama %89,1 • yanlış alarm %18,9"},
-        {L"Görülmemiş 256 klip", L"yakalama %34,7 • yanlış alarm %4,4"},
+        {L"Katman D • Zamansal", L"R(2+1)D-18 + Multimodal Ensemble"},
     };
     float y = r2.Y + 62;
     for (auto& p : perf) {
@@ -2550,7 +2550,7 @@ static void render_rail(Graphics& g, const Snapshot& s, float H) {
     g.FillEllipse(&dot, ec.X + 18, ec.Y + 19, 8.f, 8.f);
     draw_text(g, stt, F.bodyB.get(), th::text, RectF(ec.X + 38, ec.Y + 12, ec.Width - 46, 22), 0, 1);
     draw_text(g, s.st.infer_backend + L" • " + s.st.model_name, F.small.get(), th::muted, RectF(ec.X + 16, ec.Y + 40, ec.Width - 28, 18), 0, 1);
-    draw_text(g, L"Yerel • Buluta veri gitmez", F.small.get(), th::dim, RectF(ec.X + 16, ec.Y + 60, ec.Width - 28, 18), 0, 1);
+    draw_text(g, L"Görüntüler bu bilgisayarda incelenir", F.small.get(), th::dim, RectF(ec.X + 16, ec.Y + 60, ec.Width - 28, 18), 0, 1);
     draw_text(g, s.st.save_face_crops ? L"KVKK: Yüz kaydı AÇIK" : L"KVKK: Yüz kaydı kapalı", F.smallB.get(), s.st.save_face_crops ? th::amber : th::green,
               RectF(ec.X + 16, ec.Y + 80, ec.Width - 28, 18), 0, 1);
 }

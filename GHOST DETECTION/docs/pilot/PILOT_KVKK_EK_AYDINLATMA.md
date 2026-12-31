@@ -14,7 +14,7 @@
 
 [BAŞLANGIÇ TARİHİ] – [BİTİŞ TARİHİ] arasında mağazamızda, kamera görüntülerindeki şüpheli hareketleri personele bildiren bir yazılım deneme amaçlı kullanılmaktadır. Yazılım:
 - **yüz tanıma, kimlik tespiti veya biyometrik eşleştirme yapmaz;**
-- canlı görüntüleri internete veya buluta göndermez, mağaza içindeki bilgisayarda çalışır;
+- mağaza içindeki bilgisayarda çalışır, canlı görüntüyü internete göndermez; [mağaza izin verdiyse] emin olamadığı bir ana ait en çok 10 küçük resmi, herkesin başını kapatarak, ikinci kontrol için Google Gemini hizmetine sorar. Bu hizmetin bilgisayarları yurt dışındadır;
 - yalnızca hareketi (ör. elin ürüne uzanması, ürünün cebe/çantaya girmesi) değerlendirir.
 
 ## 2. Hangi Veriler, Hangi Amaçla?
@@ -22,7 +22,7 @@
 | Veri | Amaç |
 | --- | --- |
 | Kamera görüntüsü (genel tabelada belirtildiği şekilde) | Mekân güvenliği, kayıp önleme |
-| Yazılımın uyarı verdiği anların kısa klipleri, kişi kırpıntıları | Personelin uyarıyı doğrulaması |
+| Yazılımın uyarı verdiği anların kısa klipleri ve resimleri (başlar kapatılır, arada bir yüz açık kalabilir) | Personelin uyarıyı doğrulaması |
 | Personelin "doğru / yanlış uyarı" işaretlediği klipler | Yazılımın hatalarını azaltmak için modelin yeniden eğitilmesi |
 
 ## 3. Hukuki Sebep
@@ -40,8 +40,9 @@ Yasal talep hâlinde yetkili kamu kurumlarına (savcılık, emniyet, mahkeme) ak
 
 ## 5. Saklama Süresi
 
-- Mağaza bilgisayarındaki ham kayıtlar ve uyarılar: en fazla **14 gün**.
-- Eğitim için etiketlenen klipler: sağlayıcıda en fazla **12 ay**.
+- Mağaza bilgisayarındaki uyarılar: doğrulanmayanlar **2 gün**, doğrulanan olaylar **180 gün**. (Ayarı değiştirdiyseniz burayı da değiştirin.)
+- Eğitim için mağaza bilgisayarında saklanan kopyalar: en fazla **90 gün**.
+- Sağlayıcıya verilen eğitim paketi: en fazla **12 ay**.
 
 ## 6. Haklarınız (KVKK md. 11)
 

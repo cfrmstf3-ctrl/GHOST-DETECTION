@@ -1,37 +1,116 @@
-Ghost Detection Pro v2.1.0 — Third-Party Licenses & Notices
+Ghost Detection Pro v2.5.0 - Third-Party Licenses & Notices
 ============================================================
 
-1. AGPL-3.0 Notice — Ultralytics (Development-Only, Excluded From Shipping Runtime)
-- Package: ultralytics (https://github.com/ultralytics/ultralytics)
-- License: GNU Affero General Public License v3.0 (AGPL-3.0) or Ultralytics Enterprise License.
-- Status in Ghost Detection 2.1.0:
-  * The shipping runtime (`runtime\`, `ai_engine\fast_backend.py`) does NOT bundle and does
-    NOT import `ultralytics`. Inference runs natively via OpenVINO and ONNX Runtime.
-  * `ultralytics` is gated strictly behind the developer flag `GHOST_DEV_ULTRALYTICS=1`
-    for offline model training/export only.
-  * IMPORTANT LEGAL RISK: No commercial Ultralytics Enterprise License has been purchased.
-    Pre-exported OpenVINO/ONNX weights derived from Ultralytics YOLO architectures or
-    trained via Ultralytics tooling (this includes ai_engine\hand_state.onnx, whose first
-    layers are those of YOLOv8n-pose) may still carry AGPL-3.0 derivative-work obligations
-    under Ultralytics' license interpretation. Before commercial resale/distribution,
-    obtain independent legal review, train/export with a clean Apache-2.0/MIT detector
-    backbone, or acquire an official Ultralytics commercial license.
+This product contains the third-party components listed below. Each of them stays under its own license; the
+product license (LICENSE.txt) does not restrict the rights those licenses give you. Folders are given
+relative to the installation folder. Full license texts: licenses\ and, for the Python packages,
+runtime\Lib\site-packages\<package>.dist-info.
 
-2. Runtime & Development Third-Party Components
-- CPython 3.12 (Embeddable Windows Runtime): PSF License 2.0
-- OpenVINO Runtime (Intel): Apache License 2.0
-- ONNX Runtime (Microsoft): MIT License
-- OpenCV (`opencv-python`): Apache License 2.0 (OpenCV) / MIT (wrapper)
-- FastAPI & Starlette: MIT License
-- Uvicorn: BSD-3-Clause License
-- Pydantic: MIT License
-- NumPy & SciPy: BSD-3-Clause License
-- scikit-learn: BSD-3-Clause License
-- joblib: BSD-3-Clause License
-- PyZMQ / libzmq: BSD-3-Clause / MPL-2.0
-- psutil: BSD-3-Clause License
-- Requests: Apache License 2.0
-- nlohmann/json (C++ single-header parser, v3.11.3): MIT License
-- PyTorch & TorchVision (development/training only; not bundled in shipping runtime):
-  BSD-3-Clause License
-- Inno Setup 6 (installer compiler): Inno Setup License (free for commercial & non-commercial use)
+
+1. Ultralytics YOLO models - AGPL-3.0
+-------------------------------------
+Origin:  https://github.com/ultralytics/ultralytics (GNU Affero General Public License v3.0, or a separate
+         Ultralytics Enterprise License). No Enterprise License has been obtained for this version.
+Text:    https://www.gnu.org/licenses/agpl-3.0.html
+Files:   made or derived with Ultralytics YOLO, in ai_engine\
+         yolo26n.onnx, yolo26n-pose_openvino_model, yolov8n.onnx, yolov8n_openvino_model,
+         yolov8n-pose.onnx, yolov8n-pose_openvino_model, yolov8n-seg_openvino_model   (published weights)
+         shoplifting_model.onnx, shoplifting_model_openvino_model   (own training, starting from YOLO26n)
+         hand_look.onnx   (own network behind the first layers of YOLOv8n-pose)
+Source:  https://github.com/ultralytics/ultralytics
+The Python package "ultralytics" itself is not part of this product; the networks run with OpenVINO and
+ONNX Runtime.
+
+
+2. FFmpeg - GPL-3.0
+-------------------
+File:    runtime\ffmpeg.exe, version 9.1 "essentials" build of https://www.gyan.dev/ffmpeg/builds/,
+         configured with --enable-gpl --enable-version3 (contains x264 and other GPL parts).
+Text:    licenses\GPL-3.0.txt
+Source:  https://ffmpeg.org and https://github.com/FFmpeg/FFmpeg; the sources and versions of this build are
+         linked on https://www.gyan.dev/ffmpeg/builds/
+It is an unchanged, separate program. Ghost Detection Pro starts it to write video files and does not
+link to it; you may replace it with another build of FFmpeg.
+
+
+3. Other programs
+-----------------
+- CPython 3.12 (runtime\): PSF License 2.0, runtime\LICENSE.txt. Its DLLs contain OpenSSL 3 (Apache-2.0),
+  libffi and expat (MIT), zlib, bzip2, SQLite and liblzma (public domain)
+- cloudflared (cloudflared.exe): Apache License 2.0, licenses\Apache-2.0.txt,
+  https://github.com/cloudflare/cloudflared
+- Microsoft Visual C++ runtime (vcruntime140*.dll, and vc_redist.x64.exe, which the installer runs where Windows does not
+  have it yet): Microsoft Software License Terms, redistributable files
+- Installer made with Inno Setup, Copyright (C) 1997-2026 Jordan Russell, Portions Copyright (C) 2000-2026
+  Martijn Laan, https://jrsoftware.org
+- Only in editions with the local video check (clip_ai\): llama.cpp (MIT), LLVM OpenMP (Apache-2.0 with LLVM
+  exceptions), MiniCPM-V model (Apache-2.0); texts in clip_ai\
+
+
+4. Python packages (runtime\Lib\site-packages)
+----------------------------------------------
+Apache-2.0:   flatbuffers, ml_dtypes, onnx, opencv-python-headless (OpenCV), opentelemetry-api, openvino,
+              openvino-telemetry (switched off in this product), python-multipart, requests
+Apache-2.0 or BSD:  cryptography, packaging
+BSD-3-Clause: click, cloudpickle, idna, joblib, numpy, protobuf, psutil, pycparser,
+              python-dotenv, scikit-learn, scipy, starlette, threadpoolctl, uvicorn, websockets
+MIT:          annotated-doc, annotated-types, anyio, charset-normalizer, fastapi, h11, httptools, narwhals,
+              onnxruntime, pydantic, pydantic_core, PyYAML, typing-inspection, urllib3, watchfiles
+MIT-0:        cffi
+MPL-2.0:      certifi (unchanged; source: https://github.com/certifi/python-certifi)
+PSF-2.0:      typing_extensions
+OpenCV's binaries contain further components, among them FFmpeg libraries under LGPL-2.1
+(cv2\opencv_videoio_ffmpeg*.dll, replaceable): cv2\LICENSE-3RD-PARTY.txt
+ONNX Runtime's own third-party notices: onnxruntime\ThirdPartyNotices.txt
+
+
+5. Code and weights used in this product's own files
+----------------------------------------------------
+a) ai_engine\zone_rules.py is adapted from TheftGuard, https://github.com/vahapogut/Theft-Detection
+   Copyright (c) 2026 Abdulvahap Öğüt - MIT License
+b) core_engine.exe and updater_service.exe contain "JSON for Modern C++" 3.11.3, https://github.com/nlohmann/json
+   Copyright (c) 2013-2023 Niels Lohmann - MIT License
+c) ai_engine\temporal_action_model*.onnx were trained starting from the R(2+1)D-18 weights of torchvision,
+   https://github.com/pytorch/vision
+   Copyright (c) Soumith Chintala 2016, All rights reserved - BSD 3-Clause License
+
+MIT License (a, b)
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial portions
+of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+BSD 3-Clause License (c)
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the
+  following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
+  following disclaimer in the documentation and/or other materials provided with the distribution.
+* Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
+  products derived from this software without specific prior written permission.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+6. Training data
+----------------
+The networks trained for this product learned, among others, from these research data sets. The data sets
+themselves, and any picture in them, are not part of this product:
+- UCF-Crime (Center for Research in Computer Vision, University of Central Florida), also through DCSASS
+- MNNIT shoplifting data set
+- RetailS (University of North Carolina at Charlotte): Rashvand et al., "From Offline to Periodic Adaptation for
+  Pose-Based Shoplifting Detection in Real-world Retail Security", IEEE Internet of Things Journal, 2026
+- Kinetics-400 (through the torchvision weights in 5c)

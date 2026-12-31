@@ -1,6 +1,6 @@
 """Pilot Store Production Suite for Ghost Detection Pro.
 
-Provides all 6 commercial pilot-store features in one zero-dependency module
+Provides the commercial pilot-store features in one zero-dependency module
 (stdlib + OpenCV + NumPy only):
 
   1. StaffUniformFilter (KVKK-safe — ZERO face recognition):
@@ -18,12 +18,9 @@ Provides all 6 commercial pilot-store features in one zero-dependency module
      live red alarms ONLY).
   4. Executive Loss-Prevention PDF Report (`generate_loss_prevention_pdf`) &
      Weekly Summary (`build_weekly_executive_summary_text`):
-     Pure-Python valid PDF 1.4 report with KPI summary, estimated saved TRY value,
-     hourly & aisle risk bar charts, camera uptime, and KVKK compliance statement.
-  5. Legal/Police KVKK Evidence ZIP (`build_verified_evidence_zip`):
-     Bundles KVKK-blurred clip + evidence frames + `manifest.json` + per-file
-     SHA-256 verification checksums (`DOGRULAMA_SHA256.txt`).
-  6. 1-Click Pilot Preflight Diagnostics (`run_pilot_preflight_diagnostics`):
+     Pure-Python valid PDF 1.4 report with KPI summary, estimated TRY value of the
+     confirmed incidents, hourly & aisle risk bar charts and camera uptime.
+  5. 1-Click Pilot Preflight Diagnostics (`run_pilot_preflight_diagnostics`):
      5-second scored 0-100 readiness audit for cameras (resolution, FPS, luma,
      sharpness, RTSP Main-Stream HD support, zones), GPU/CPU latency, VDS Hub
      reachability, Telegram roles, and KVKK settings.
@@ -33,7 +30,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -42,7 +38,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import zipfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
@@ -434,6 +429,7 @@ def resolve_telegram_recipients(
     """Resolve deduplicated Telegram chat IDs by notification role.
 
     - role == 'alarm' (urgent live theft/fall): Patron/Owner IDs + Cashier/Security Staff IDs.
+    - role == 'note'  (a suspicion, not certain): Patron/Owner IDs ONLY, without a sound.
     - role == 'ops'   (daily boss summary, camera offline, power cut, weekly PDF): Patron/Owner IDs ONLY.
     """
     owners = parse_telegram_chat_ids(owner_chat_ids)
@@ -557,11 +553,11 @@ def build_weekly_executive_summary_text(metrics: Dict[str, Any]) -> str:
         f"────────────────────\n"
         f"🚨 Toplam Alarm: {metrics.get('total_alerts', 0)} "
         f"(✅ {metrics.get('confirmed', 0)} onaylı | ❌ {metrics.get('false_alarm', metrics.get('false_alarms', 0))} yanlış | ⏳ {metrics.get('pending', 0)} bekleyen)\n"
-        f"💰 Tahmini Kurtarılan Ciro: ~{saved} TL\n"
+        f"💰 Onaylı olaylardaki ürünlerin tahmini değeri: ~{saved} TL\n"
         f"🎯 Doğruluk Oranı: {prec}\n"
         f"🔥 En Riskli Saat / Reyon: {metrics.get('peak_hour', '-')}:00 | {metrics.get('peak_camera', '-')}\n"
         f"📹 Kamera Durumu: {metrics.get('cameras_online', 0)}/{metrics.get('cameras_total', 1)} aktif (%{metrics.get('uptime_pct', 0)})\n"
-        f"🛡️ KVKK: Yüzler otomatik bulanık, biyometrik kayıt YOK."
+        f"🛡️ Program yüz tanımaz; bir uyarı kimsenin suç işlediği anlamına gelmez."
     )
 
 
@@ -587,14 +583,14 @@ def generate_loss_prevention_pdf(metrics: Dict[str, Any]) -> bytes:
         9,
         rgb=(0.76, 0.84, 0.96),
     )
-    text(36, H - 80, "KVKK Uyumlu: Yuz tanima yok, kanit goruntuleri yuz-bulanik, yerel PC isleme.", 8, rgb=(0.55, 0.85, 0.72))
+    text(36, H - 80, "Magazanin ic kaydidir. Sayilar programin uyarilaridir; karari personel verir.", 8, rgb=(0.55, 0.85, 0.72))
 
     # KPI Cards (4 boxes)
     saved_str = f"{int(metrics.get('estimated_saved_tl', 0)):,} TL".replace(",", ".")
     prec_str = f"%{metrics['precision_pct']:.1f}" if metrics.get("precision_pct") is not None else "N/A"
     kpis = [
         ("TOPLAM ALARM", str(metrics.get("total_alerts", 0)), f"Onayli: {metrics.get('confirmed', 0)} | Yanlis: {metrics.get('false_alarms', 0)}"),
-        ("KURTARILAN CIRO", saved_str, f"Ort. sepet: {int(metrics.get('avg_item_tl', 350))} TL"),
+        ("TAHMINI URUN DEGERI", saved_str, f"Onayli olay x {int(metrics.get('avg_item_tl', 350))} TL"),
         ("DOGRULUK ORANI", prec_str, f"En riskli saat: {metrics.get('peak_hour', '-')}:00"),
         ("KAMERA AKTIF", f"{metrics.get('cameras_online', 0)}/{metrics.get('cameras_total', 1)}", f"Uptime: %{metrics.get('uptime_pct', 0)}"),
     ]
@@ -653,7 +649,7 @@ def generate_loss_prevention_pdf(metrics: Dict[str, Any]) -> bytes:
 
     # Footer
     rect(36, 44, W - 72, 1, 0.82, 0.85, 0.90)
-    text(36, 28, "Ghost Detection Pro - Otomatik Pilot Magaza Raporu | Karar personele aittir, 6698 sayili KVKK uyumludur.", 8, rgb=(0.42, 0.46, 0.54))
+    text(36, 28, "Ghost Detection Pro - Magaza raporu | Program yuz tanimaz. Bir uyari kimsenin suc isledigi anlamina gelmez.", 8, rgb=(0.42, 0.46, 0.54))
 
     stream_bytes = ("\n".join(cmds) + "\n").encode("latin-1", errors="replace")
 
@@ -682,68 +678,7 @@ def generate_loss_prevention_pdf(metrics: Dict[str, Any]) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# 5. SHA-256 Verified Legal / Police KVKK Evidence ZIP Pack
-# ---------------------------------------------------------------------------
-
-def build_verified_evidence_zip(alert: Dict[str, Any], store_name: str = "Magaza 1") -> bytes:
-    """Package KVKK-blurred video + body/frame photos + cryptographic SHA-256 integrity manifest."""
-    aid = str(alert.get("id") or "olay")
-    entries: List[Tuple[str, Path]] = []
-    for label, key in (
-        (f"kanit_video_{aid}.mp4", "video_path"),
-        (f"kanit_kisi_{aid}.jpg", "suspect_image_path"),
-        (f"kanit_kare_{aid}.jpg", "full_frame_path"),
-    ):
-        raw_p = str(alert.get(key) or "").strip()
-        if raw_p:
-            p = Path(raw_p)
-            if p.is_file():
-                entries.append((label, p))
-
-    buf = io.BytesIO()
-    hashes: Dict[str, str] = {}
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for arc_name, path in entries:
-            data = path.read_bytes()
-            hashes[arc_name] = hashlib.sha256(data).hexdigest()
-            zf.writestr(arc_name, data)
-
-        manifest = {
-            "schema": "ghost-evidence-pack-v1",
-            "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "store_name": store_name,
-            "alert_id": aid,
-            "timestamp": str(alert.get("timestamp") or ""),
-            "camera_name": str(alert.get("camera_name") or ""),
-            "level": str(alert.get("level") or "alarm"),
-            "status": str(alert.get("status") or "pending"),
-            "confidence_pct": alert.get("confidence", 0),
-            "reason": str(alert.get("reason") or ""),
-            "kvkk_anonymized": True,
-            "files_sha256": hashes,
-        }
-        manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-        manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-        zf.writestr("manifest.json", manifest_bytes)
-
-        verify_lines = [
-            f"GHOST DETECTION PRO — SHA-256 KANIT BÜTÜNLÜK DOĞRULAMA",
-            f"Mağaza: {store_name} | Olay ID: {aid} | Zaman: {manifest['timestamp']}",
-            f"Oluşturma (UTC): {manifest['generated_utc']}",
-            "-" * 64,
-        ]
-        for fname, digest in hashes.items():
-            verify_lines.append(f"{digest}  {fname}")
-        verify_lines.append(f"{manifest_sha}  manifest.json")
-        verify_lines.append("-" * 64)
-        verify_lines.append("Herhangi bir dosya değiştirilirse yukarıdaki SHA-256 özeti uyuşmayacaktır.")
-        zf.writestr("DOGRULAMA_SHA256.txt", ("\n".join(verify_lines) + "\n").encode("utf-8"))
-
-    return buf.getvalue()
-
-
-# ---------------------------------------------------------------------------
-# 6. 1-Click Pilot Store Preflight Diagnostics (5-Second Site Readiness Audit)
+# 5. 1-Click Pilot Store Preflight Diagnostics (5-Second Site Readiness Audit)
 # ---------------------------------------------------------------------------
 
 def run_pilot_preflight_diagnostics(
@@ -754,7 +689,10 @@ def run_pilot_preflight_diagnostics(
     check_network: bool = True,
 ) -> Dict[str, Any]:
     """Run a comprehensive pilot-store site readiness audit across cameras, AI, VLM Hub, Telegram & KVKK."""
+    from camera_trial import TRIES
     from distant_cctv import infer_rtsp_mainstream_url
+    from hub_link import HUB
+    from system_setup import profile_hardware
 
     checks: List[Dict[str, Any]] = []
     camera_reports: List[Dict[str, Any]] = []
@@ -828,7 +766,7 @@ def run_pilot_preflight_diagnostics(
     lat_ms = float(stats.get("latency_ms") or 0.0)
     fps_val = float(stats.get("fps") or 0.0)
     backend = str(stats.get("infer_backend") or "-")
-    ai_ok = bool(stats.get("model_loaded")) and (lat_ms <= 120.0 or lat_ms == 0.0)
+    ai_ok = bool(stats.get("model_loaded")) and (lat_ms <= 120.0 or lat_ms == 0.0) and not stats.get("too_slow")
     checks.append({
         "id": "ai_speed",
         "title": "AI Motor Hızı & Donanım",
@@ -837,30 +775,58 @@ def run_pilot_preflight_diagnostics(
     })
     if lat_ms > 120.0:
         recommendations.append("AI gecikmesi yüksek (>120 ms) — çoklu kamerada NVR Sub-Stream (640x360) kullanın.")
+    if stats.get("too_slow"):
+        recommendations.append("Bilgisayar yetişemiyor: el cebe iki bakış arasında girebilir. Ağır programları kapatın ya da kamera sayısını azaltın.")
+    ram_gb = float(profile_hardware().get("ram_gb") or 0.0)
+    roomy = ram_gb >= 13.0  # 16 GB, less what a graphics chip without memory of its own takes
+    checks.append({
+        "id": "memory",
+        "title": "Bellek",
+        "status": "ok" if roomy else "warn",
+        "detail": f"{ram_gb:.0f} GB" + ("" if roomy else " (önerilen 16 GB)"),
+    })
+    if not roomy:
+        recommendations.append("Belleği 16 GB'a çıkarın: bellek dolunca program saniyede daha az bakar ve hırsızlık kaçabilir.")
 
-    # 3) Cloud VLM Hub Connectivity
+    # 2b) Camera trial: ten products hidden in front of every camera (`camera_trial`)
+    trials = getattr(detector, "camera_trials", None)
+    tried = trials.results() if trials is not None else {}
+    names = [c["camera_name"] for c in camera_reports]
+    poor = [n for n in names if n in tried and not tried[n]["enough"]]
+    checks.append({
+        "id": "camera_trial",
+        "title": "Kamera Denemesi",
+        "status": "fail" if poor else ("ok" if names and all(n in tried for n in names) else "warn"),
+        "detail": ", ".join(f"{n}: " + (f"{tried[n]['caught']}/{TRIES}" if n in tried else "denenmedi") for n in names) or "Kamera yok",
+    })
+    if poor:
+        recommendations.append(f"{', '.join(poor)}: az görüyor. Kamerayı elleri ve cepleri gören bir yere alıp denemeyi yineleyin.")
+    elif any(n not in tried for n in names):
+        recommendations.append("Sistem durumu → Kamera denemesi: her kameranın önünde 10 kez bir ürün saklayıp kaçının görüldüğüne bakın.")
+
+    # 3) The second check on the internet: the shop decides whether pictures go there
     vlm_status = "warn"
     vlm_detail = "Kontrol edilmedi"
-    if check_network and bool(config.get("vlm_check_enabled", True)):
+    if not config.get("vlm_check_enabled"):
+        vlm_status = "ok"
+        vlm_detail = "Kapalı (mağazanın tercihi). Emin olunmayan uyarılar elenmeden gelir."
+    elif check_network:
         t0 = time.perf_counter()
         try:
             with urllib.request.urlopen(vlm_health_url, timeout=3.5) as resp:
                 ms = round((time.perf_counter() - t0) * 1000.0, 0)
                 body = json.loads(resp.read().decode("utf-8", "ignore"))
-                if resp.status == 200 and body.get("vlm_ready"):
-                    vlm_status = "ok"
-                    vlm_detail = f"VDS Bulut AI hazır ({int(ms)} ms, bugün {body.get('vlm_calls_today', 0)} kontrol)"
-                else:
-                    vlm_status = "warn"
-                    vlm_detail = f"Hub yanıtladı ama VLM hazır değil ({int(ms)} ms)"
+            if resp.status == 200 and body.get("vlm_ready"):
+                vlm_status = "ok"
+                vlm_detail = f"Hazır ({int(ms)} ms, bugün {int(stats.get('vlm_calls_today') or 0)} soru soruldu)"
+                if not HUB.is_safe(vlm_health_url):
+                    vlm_detail += ". Merkez sunucu güncellenene kadar resimler şifreli yedek adresten gidiyor"
+            else:
+                vlm_detail = f"Merkez sunucu yanıt verdi ama ikinci kontrol hazır değil ({int(ms)} ms)"
         except Exception as exc:
-            vlm_status = "warn"
-            vlm_detail = f"VDS erişilemedi ({str(exc)[:60]}) — yedek Vercel/yerel mod devrede"
-            recommendations.append("Mağaza internet bağlantısını kontrol edin (Bulut AI yedek moda düştü).")
-    elif not bool(config.get("vlm_check_enabled", True)):
-        vlm_status = "warn"
-        vlm_detail = "Bulut AI doğrulama kapalı"
-    checks.append({"id": "cloud_vlm", "title": "Bulut AI (Gemini) Doğrulama", "status": vlm_status, "detail": vlm_detail})
+            vlm_detail = f"Merkez sunucuya ulaşılamadı ({str(exc)[:60]}); yedek adres kullanılıyor"
+            recommendations.append("Mağazanın internet bağlantısını kontrol edin.")
+    checks.append({"id": "cloud_vlm", "title": "İkinci kontrol (internetteki yapay zekâ)", "status": vlm_status, "detail": vlm_detail})
 
     # 4) Telegram Patron & Staff Role Routing
     tok = str(config.get("telegram_bot_token") or "").strip()
@@ -880,19 +846,19 @@ def run_pilot_preflight_diagnostics(
     if not tg_ok:
         recommendations.append("Ayarlar → Telegram bölümünden Bot Token ve Chat ID girip Test Gönder'e basın.")
 
-    # 5) KVKK Privacy & Retention Compliance
+    # 5) Privacy: hidden heads and automatic deletion
     kvkk_blur = bool(config.get("kvkk_blur_faces", True))
-    face_off = not bool(config.get("save_face_crops", False))
     ret_h = int(config.get("retention_hours", 48) or 48)
-    kvkk_ok = kvkk_blur and face_off and (24 <= ret_h <= 72)
+    kept_days = int(config.get("confirmed_retention_days", 180) or 180)
+    kvkk_ok = kvkk_blur and ret_h <= 72
     checks.append({
         "id": "kvkk",
-        "title": "KVKK Gizlilik & Otomatik Silme",
+        "title": "Gizlilik ve otomatik silme",
         "status": "ok" if kvkk_ok else "warn",
-        "detail": f"Yüz sansür={'Açık' if kvkk_blur else 'Kapalı'} | Yüz kaydı={'Kapalı' if face_off else 'AÇIK'} | Saklama={ret_h}s",
+        "detail": f"Başları kapatma {'açık' if kvkk_blur else 'KAPALI'} | Kayıtlar {ret_h} saat, doğrulananlar {kept_days} gün sonra silinir",
     })
     if not kvkk_ok:
-        recommendations.append("KVKK için yüz bulanıklaştırmayı açık, yüz kırpma kaydını kapalı ve saklamayı 48 saat tutun.")
+        recommendations.append("Ayarlar: başları kapatmayı açık, saklama süresini 48 saat tutun. Kayıtları gereğinden uzun saklamayın.")
 
     # 6) Staff Uniform & Basket Filters
     su_en = bool(config.get("staff_uniform_enabled", False))
@@ -922,16 +888,17 @@ def run_pilot_preflight_diagnostics(
 
 
 # ---------------------------------------------------------------------------
-# 7. KVKK-Safe Same-Day Repeat Clothing Memory (RAM-only, Midnight Wipe)
+# 6. KVKK-Safe Same-Day Repeat Clothing Memory (RAM-only, Midnight Wipe)
 # ---------------------------------------------------------------------------
 
 class RepeatIncidentClothingMemory:
-    """Tracks upper-torso clothing HSV histograms of same-day confirmed alarms strictly in RAM.
+    """Tracks upper-torso clothing HSV histograms of same-day alarms strictly in RAM.
 
     KVKK guarantees:
       - ZERO face/biometric data (crops strictly below head/neck via `extract_torso_hsv_signature`).
       - Never persisted to disk; automatically wiped on calendar date rollover (00:00).
-      - Detects a repeat shoplifter returning to another aisle within 25s..6h on the same day.
+      - Forgotten as soon as somebody says that the alarm was wrong, or deletes it.
+      - Notices when somebody in similar clothes had an alarm 25s..6h earlier on the same day.
     """
 
     def __init__(self, min_sim: float = 0.88, min_gap_sec: float = 25.0, max_gap_sec: float = 6 * 3600.0) -> None:
@@ -954,6 +921,7 @@ class RepeatIncidentClothingMemory:
         bbox: BBox,
         camera_name: str,
         now: float,
+        alert_id: str = "",
     ) -> Dict[str, Any]:
         """Match upper-torso clothing against earlier same-day alarms and record this incident."""
         sig = extract_torso_hsv_signature(frame, bbox)
@@ -980,6 +948,7 @@ class RepeatIncidentClothingMemory:
                 rec["count"] = int(rec["count"]) + 1
                 rec["last_ts"] = float(now)
                 rec["camera"] = cam
+                rec["alerts"].append(alert_id)
                 # Blend normalized histogram slightly for lighting robustness
                 blended = 0.7 * rec["hist"] + 0.3 * hist
                 n = float(np.linalg.norm(blended))
@@ -992,10 +961,18 @@ class RepeatIncidentClothingMemory:
                     "elapsed_min": elapsed_min,
                     "similarity": round(best_sim, 3),
                 }
-            self._entries.append({"hist": hist, "camera": cam, "last_ts": float(now), "count": 1})
+            self._entries.append({"hist": hist, "camera": cam, "last_ts": float(now), "count": 1, "alerts": [alert_id]})
             if len(self._entries) > 64:
                 self._entries = self._entries[-64:]
             return {"matched": False, "repeat_count": 1, "last_camera": "", "elapsed_min": 0}
+
+    def forget(self, alert_id: str) -> None:
+        with self._lock:
+            for rec in self._entries:
+                if alert_id in rec["alerts"]:
+                    rec["alerts"].remove(alert_id)
+                    rec["count"] = int(rec["count"]) - 1
+            self._entries = [rec for rec in self._entries if rec["alerts"]]
 
 
 # ---------------------------------------------------------------------------

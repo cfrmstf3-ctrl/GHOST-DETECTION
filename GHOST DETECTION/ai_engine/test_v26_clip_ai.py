@@ -4,6 +4,7 @@ Whatever goes wrong with it, an alert is late at most, never lost."""
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from clip_ai import (
 from detector import CONFIRMED_NOTE, ShopliftingDetector
 from detector_models import DetectorConfig, PersonTrackState
 from evidence_pipeline import build_signal_timeline
+from overlay_renderer import readable
 from test_v25_own_items import AWAY, BODY, E, H, X, _alert, _detector, _somebody
 
 ENGINE = Path(__file__).resolve().parent
@@ -689,7 +691,7 @@ def test_the_staff_reads_that_the_clip_was_checked():
                     np.zeros((120, 160, 3), np.uint8), (20, 10, 60, 100), 0.8, "Urun bedene alindi.", 1, camera=check.camera, at=check.at,
                     before=check.before, after=check.after, check=check,
                 )
-                assert event["reason"] == "Urun bedene alindi." + (CONFIRMED_NOTE if told else "")
+                assert event["reason"] == "Urun bedene alindi." + (readable(CONFIRMED_NOTE) if told else "")
                 (line,) = [e for e in event["signal_timeline"] if e["key"] == "clip_ai"]
                 assert abs(line["score"] - 100.0 / (1.0 + np.exp(-score))) < 0.1
                 since = [ts for ts, _ in jobs[-1]["get_post_frames"](check.at)]
@@ -701,7 +703,8 @@ def test_the_staff_reads_that_the_clip_was_checked():
             det.event_bus.close()
     assert not [e for e in build_signal_timeline(0.8, "x") if e["key"] == "clip_ai"]
     script = (ENGINE / "web_ui" / "app.js").read_text(encoding="utf-8")
-    assert "klibi izledi ve dogruladi" in script and "klibi izledi ve dogruladi" in CONFIRMED_NOTE
+    known = "klibi izledi ve do[gğ]rulad[iı]"  # also what older versions have written
+    assert f"/{known}/" in script and re.search(known, CONFIRMED_NOTE) and re.search(known, readable(CONFIRMED_NOTE))
 
 
 if __name__ == "__main__":

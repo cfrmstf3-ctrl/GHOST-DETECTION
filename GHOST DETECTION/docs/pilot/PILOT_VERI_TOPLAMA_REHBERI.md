@@ -8,7 +8,7 @@ Amaç, mağazanın **kendi kamerasından** model eğitimine yetecek etiketli ver
    - [PILOT_PROTOKOLU.md](PILOT_PROTOKOLU.md)
    - [PILOT_KVKK_EK_AYDINLATMA.md](PILOT_KVKK_EK_AYDINLATMA.md) asıldı ve çalışan tutanağı imzalandı.
 2. Yazılımı kur. Kurulum sihirbazında kameraları ekle. Raf/bölge çizimi isteğe bağlıdır, ama kasa ve çıkış bölgesini çizmek yanlış alarmı azaltır.
-3. **Ayarlar → KVKK yüz bulanıklaştırma** açık kalsın (varsayılan).
+3. *Ayarlar → Gizlilik* bölümünde baş kapatma açık kalsın (varsayılan). Eğitim paketi alınacaksa **Eğitim için kopya sakla** seçeneğini mağaza sahibi açar; kapalıyken paket boş gelir.
 4. Her kameranın akışının en az **15 FPS**, tercihen **25 FPS** olduğunu kontrol et. Panelde kamera FPS'i görünür, düşük FPS el hareketini bulanıklaştırır.
 5. Kameraların açısını not al: yükseklik, rafa uzaklık. Elleri ve rafları gören kameralar en değerli verilerdir.
 6. Personele 10 dakikalık kısa bir eğitim ver: [../PERSONEL_MUDAHALE_REHBERI.html](../PERSONEL_MUDAHALE_REHBERI.html) ve aşağıdaki 2. bölüm.
@@ -19,8 +19,8 @@ Her uyarıda, panelde veya Telegram'da **mutlaka bir düğmeye bas.**
 
 | Ne gördün? | Bas | Neden önemli |
 | --- | --- | --- |
-| Gerçekten ürün saklanıyor veya cebe/çantaya konuyor | **Onayla** | Gerçek hırsızlık örneği |
-| Normal hareket (telefon, cüzdan, ürüne bakma, sepete koyma) | **Yanlış alarm**, sebebi de seç | Yanlış alarmı azaltmanın tek yolu |
+| Gerçekten ürün saklanıyor veya cebe/çantaya konuyor | **Doğru** | Gerçek hırsızlık örneği |
+| Normal hareket (telefon, cüzdan, ürüne bakma, sepete koyma) | **Yanlış**, sebebi de seç | Yanlış alarmı azaltmanın tek yolu |
 | Emin değilim | Hiçbir şey basma | Belirsiz örnek eğitimi bozar |
 
 **Sistem bir hırsızlığı kaçırdıysa:** panelde *Kaçırılan olay bildir*'e kamera adını ve yaklaşık saati yaz. Bunlar en değerli örneklerdir.
@@ -33,7 +33,7 @@ Her uyarıda, panelde veya Telegram'da **mutlaka bir düğmeye bas.**
 - Mağaza kapalıyken veya sakin saatte çek.
 - Hedef: **her kamera için en az 30 hırsızlık + 30 "hırsızlığa benzeyen normal" hareket.**
 
-**Hırsızlık hareketleri (etiket: Onayla):**
+**Hırsızlık hareketleri (etiket: Doğru):**
 - ürünü raftan alıp ceket cebine / pantolon cebine / çantaya / koltuk altına / kıyafetin içine koymak;
 - iki kişi: biri dikkat dağıtırken diğerinin saklaması;
 - ürünü sepette tutup sonra çantaya aktarmak.
@@ -53,7 +53,7 @@ Her uyarıda, panelde veya Telegram'da **mutlaka bir düğmeye bas.**
 **Doğal görünmesi için:** her senaryoda kişi 10–20 saniye normal alışveriş yapsın, hareketi yapsın, sonra 5–10 saniye yürümeye devam etsin.
 
 **Etiketleme:**
-- Uyarı gelirse: Onayla veya Yanlış.
+- Uyarı gelirse: Doğru veya Yanlış.
 - Uyarı gelmezse: hırsızlık senaryolarını *Kaçırılan olay* olarak saatini yazarak bildir.
 
 Çekimleri bir kâğıda tablo hâlinde de not et: saat, kamera, kişi, senaryo, hırsızlık mı/normal mi. Kaçırılan olayları bulmak için bu liste şart.
@@ -64,7 +64,7 @@ Her uyarıda, panelde veya Telegram'da **mutlaka bir düğmeye bas.**
 2. Paketi şifreli USB bellekle elden teslim et. E-postayla veya herkese açık bulut bağlantısıyla gönderme.
 3. Geliştirici, paketi şifreli diskte saklar ve bir teslim tutanağı tutar: tarih, olay sayısı, kimden alındığı.
 
-> **Not:** paketteki klip ve tam karelerde yüzler bulanıklaştırılmamış olabilir (yalnızca yüz kırpıntıları hariç tutulur). Paketi bu yüzden kişisel veri gibi koru.
+> **Not:** kliplerde ve resimlerde başlar kapatılır, ama arada bir yüz açık kalabilir. Paketi bu yüzden kişisel veri gibi koru.
 
 ## 5. Ne Kadar Veri Yeter?
 

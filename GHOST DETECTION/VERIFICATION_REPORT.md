@@ -1,4 +1,4 @@
-# Ghost Detection Pro v2.3.0 — Ölçülebilir Doğrulama ve Kanıt Raporu
+# Ghost Detection Pro v2.5.0 — Ölçülebilir Doğrulama ve Kanıt Raporu
 
 Bu belge, `README.md` içinde yer alan doğruluk, gecikme, KVKK saklama-silme ve kararlılık iddialarını **gerçek ölçümlere ve çalıştırılabilir test komutlarına** dayandırır. Hiçbir metrik tahmin veya şişirme değildir.
 
@@ -118,7 +118,7 @@ Kullanıcının bildirimi: ilk cebe koyma yakalanıyor, hemen ardından yapılan
 
 - **Telefon, sahibini 4 sn görünmez yapıyordu.** Ürün modeli kişinin çevresinde `0,18` puanla bile telefona benzer bir kutu bulunca o kişi 4 sn hiç izlenmiyordu. Kullanıcı denemeyi telefonla yapıyordu: telefon tanınırsa hareket kaçıyor, tanınmazsa yakalanıyordu. Artık telefon yalnız kullanılırken (elde, ön kol yukarıda, puan en az `0,25`) hareket ipuçlarını susturur ve el izlenmeye devam eder (`phone_in_use`). Aşağıda taşınıp cebe konan telefon başka bir ürün gibi izlenir.
 - **Bekleme süreleri sonraki hareketi örtüyordu.** Bir uyarıdan sonra aynı kişi için dakikaya varan sessizlik vardı. Artık her hareket ayrı bir olaydır: iki cebe koyma arasında en az 3 sn, diğer belirtilerde en az 5 sn (`InsertionTracker.known`, `ActWatch`).
-- **Kesin olmayan olaylar Telegram'a gitmiyordu.** Kullanıcının yakalanan denemeleri "şüpheli" düzeyindeydi, yani yalnız panele düşüyordu. Artık açık gelen `notify_suspects` ayarıyla hepsi videosuyla gider: kesin olmayan 🟡, kesin alarm 🚨. `NoteBudget` bir kameradan art arda en çok 30 🟡 olay gönderir, sonra 2 dakikada bir; 🚨 alarmlar bu sınıra girmez. Bağlantı koparsa gönderim 3 ve 12 sn sonra yeniden denenir.
+- **Kesin olmayan olaylar Telegram'a gitmiyordu.** Kullanıcının yakalanan denemeleri "şüpheli" düzeyindeydi, yani yalnız panele düşüyordu. Artık açık gelen `notify_suspects` ayarıyla hepsi videosuyla gider: kesin olmayan 🟡, kesin alarm 🚨. (28 Aralık'ta kapatıldı; 30 Aralık'tan beri yine açık gelir, ama 🟡 olaylar yalnız mağaza sahibine ve sessiz gider.) `NoteBudget` bir kameradan art arda en çok 30 🟡 olay gönderir, sonra 2 dakikada bir; 🚨 alarmlar bu sınıra girmez. Bağlantı koparsa gönderim 3 ve 12 sn sonra yeniden denenir.
 - **Boş el ve şişe.** Kırpıntı modeli kameranın önünde boş el sallamaya, şişeden içmeye ve kablo toplamaya `0,73–0,76` veriyordu. Yalnız bu modele dayanan not artık elin cep, mont ya da çantada gerçekten kalmasını ister (`hand_there`). Eller görünüyor ve son 3 sn içinde hiçbiri içeri girmemişse hareket ipuçları susar (`hands_free`).
 
 **Aynı hareket art arda** (saniyede 5 bakış, yakalanan tur / toplam tur)
@@ -282,7 +282,7 @@ Kullanıcı yanlış uyarıların çok fazla olduğunu bildirdi. Masa kamerasın
 
 - **Ayarlar** bölümü: kameralar, uyarılar, Telegram, Google hesabı, mağaza adı, lisans, görüntü ve kayıt. Her değişiklik hemen kaydedilir.
 - **Programı kapat:** izleme durur, kamera serbest kalır, hizmet motoru yeniden başlatmaz (çıkış kodu 64). Masaüstündeki simge yeniden açar. Başka bilgisayardan ya da telefondan kapatılamaz.
-- **Reklam** her mağazada, üyelerde de görünür, kendiliğinden yüklenir ve kapatılamaz. Reklam engellenirse "Programı çalıştırmak için reklam engelleyiciyi kapatın" yazısı bütün pencereyi kaplar. 10 saniye sonra yazı bir kenara alınabilir ama alttaki uyarı kalır: mağaza kendi kameralarını göremez duruma düşmemelidir. Pencere reklamın sığmayacağı kadar daraltılırsa çubuk yine kalır ve pencereyi genişletmeyi ister.
+- **Reklam** (30 Aralık 2026'da değişti: artık önce izin sorulur, reddedilince çubuk boş kalır, pencereyi kaplayan yazı kalktı) her mağazada, üyelerde de görünür, kendiliğinden yüklenir ve kapatılamaz. Reklam engellenirse "Programı çalıştırmak için reklam engelleyiciyi kapatın" yazısı bütün pencereyi kaplar. 10 saniye sonra yazı bir kenara alınabilir ama alttaki uyarı kalır: mağaza kendi kameralarını göremez duruma düşmemelidir. Pencere reklamın sığmayacağı kadar daraltılırsa çubuk yine kalır ve pencereyi genişletmeyi ister.
 - **Video reklam** (`docs/ad-video.html`): afişin yanında sessiz oynar, biri bitince 0,3 sn içinde sonraki başlar. Reklam ağının verdiği video adresi `docs/ads.json` dosyasına yazılınca açılır; yeni kurulum gerekmez. Ağda video yoksa ya da pencere 1180 pikselden darsa yalnız afiş görünür. Pencere gizliyken ve panele 10 dakika dokunulmadıysa bekler: boş odaya oynayan reklam geçersiz sayılır ve hesabı kapattırabilir. Google'ın deneme reklamıyla 200 saniyede 20 video hatasız oynadı. Adsterra'nın kendi video adresiyle denenmedi.
 - **Google ile giriş** üst çubukta ve ayarlardadır.
 
@@ -376,6 +376,68 @@ Denenip bırakılanlar: yalnız cebe giren ele bakmak (28 videoda tek uyarı sus
 
 **Denenmeyenler:** kullanıcının webcam'iyle canlı deneme, gerçek Telegram gönderimi ve gerçek gece görüşlü kamera.
 
+### Kaçan hırsızlıklar, sarı notlar, ikinci kontrol ve tespit sınavı (2026-12-30, `v2.5.0`)
+
+28 Aralık'taki hızlandırma, masa kamerasındaki 12 hırsızlık kaydında yakalananı 12'den 6'ya indirmişti. Testlerin hepsi geçtiği için fark edilmemişti: hiçbiri gerçek görüntüde hırsızlığın yakalanıp yakalanmadığına bakmıyordu.
+
+**Bulunanlar ve yapılanlar**
+
+- **Seyrek bakan hırsızlık modeli:** `shoplifting_model` bakılan anların `%85`'i yerine `%29`'unda çalışıyor, kişi "kendi eşyası" sayılınca tamamen kapanıyordu. Şimdi yine `%86` (`crop_look_due`).
+- **Hızlı INT8 ağları** 24 hırsızlığın 22'sini, öncekiler 24'ünü yakaladı. Artık kapalı gelir (`GHOST_ENABLE_INT8=1` açar).
+- **Her kameraya saniyede 5 bakış** (`look_due`, `looked`): saniyede 12 resim veren kameraya 4, 6 resim verene 3 kez bakılıyordu; birden çok kamerada en çok 3,3 kez.
+- **Kasa bölgesi çizili kamera:** biri kasada 4 sn durunca o kameranın her resminde hata oluşuyor, orada kimse incelenmiyordu (28 Aralık'tan beri).
+- **Kamera ayarı değişince ya da lisans yenilenince** program yeniden başlatılana kadar video, Telegram mesajı ve Gemini sorusu çıkmıyordu.
+- **Birden çok kamerada** düşen kişi hiç tanınmıyordu. İki kamera sırayla incelenince uzaktaki kişilere yakından bakış hep aynı kameraya düşüyordu (kare sayacı ortaktı; şimdi her kameranınki ayrı). Bir kameradaki uyarı, öbür kameranın canlı görüntüsünde aynı numaralı başka birini işaretliyordu. Aynı adı taşıyan iki kamera (biri silinip yenisi eklenince olabiliyordu) tek kamera sanılıyor, kişileri, bölgeleri ve gizlilik maskeleri karışıyordu; ikincinin adına artık "(2)" eklenir.
+- **El cepte kalıyor (`hand_stays`):** el en az 3 sn cepte ya da çantada kalır ve iki model hırsızlığa yakın durursa sarı not çıkar. Eşyanın kişinin kendisinin olup olmadığına iskelet değil, el okuyucusu karar verir.
+- **Eşya saklandıktan sonra gelen uyarı:** uyarı, eşya cebe girdikten 3 sn sonra gelebilir. El okuyucusu yalnız son 2 sn'ye baktığı için bir hırsızlığı her oynatmada "eli boş" diye susturuyordu. Şimdi elde son 4 sn içinde açıkça eşya görüldüyse el boş sayılmaz (`RUN_SEC`).
+- **Aynı cebe dönen eşya:** çıktığı yerden bir ön kol boyuna kadar uzakta kaybolursa kişinin kendisinin sayılır (`BACK`; önceden beşte dördü).
+- **El okuyucusu** aynı resme, yanında hangi resimlerin okunduğuna göre farklı cevap veriyordu (fark `0,14`'e kadar). Artık her el tek başına okunur, karar bilgisayarın hızına bağlı değildir. Bir eli belirsiz olan kişiye artık "eli boş" denmez.
+- **Sarı notlar telefona da gelir:** sessiz mesaj olarak, yalnız yetkili kişiye. Yeme içme artık telefonu çaldırmaz.
+- **İkinci kontrol (Gemini):** cevap geldiğinde olay başına ortalama soru `3,1–3,5`'ten `2,1`'e indi. Cevap gelmezse güçlü olay sarı not olarak kalır.
+- **Yüzler:** ikinci kontrole giden resimlerde yüz yerine bütün baş kapatılır. Yüzü bulunabilen 322 resmin 295'inde eski bant yüzü tam örtmüyordu; bakılan kayıtlarda yeni kapatmadan sonra görünen yüz kalmadı.
+
+**Tespit sınavı** (`scripts/theft_exam.py`, kurulum dosyasından önce kendiliğinden çalışır; Gemini cevap vermez, video yapay zekâsı kapalıdır). Hırsızlıklar ve kendi eşyaları ikişer kez oynatılır; ikincisinde bakışlar 0,1 sn kaydırılır, uzaktaki kişilere yakından bakış da öteki karelere düşer. Aynı kayıt her oynatmada aynı sonucu verir. 31 Aralık'a kadar öyle değildi: kare sayacı kayıttan kayda sürdüğü için bir hırsızlık bir sınavda yakalanıyor, ötekinde kaçıyordu.
+
+| Kayıtlar | Oynatma | Uyarı | Kesin alarm |
+|---|---:|---:|---:|
+| Masa kamerası, 14 hırsızlık | 28 | 28 | 3 |
+| Mağaza, 12 hırsızlık (herkese açık) | 24 | 24 | 20 |
+| Kendi eşyasını geri koyan 4 kayıt (sessiz kalmalı) | 8 | 2 | 0 |
+| Olağan 44 kayıt (sessiz kalmalı) | 44 | 12 | 1 |
+
+İlk tam sınavda 52 hırsızlık oynatmasının 3'ü kaçmıştı (`4cc909c6` bir, `1b68fd09` iki kez). Üçü de üstteki üç kuralla düzeldi: `hand_stays` artık iskeletin "kendi eşyası" tahminini beklemiyor, elde eşya 4 sn hatırlanıyor.
+
+Aynı masa kayıtları sınavdan ayrı olarak beş bakış düzeninde de oynatıldı (+0, +0,06, +0,10, +0,13 sn ve saniyede 4 bakış; video yapay zekâsının önceden alınmış cevaplarıyla, son iki kural değişikliğinden önceki kodla): 70 hırsızlık oynatmasının 69'unda uyarı geldi, kaçan `4cc909c6` +0,10 sınavda son kodla yakalandı. Kendi eşyası son kodla 20 oynatmanın 20'sinde sessiz kaldı; video yapay zekâsı kapalıyken üstteki tablodaki kadar uyarı verir.
+
+31 Aralık'ta yakından bakışın düştüğü kareler tersine çevrilip masa kayıtları son kodla bir kez daha oynatıldı: 28 hırsızlık oynatmasının 28'inde uyarı geldi, kendi eşyası 8 oynatmanın 2'sinde sarı not verdi.
+
+**Bilinen sınırlar**
+
+- Sınır değerleri bu kayıtlara bakılarak seçildi; sonuçlar bağımsız bir ölçüm değildir. Yeni bir mağazada ve kamera açısında daha az yakalanabilir. Bu yüzden kurulumda her kameranın önünde 10 saklama denenir (Sistem durumu → Kamera denemesi).
+- Masa kamerasındaki uyarıların çoğu sarı nottur: personel videoya bakıp karar verir.
+- Canlı kamerada hangi anlara bakıldığı şansa bağlıdır ve sonuç buna göre değişir; sınav yalnız iki bakış düzenini dener. Kendi eşyası her bakış düzeninde sessiz kalmaz: iki elden biri kısa süre görünürse ya da belirsizse program yine sarı not verir. Bu sınır gevşetilmedi, çünkü o zaman kayıtlardaki hırsızlıklar da susuyor.
+- Kişinin hemen önündeki masadan alınıp görüntüde aynı yerde (bir ön kol boyundan yakında) kaybolan eşya, kendi eşyası sanılabilir.
+- Mağaza hırsızlıkları herkese açık bir kümedendir ve modellerin eğitiminde de kullanıldı: o satır bağımsız bir sonuç değildir.
+- İkinci kontrole izin verilmezse biraz daha az uyarı kesin alarm olur: 30 Aralık ölçümünde aynı 52 hırsızlık oynatmasının 23'ü yerine 20'si.
+
+**Testler (31 Aralık):** motorun 396 testinden 395'i, merkez sunucunun 27 testinin hepsi geçti. Geçmeyen, iki kameralı hız testidir: oyun açık ve belleği dolu bilgisayarda kamera başına saniyede 9,4–10,7 kare verdi, sınır 10. Aynı saatte sırayla ölçülen önceki günün motoru 6,8–12,5 verdi, yani yavaşlatan yeni kod değil. Boş bilgisayarda (30 Aralık) tek kamerada saniyede 17,0 analiz (sınır 8) ve 33,9 kare canlı görüntü ölçüldü.
+
+### Kişi kameradan uzaktayken (2026-12-30, `v2.5.0`)
+
+Sınavdaki kişilerin hepsi kameraya yakındır. Uzaklık ayrı ölçüldü; Gemini cevap vermedi, video yapay zekâsı kapalıydı.
+
+| Görüntü | Sonuç |
+|---|---|
+| Tavan kamerası (704×576), 28 hırsızlık | 24'ünde uyarı (19 kesin); kalan 4'ü yalnız Gemini'ye soruldu |
+| Aynı kamerada kişinin boyu, resmin yüksekliğine göre | `%25`'ten kısa 4/4, `%25–30` 10/12, `%30–40` 6/7, `%40`'tan uzun 4/5 |
+| Sınavın 6 mağaza hırsızlığı 2 kat küçültülünce (boy `%31–38`) | 5'inde uyarı (2 kesin) |
+| 3 kat küçültülünce (boy `%20–26`) | 6'sında uyarı (2 kesin) |
+| Modellerin hiç görmediği altı mağaza kamerası (320×240), 11 hırsızlık | 10'unda uyarı (8 kesin) |
+
+- İlk dört satırdaki kayıtlar modellerin eğitiminde de kullanıldı. Bağımsız olan yalnız son satırdır.
+- Altı yeni kamerada hırsızlık dışında da çok uyarı geldi: 480 saniyede 18 sarı not ve 22 kesin alarm. Uzak ve küçük görüntüde ikinci kontrolün açık olması bu yüzden önemlidir.
+- Boyu resmin `%20`'sinden kısa kişi bulunamıyor. Kamera kişiyi en az resmin üçte biri kadar göstermelidir.
+
 ---
 
 ## 2. Çıkarım Hızı ve Gecikme Ölçümleri
@@ -384,8 +446,8 @@ Otomatik test (`ai_engine/test_v21_fast_rule.py`, saniyede 35 görüntü veren s
 
 | Metrik | Hedef | Ölçülen (CPU, OpenVINO 320px) |
 | --- | ---: | ---: |
-| Canlı Önizleme FPS | `>= 15 FPS` | **34,3 FPS** (gelen görüntülerin hepsi) |
-| Yapay Zekâ Analiz FPS | `>= 8 FPS` | **17,1 FPS** (testte sınır kaldırılır; program kamera başına 5 kez bakar) |
+| Canlı Önizleme FPS | `>= 15 FPS` | **33,9 FPS** (gelen görüntülerin hepsi) |
+| Yapay Zekâ Analiz FPS | `>= 8 FPS` | **17,0 FPS** (testte sınır kaldırılır; program kamera başına 5 kez bakar) |
 | Tek Ağ Çıkarım Gecikmesi | `< 120 ms` | **19–26 ms** |
 | C++17 AVX2 IoU 40×40 (`ghost_native_core.dll`) | Python'dan hızlı | **0,031 ms** (Python'a göre ~98× hızlı) |
 | ZeroMQ Yerel Olay İletimi | `< 2 ms` | **0,36 ms** |
@@ -394,13 +456,34 @@ Otomatik test (`ai_engine/test_v21_fast_rule.py`, saniyede 35 görüntü veren s
 
 ## 3. KVKK Veri Saklama, Gizlilik ve Silme Doğrulaması
 
-| Kontrol | Doğrulama Yöntemi | Doğrulanan Sonuç |
-| --- | --- | --- |
-| Yüz yakın çekimi varsayılan KAPALI | `test_v21_product.py::test_kvkk_face_crop_default_off_and_feedback_audit` | `save_face_crops=False` iken **0 adet `face_*.jpg`** üretilir; yalnızca gövde JPEG yazılır |
-| RTSP / Telegram / Tünel şifrelerinin şifrelenmesi | `test_v21_product.py::test_dpapi_roundtrip_and_redaction` | Windows DPAPI (`CryptProtectData`); diskteki `settings.json` ve `engine.log` içinde düz metin şifre yok |
-| Otomatik rutin klip temizliği (`retention_hours`) | `windows_acceptance_check.py` + `ops_scheduler.py` | Süresi dolan korumasız klipler silinir; `confirmed` / `keep_evidence` işaretli kanıtlar korunur |
-| Çoklu mağaza yönetiminde video gizliliği | `test_v23_platform.py::test_fleet_health_and_video_lab` | Merkezi filo yalnızca metin tabanlı sağlık/ayar taşır (`video_transport == "local_only"`) |
-| Personel karar denetim izi (Audit Log) | `test_v23_platform.py::test_rbac_auth_and_audit_log` | Her vaka onayı, yanlış alarm, ayar ve lisans işlemi SQLite `rbac_audit.db` + `alerts.db` içine kullanıcı + rol + UTC zamanla yazılır |
+2026-12-30 ve 31'de (`v2.5.0`) baştan geçirildi. Dosya adı verilmeyen satırların testi `ai_engine/test_v26_kvkk.py` içindedir. Korumalardan 16'sı denemek için tek tek bozuldu; testler 16'sını da fark etti.
+
+| Kontrol | Doğrulanan Sonuç |
+| --- | --- |
+| Kayıtlarda ve gönderilen resimlerde baş kapatma (`test_v26_private_pictures.py` de) | Herkesin başı videonun ilk karesinden son karesine kadar kapalıdır. Kapatma başarısız olursa video yazılmaz |
+| Yüz yakın çekimi (`test_v21_product.py`) | Hiç üretilmez |
+| Gizlilik maskesi | Çizilen alan canlı görüntüde, kayıtta ve gönderilen her resimde siyahtır; orada kimse izlenmez |
+| Saklama süresi | Onaylanmayan uyarı 2 gün, "Doğru" denen 180 gün (ikisi de ayarlanır), deneme videosu 24 saat, bildirilen kaçan hırsızlık 1 yıl. Elle "sakla" denen kanıt kendiliğinden silinmez |
+| Silme | Silinen uyarının videosu, resimleri, vaka kaydı, eğitim kopyası, sunucudaki kopyası ve veri tabanındaki artığı kalmaz |
+| Programı kaldırma | Kayıtların da silinip silinmeyeceği sorulur. "Hayır" denirse ya da kaldırma sessizse hiçbir şey silinmez (ayrı bir deneme kurulumunda denendi) |
+| Eğitim kopyaları | Yalnız sahibi açarsa tutulur, 90 gün sonra silinir. Eski sürümlerin bıraktıkları 30 gün sonra silinir |
+| İkinci kontrol (Google Gemini) | Sahibi "evet" demeden hiçbir resim gitmez; kimin ne zaman izin verdiği yazılır |
+| Telegram | İstenirse yalnız yazı gider, video gitmez |
+| E-posta uyarısı (`test_zone_rules.py`) | Yalnız yazı gider, resim mağazada kalır |
+| Reklam ağı | İzin verilmeden ona bağlanılmaz; sayfalar internetten hiçbir şey yüklemez |
+| Panele internetten erişim | Kapalıdır; güncelleme eski kurulumlarda da kapatır. Yalnız kendi Cloudflare tünelinin anahtarını giren mağazada açılır, o zaman da yolda kopya kalmaz (`Cache-Control: private`) |
+| Mağaza bilgisayarında açılan yabancı site | Paneli kendi adıyla isteyip içeri giremez (`403`), giriş çerezi alamaz |
+| Panel ve kasa girişi | Şifre açıkken girişsiz görüntü, uyarı ve ayar açılmaz (`401`); personel hesabı ayar değiştiremez, silemez, kanıt indiremez (`403`) |
+| Unutulan yönetici şifresi | Yalnız kayıt klasörüne yazabilen Windows yöneticisi sıfırlayabilir; işlem kaydına geçer |
+| Şifreler ve anahtarlar (`test_v21_product.py` de) | Kamera, Telegram, e-posta, tünel, lisans ve sunucu anahtarları `settings.json` içinde Windows ile şifrelidir (DPAPI); günlükte açık yazılmaz |
+| Yedekler | Parolayla şifrelidir; en çok 10 tane ve 30 gün tutulur |
+| Kayıt klasörü | Yalnız program ve Windows yöneticileri açabilir |
+| İşlem kaydı (`test_v23_platform.py` de) | Karar, silme, indirme, ayar ve video izleme; kullanıcı ve saatle, 2 yıl |
+| Merkez sunucuya giden hat (`test_v26_private_pictures.py`) | Şifrelidir; sunucu kendini kanıtlayamazsa ona resim gönderilmez, emirleri dinlenmez |
+| Merkez sunucudaki kayıtlar (`central_hub/test_hub.py`, `test_kur.py`) | AES-256-GCM ile şifrelidir; videolar en geç 30 günde silinir |
+| Çoklu mağaza yönetimi (`test_v23_platform.py`) | Yalnız sağlık ve ayar bilgisi taşınır (`video_transport == "local_only"`) |
+
+**Denenmeyenler:** kurulu Windows hizmetinin kayıt klasörünü kapatması (komut taklit edildi), sunucu kurulumunun gerçek bir Ubuntu'da çalışması (taklit bir sunucuda denendi), gerçek Telegram ve gerçek reklam ağı. Belgeleri (`docs/*.html`) bir hukukçu okumadı.
 
 ---
 
@@ -421,4 +504,12 @@ Tüm otomatik testler tek komutla çalıştırılır:
 | Temiz Windows dağıtımı, sentetik kamera bağlama, alarm üretimi, KVKK temizlik, yedek, düzgün kapatma & temiz kaldırma | **Tam Otomatik** (`release_acceptance_report.json`) | `scripts/windows_acceptance_check.py` | Gerçek Windows SCM (`sc.exe start GhostDetectionService`) hizmeti ve fiziksel USB/NVR RTSP kamerası kurulum sonrası saha kontrol listesiyle doğrulanır |
 | Cebe koyma anı, elin boş olup olmadığı, titreyen iskelet, akışın iskeleti taşıması, "ürün kayboldu", anında öğrenen Doğru/Yanlış kararı, H.264 klip, yalnız video gönderen Telegram, aynalama, bölge silme | **Tam Otomatik** (Telegram sahte sunucuyla) | `ai_engine/test_v24_live_feedback.py` | Gerçek kamera karşısında cebe koyma denemesi ve gerçek Telegram gönderimi |
 | Elde ne var (boş, eşya, görünmüyor, kumaş), eşya nereden geldi, kendi eşyasına ve boş ele sessizlik, şüphede uyarı, siyah-beyaz görüntü, okuma hatası | **Tam Otomatik** | `ai_engine/test_v25_own_items.py` | Gerçek kamera karşısında bir kendi eşyasıyla, bir de raftan alınan eşyayla deneme |
-| Mobil 4G/5G Uzaktan Erişim & Telegram Bildirimi | Yapılandırma, QR URL, Tunnel başlatma & API eşleştirme otomatik (Flutter uygulaması 2026-12-19'da kaldırıldı; bildirimler Telegram üzerinden) | `ai_engine/mobile_bridge.py`, `ai_engine/telegram_bot.py` | Gerçek telefonda 4G/5G üzerinden Telegram bildirimi ve canlı klip oynatma saha testi |
+| Hırsızlık modelinin bakış sıklığı, kasa bölgesi, çok kamera, olay başına tek soru, cevapsız kalan olay, sarı notun telefona gitmesi, yeme içme, kamera değişince sürme, sınavın kalma kuralı | **Tam Otomatik** (Gemini ve Telegram taklit edilir) | `ai_engine/test_v26_every_theft.py` | Gerçek mağazada kamera başına 10 saklama denemesi |
+| İkinci kontrole giden resimlerde baş kapatma, merkez sunucuya şifreli hat, sahte sunucuyu reddetme | **Tam Otomatik** | `ai_engine/test_v26_private_pictures.py`, `central_hub/test_hub.py` | Güncellenmiş gerçek sunucuyla bağlantı |
+| Gizlilik (KVKK): saklama süreleri, silme, baş kapatma, gizlilik maskesi, izinler, panel ve kasa şifresi, yedekler, ayar şifreleme, belgeler, lisans listesi; programın gerçek açılışıyla | **Tam Otomatik** | `ai_engine/test_v26_kvkk.py` | Kurulu Windows hizmetinin kayıt klasörünü kapatması |
+| Lisans iptali: imzalı cevap, sahte ya da yarım cevabın hiçbir şeyi değiştirmemesi, bir gün bekleme, iptalin geri alınması, başka lisans, sunucu panelindeki "İptal Et" düğmesi. Denemek için kod 15 yerinden tek tek bozuldu; testler 15'ini de fark etti | **Tam Otomatik** (site taklit edilir) | `ai_engine/test_v26_licence.py`, `odeme_testi/odeme.test.js` | Yayındaki site ve gerçek VDS ile iptal |
+| Yeni bilgisayarda açılma: Microsoft Visual C++ bileşeni eksikse ya da kurulumdakinden (14.44) eskiyse kurulum onu getirir, tamsa hiçbir şey yapmaz. Programın, Python paketlerinin ve klip yapay zekâsının 323 dosyasının istediği bütün işlevler bu sürümde var; ağlar ve klip yapay zekâsı onunla çalıştırıldı | **Tam Otomatik** (kurulum satırları ve sürüm), kurulum adımı küçük bir deneme kurulumuyla sekiz durumda denendi | `ai_engine/test_v23_platform.py` | Bileşenin hiç olmadığı gerçek bir Windows'ta kurulum |
+| Merkez sunucu: şifreli hat ve kayıt, 30 günlük silme, kurulum ve geri alma | **Tam Otomatik** (taklit sunucuda) | `central_hub/test_hub.py`, `central_hub/test_kur.py` | Gerçek VDS'te tek komutla kurulum |
+| Kamera denemesi sayfası (Sistem durumu) | **Tam Otomatik** | `ai_engine/test_v26_camera_trial.py` | Her kameranın önünde deneme yapmak |
+| Etiketli 74 kayıtla tespit sınavı: eskiden yakalanan bir hırsızlık kaçarsa kurulum dosyası üretilmez | **Otomatik**, kayıtlar bilgisayardaysa (`TESPIT-SINAVI`; depoda yoktur) | `scripts/theft_exam.py` | Yeni kamera açıları ve mağazalar |
+| Mobil 4G/5G Uzaktan Erişim & Telegram Bildirimi | Yapılandırma, QR URL, Tunnel başlatma & API eşleştirme otomatik (Flutter uygulaması 2026-12-19'da kaldırıldı; bildirimler Telegram üzerinden; tünel 2.5.0'dan beri yalnız kendi Cloudflare anahtarını giren mağazada açılır) | `ai_engine/mobile_bridge.py`, `ai_engine/telegram_bot.py` | Gerçek telefonda 4G/5G üzerinden Telegram bildirimi ve canlı klip oynatma saha testi |

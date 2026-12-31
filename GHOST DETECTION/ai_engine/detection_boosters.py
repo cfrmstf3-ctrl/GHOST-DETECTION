@@ -797,10 +797,14 @@ class _CheckoutMem:
     last_cashier_ts: float = -1e9
     cleared: bool = False
     walkout_fired_ts: float = -1e9
+    walkouts: int = 0  # how often in a row, without having left the exit
+    at_exit_ts: float = -1e9
 
 
 class WalkoutAndCheckoutMonitor:
     """Detects bold open-carry walk-outs (no concealment!) AND clears customers who paid at cashier."""
+
+    BACK_IN_SEC = 10.0  # so long away from the exit: the next time there is a new one
 
     def __init__(self, *, cashier_clear_sec: float = 4.0, min_hold_sec: float = 1.2, cooldown_sec: float = 15.0) -> None:
         self.cashier_clear_sec = float(cashier_clear_sec)
@@ -849,14 +853,21 @@ class WalkoutAndCheckoutMonitor:
             if m.cleared:
                 return None, True
 
+            at_exit = in_exit_zone or near_border
+            if at_exit:
+                if not 0.0 <= now - m.at_exit_ts <= self.BACK_IN_SEC:
+                    m.walkouts = 0
+                m.at_exit_ts = now
             if (
                 holding_item
                 and had_shelf_interaction
                 and hold_sec >= self.min_hold_sec
-                and (in_exit_zone or near_border)
-                and (now - m.walkout_fired_ts) >= self.cooldown_sec
+                and at_exit
+                # Who stays there is not on the way out: the cloud AI was asked about the same person every 15 s all evening
+                and (now - m.walkout_fired_ts) >= self.cooldown_sec * 4.0 ** min(3, max(0, m.walkouts - 1))
             ):
                 m.walkout_fired_ts = now
+                m.walkouts += 1
                 return (
                     WalkoutEvent(
                         track_id=int(track_id),

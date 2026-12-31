@@ -19,7 +19,7 @@ import numpy as np
 from active_learning import CameraQualityMonitor
 from alert_decision import ActWatch, EpisodeStateMachine, PersistentCue, SustainedScore
 from behavior_analyzer import PersonBehaviorTrack
-from body_intake_rule import BodyIntakeState, InsertionTracker, ShopCropRuleState
+from body_intake_rule import BodyIntakeState, InsertionTracker, OwnItemShield, ShopCropRuleState
 from camera_adapter import LegacyCameraAdapter
 from decision_engine import CustomerFSM, TemporalVoteTrack
 from fusion_engine import TrackSignalState
@@ -29,6 +29,7 @@ from last_look import LastLook
 from native_accel import OneEuroPoseFilter, greedy_track_assign
 from pipeline_utils import FramePreprocessor, LightweightBoxPropagator
 from safety_monitor import SafetyEventMonitor
+from smart_analytics import FallDetector, store_fall_detector
 
 KP_NOSE = 0
 KP_L_EYE = 1
@@ -102,14 +103,16 @@ class DetectorConfig:
     clip_post_seconds: int = 5
     clip_fps: int = 8
     alerts_dir: str = ""
-    save_face_crops: bool = False
+    retention_hours: float = 48.0  # pictures and videos of alerts nobody has confirmed (alert_store.py)
+    confirmed_retention_days: float = 180.0
     kvkk_blur_faces: bool = True
     tamper_alert_enabled: bool = False
     auto_low_light: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_staff_chat_ids: str = ""
-    notify_suspects: bool = False  # Telegram gets verified red alarms only by default (yellow notes stay in panel)
+    notify_suspects: bool = True  # what is not certain (yellow) goes to the owner's Telegram as well, without a sound
+    telegram_video: bool = True  # False: only the words go to Telegram, the video stays in the shop
     ad_telegram_footer: str = ""
     staff_uniform_enabled: bool = False
     staff_uniform_color: str = ""
@@ -191,6 +194,10 @@ class DetectorConfig:
             if key in seen:
                 continue
             seen.add(key)
+            # All that is known about a camera goes by its name: the people in it, its zones, what is to be hidden in its pictures.
+            wanted, number = name, 2
+            while any(name == n for _, n in entries):
+                name, number = f"{wanted} ({number})", number + 1
             entries.append((source, name))
         if self.max_cameras > 0:
             entries = entries[: self.max_cameras]
@@ -241,13 +248,17 @@ class PersonTrackState:
     pose_filter: OneEuroPoseFilter = field(default_factory=OneEuroPoseFilter)
     fsm: CustomerFSM = field(default_factory=CustomerFSM)
     intake: BodyIntakeState = field(default_factory=BodyIntakeState)
+    own_shield: OwnItemShield = field(default_factory=OwnItemShield)
     insertion: InsertionTracker = field(default_factory=InsertionTracker)
     hands: Hands = field(default_factory=Hands)
     last_look: LastLook = field(default_factory=LastLook)  # alerts about them that wait until the hands have been read
     own_shown_until: float = -1e9  # it was their own item: say so on screen for a moment
     shop_crop: ShopCropRuleState = field(default_factory=ShopCropRuleState)
     own_return_suppress_until: float = -1e9
-    heavy_tick: int = 0
+    last_conceal_wall_ts: float = 0.0  # wall-clock timestamp of the EXACT concealment moment (centers evidence clips)
+    last_conceal_peak_score: float = 0.0
+    heavy_tick: int = 0  # analysed pictures with them
+    crop_look_tick: int = -99  # ... at the latest look of the crop model
     last_garment_info: Dict[str, Any] = field(default_factory=dict)
     garment_coat_max: float = 0.0
     garment_pants_max: float = 0.0
@@ -274,6 +285,8 @@ class PersonTrackState:
     last_vlm_rescue_ts: float = -1e9
     vlm_cleared_at: float = -1e9  # last alert the cloud AI looked at and dropped (VLM_CLEARED_WAIT_SEC)
     shelf_reach_ts: float = -1e9
+    in_shelf_ts: float = -1e9  # a hand of theirs was inside a drawn shelf
+    eating_noted_ts: float = -1e9  # last note that they eat or drink something
     last_features: Dict[str, float] = field(default_factory=dict)
 
 
@@ -578,6 +591,8 @@ class CameraSlot:
     preprocessor: FramePreprocessor = field(default_factory=FramePreprocessor)
     quality: CameraQualityMonitor = field(default_factory=CameraQualityMonitor)
     tracks: Dict[int, PersonTrackState] = field(default_factory=dict)
+    lost_tracks: Dict[int, PersonTrackState] = field(default_factory=dict)
+    fall_detector: FallDetector = field(default_factory=store_fall_detector)
     frame_idx: int = 0
     prev_motion_gray: Optional[np.ndarray] = None
     motion_until: float = 0.0

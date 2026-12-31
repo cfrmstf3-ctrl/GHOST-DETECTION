@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-EXIT_ALERT_MESSAGE = "Raftan urun alan kisi kasaya ugramadan cikisa yoneldi. Cikista kontrol edin."
+EXIT_ALERT_MESSAGE = "Raftan urun alan kisi kasaya ugramadan cikisa yoneldi. Videoyu izleyin."
 
 
 @dataclass

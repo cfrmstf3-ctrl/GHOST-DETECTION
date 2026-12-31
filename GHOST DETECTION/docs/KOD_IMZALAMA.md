@@ -10,7 +10,7 @@ Windows SmartScreen (*"Windows bilgisayarınızı korudu / Bilinmeyen yayıncı"
 
 ## 2. Tüm İkili Dosyaları Tek Komutla İmzalama
 
-`scripts/sign_release.ps1` betiği `core_engine.exe`, `updater_service.exe`, `GhostDetection.exe`, `ghost_native_core.dll` ve `dist\GhostDetection_Setup.exe` dosyalarını **SHA-256 + RFC 3161 zaman damgası** ile imzalar ve doğrular:
+`scripts/sign_release.ps1` betiği `core_engine.exe`, `updater_service.exe`, `ghost_native_core.dll` ve `dist\GhostDetection_Setup.exe` dosyalarını **SHA-256 + RFC 3161 zaman damgası** ile imzalar ve doğrular:
 
 ```powershell
 # Seçenek A — Ticari PFX sertifikası ile:

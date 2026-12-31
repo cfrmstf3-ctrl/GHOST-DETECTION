@@ -13,7 +13,7 @@ Mağazada, güvenlik kameralarının önünde, **gerçek olmayan (sahnelenmiş)*
 
 - Çekimler yalnızca **Ghost Detection** yazılımının hırsızlık hareketlerini tanımasını öğretmek ve doğruluğunu ölçmek için kullanılacaktır.
 - Görüntülerinizde yüzünüz görünebilir. Yazılım **yüz tanıma yapmaz**; görüntüler kim olduğunuzu tespit etmek için kullanılmaz.
-- Görüntüler internette yayımlanmaz, reklamda kullanılmaz, üçüncü kişilerle paylaşılmaz ve yurt dışına aktarılmaz.
+- Görüntüler internette yayımlanmaz, reklamda kullanılmaz ve üçüncü kişilerle paylaşılmaz. Çekim sırasında çalışan program, şüpheli bulduğu ana ait birkaç küçük resmi, başınızı kapatarak, ikinci kontrol için yurt dışındaki bir yapay zekâ hizmetine (Google Gemini) sorabilir; bunun dışında yurt dışına görüntü aktarılmaz.
 - Görüntüler geliştiricide şifreli bir diskte en fazla **24 ay** saklanır, sonra silinir.
 - Bu görüntülerle eğitilen model dosyası sizin görüntünüzü içermez ve silme talebinden sonra da kullanılmaya devam edebilir.
 

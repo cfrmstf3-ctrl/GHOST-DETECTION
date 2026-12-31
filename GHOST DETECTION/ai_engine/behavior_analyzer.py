@@ -21,6 +21,8 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from body_intake_rule import perspective_torso_height
+
 SEQ_LEN = 24
 NUM_JOINTS = 17
 JOINT_CHANNELS = 6
@@ -83,7 +85,7 @@ def compute_pocket_zone(
     hx = float(np.mean([float(p[0]) for p in hip_pts]))
     hy = float(np.mean([float(p[1]) for p in hip_pts]))
     sy = float(np.mean([float(p[1]) for p in sh_pts])) if sh_pts else (y1 + 0.25 * bh)
-    span = max(12.0, hy - sy)
+    span = max(6.0, perspective_torso_height(kps, confs, bbox))
     half_w = max(bw * 0.26, span * 0.42)
     px1 = int(max(x1, hx - half_w))
     px2 = int(min(x2, hx + half_w))
@@ -181,7 +183,7 @@ class PersonBehaviorTrack:
         else:
             ref_x, ref_y = cx, y1 + 0.58 * bh
         sh_y = float(np.mean([float(p[1]) for p in sh_pts])) if sh_pts else (y1 + 0.25 * bh)
-        torso_scale = max(14.0, abs(ref_y - sh_y), bh * 0.28)
+        torso_scale = perspective_torso_height(kps, confs, bbox)
 
         pocket_box = compute_pocket_zone(kps, confs, bbox)
         self.last_pocket_box = pocket_box

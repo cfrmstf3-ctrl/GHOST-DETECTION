@@ -1,6 +1,6 @@
 [project]
 name = "ghost-detection-pro"
-version = "2.3.0"
+version = "2.5.0"
 description = "Local-first AI retail shoplifting warning engine, Win32 desktop shell, and remote-ready staff mobile companion."
 requires-python = ">=3.11"
 

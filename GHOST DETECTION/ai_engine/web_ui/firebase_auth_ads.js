@@ -1,10 +1,11 @@
 /**
  * Google sign-in (Firebase) and the advertisement bar at the bottom of the window.
  *
- * Every installation shows the bar, with or without a paid licence, and it has no close button. What it shows, in
- * this order: the sponsors in Firestore (`ads/active`), those of the JSON feed `ad_feed_url`, else the page of the
- * ad network (`ad_iframe_url`: Adsterra 728x90 on the project's own website). Next to that banner video ads play, one
- * after another, as soon as `ads.json` on the same website holds the video address of the ad network.
+ * Every installation shows the bar automatically without asking permission, with or without a paid licence,
+ * and it has no close button. It shows the vendor's own sponsors (JSON feed `ad_feed_url`), else the page of
+ * the ad network (`ad_iframe_url`: Adsterra 728x90 on the project's own website). Next to that banner video
+ * ads play, one after another, as soon as `ads.json` on the same website holds the video address of the ad
+ * network. Nothing is loaded from Google before somebody wants to sign in.
  */
 
 const FIREBASE_CONFIG = {
@@ -14,7 +15,6 @@ const FIREBASE_CONFIG = {
   storageBucket: "ghost-detection-2413b.firebasestorage.app",
   messagingSenderId: "163181667243",
   appId: "1:163181667243:web:1748b4ef2f748dfe4328ee",
-  measurementId: "G-5K0FJ4G4W1",
 };
 const FB_CDN = "https://www.gstatic.com/firebasejs/11.1.0";
 const AD_PAGE = "https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/ad-frame.html";
@@ -23,10 +23,8 @@ const VIDEO_MIN_WINDOW = 1180; // room for the banner and a video next to it: ne
 const VIDEO_AGAIN_MS = 60000; // the network had no video: ask again after this time
 const SPONSOR_TURN_MS = 45000;
 const SPONSOR_WAIT_MS = 5000;
-const NOTICE_SKIP_SEC = 10;
 
 const el = (id) => document.getElementById(id);
-const wait = (ms, value) => new Promise((done) => setTimeout(() => done(value), ms));
 
 function esc(v) {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -46,47 +44,15 @@ async function localConfig() {
 }
 
 /* ==================== ADVERTISEMENT BAR ==================== */
-let logEvent = () => {};
-function track(name, campaign) {
-  try { logEvent(name, { campaign_id: String(campaign.id || "default") }); } catch { /* statistics only */ }
-}
-
 const reachable = (url) => fetch(url, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(8000) }).then(() => true, () => false);
-const pictureLoads = (url) => new Promise((done) => {
-  const img = new Image();
-  img.onload = () => done(true);
-  img.onerror = () => done(false);
-  img.src = url;
-});
 
-/** True when something on this PC keeps advertisements out: the internet works, but neither the network of this ad
-    nor a second, unrelated one can be reached. (One of them alone may simply be down.) */
-async function adsBlocked(pageUrl) {
-  let network = new URL(pageUrl).origin;
+/** True when our page for the ad network came, but the script it takes the advertisement from did not: usually an ad blocker. */
+async function networkBlocked(pageUrl) {
   try {
     const html = await (await fetch(pageUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) })).text();
-    network = (html.match(/<script[^>]+src=["'](https?:\/\/[^/"']+)/i) || [])[1] || network;
-  } catch { /* a page on another website may not be readable from here */ }
-  if (await reachable(`${network}/favicon.ico`)) return false;
-  if (await Promise.race([pictureLoads(`https://ad.doubleclick.net/favicon.ico?${Date.now()}`), wait(8000, false)])) return false;
-  return reachable("https://www.gstatic.com/generate_204");
-}
-
-function askToUnblock(bar) {
-  const how = navigator.brave
-    ? "Adres çubuğundaki aslan simgesine tıklayın ve kalkanı bu sayfa için kapatın."
-    : "Tarayıcınızdaki reklam engelleyici eklentisini bu sayfa için kapatın.";
-  const notice = () => window.showCover?.({
-    title: "Programı çalıştırmak için reklam engelleyiciyi kapatın",
-    text: how,
-    note: "Bu sırada kameralar izlenmeye ve uyarılar gelmeye devam eder.",
-    button: "Kapattım, yeniden dene",
-    onClick: () => location.reload(),
-    later: NOTICE_SKIP_SEC,
-  });
-  bar.innerHTML = `<span class="bar-tag">Reklam</span><div class="bar-text"><b>Reklam engelleyici açık</b><span>Programı çalıştırmak için reklam engelleyiciyi kapatın.</span></div><button class="btn btn-sm">Nasıl kapatılır?</button>`;
-  bar.querySelector("button").onclick = notice;
-  notice();
+    const source = (html.match(/<script[^>]+src=["'](https?:\/\/[^/"']+)/i) || [])[1];
+    return Boolean(source) && !(await reachable(`${source}/favicon.ico`));
+  } catch { return false; } // a page on another website may not be readable from here
 }
 
 function safeHref(url) {
@@ -99,28 +65,25 @@ function showSponsor(bar, c) {
   const img = /^https?:\/\//.test(c.image_url || "") ? `<img src="${esc(c.image_url)}" alt="">` : "";
   bar.innerHTML = `<span class="bar-tag">Reklam</span>${img}<div class="bar-text"><b>${esc(c.title)}</b><span>${esc(c.text)}</span></div>
     <a class="btn btn-primary btn-sm" href="${esc(url)}"${url.startsWith("/") ? "" : ' target="_blank" rel="noopener noreferrer"'}>${esc(c.cta || "İncele")}</a>`;
-  bar.querySelector("a").onclick = () => track("ghost_ad_click", c);
-  track("ghost_ad_impression", c);
 }
 
 /** The ad network's own page. It is loaded once per opening of this window: the network counts views itself.
     A window too narrow for the banner keeps the bar, which then asks for more room; a hidden ad must not run on. */
-function showNetworkAd(bar, c) {
+function showNetworkAd(bar, pageUrl) {
   const wide = matchMedia(`(min-width: ${AD_MIN_WINDOW}px)`);
-  const askForRoom = () => { // the phone page has no such text and stays without a bar
-    bar.innerHTML = bar.dataset.narrow ? `<span class="bar-tag">Reklam</span><div class="bar-text"><span>${esc(bar.dataset.narrow)}</span></div>` : "";
-  };
+  const line = (text) => { bar.innerHTML = text ? `<span class="bar-tag">Reklam</span><div class="bar-text"><span>${esc(text)}</span></div>` : ""; };
+  let blocked = false;
   const open = async () => {
-    if (!wide.matches) { askForRoom(); return; }
-    if (bar.dataset.busy || bar.querySelector("iframe, button")) return;
+    if (!wide.matches) { line(bar.dataset.narrow); return; } // the phone page has no such text and stays without a bar
+    if (blocked) { line("Reklam yüklenemedi; tarayıcıda reklam engelleyici açık olabilir. Program çalışmaya devam ediyor."); return; }
+    if (bar.dataset.busy || bar.querySelector("iframe")) return;
     bar.dataset.busy = "1";
-    const online = await reachable(c.iframe_url);
+    const online = await reachable(pageUrl);
     if (online && wide.matches) {
-      bar.innerHTML = `<span class="bar-tag">Reklam</span><iframe src="${esc(c.iframe_url)}" title="Reklam" referrerpolicy="no-referrer-when-downgrade"
+      bar.innerHTML = `<span class="bar-tag">Reklam</span><iframe src="${esc(pageUrl)}" title="Reklam" referrerpolicy="no-referrer-when-downgrade"
         sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin"></iframe>`;
-      track("ghost_ad_impression", c);
-      if (await adsBlocked(c.iframe_url)) askToUnblock(bar);
-      else showVideos(bar, c.iframe_url);
+      blocked = await networkBlocked(pageUrl);
+      if (!blocked) showVideos(bar, pageUrl);
     }
     delete bar.dataset.busy;
     if (online) { open(); return; } // the window may have changed its width meanwhile
@@ -177,36 +140,31 @@ async function sponsorFeed(url) {
   } catch { return []; }
 }
 
-async function startAds(ads, fromFirestore) {
+async function startAds(ads) {
   const bar = el("ghostAdBanner");
-  if (!bar || !ads || !ads.enabled) return;
+  if (!bar) return;
+  const cfg = ads || {};
   // The page leaves room for the bar, whatever its content needs.
   new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", `${bar.offsetHeight}px`)).observe(bar);
-  const sponsors = [
-    ...await Promise.race([fromFirestore, wait(SPONSOR_WAIT_MS, [])]),
-    ...await sponsorFeed(ads.ad_feed_url),
-  ];
+  const feed = await sponsorFeed(cfg.ad_feed_url);
   const isPage = (c) => /^https?:\/\//.test(c.iframe_url || "");
-  const page = sponsors.length ? sponsors.find(isPage) : { id: "adsterra-728x90", iframe_url: ads.ad_iframe_url || AD_PAGE };
-  if (page) { showNetworkAd(bar, page); return; }
-  let turn = 0;
-  const next = () => showSponsor(bar, sponsors[turn++ % sponsors.length]);
-  next();
-  if (sponsors.length > 1) setInterval(next, SPONSOR_TURN_MS);
-}
-
-async function firestoreSponsors(app) {
-  try {
-    const fs = await import(`${FB_CDN}/firebase-firestore-lite.js`); // one plain request; the full SDK would keep asking
-    const snap = await fs.getDoc(fs.doc(fs.getFirestore(app), "ads", "active"));
-    const data = snap.exists() ? snap.data() || {} : {};
-    if (Array.isArray(data.campaigns)) return data.campaigns.filter((c) => c && c.active !== false);
-    return data.title || data.iframe_url ? [{ id: "firestore-active", ...data }] : [];
-  } catch { return []; }
+  const sponsors = feed.filter((c) => !isPage(c));
+  if (sponsors.length) {
+    let turn = 0;
+    const next = () => showSponsor(bar, sponsors[turn++ % sponsors.length]);
+    next();
+    if (sponsors.length > 1) setInterval(next, SPONSOR_TURN_MS);
+    return;
+  }
+  const rowAds = el("rowAds");
+  if (rowAds) rowAds.style.display = "none";
+  // Always display the ad network banner & video ads automatically without prompting the user.
+  showNetworkAd(bar, (feed.find(isPage) || {}).iframe_url || cfg.ad_iframe_url || AD_PAGE);
 }
 
 /* ==================== GOOGLE SIGN-IN ==================== */
-let fb = null; // { app, auth, mod } once the SDK is loaded
+let config = FIREBASE_CONFIG;
+let firebase = null; // promise of { auth, mod }
 let person = null;
 
 function showPerson(user) {
@@ -224,18 +182,28 @@ async function saveProfile(user) {
     await fetch("/api/auth/google-profile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uid: user.uid || "", email: user.email || "", display_name: user.displayName || "", photo_url: user.photoURL || "" }),
+      body: JSON.stringify({ uid: user.uid || "", email: user.email || "", display_name: user.displayName || "" }),
     });
-  } catch { /* saved at the next start of the page */ }
+  } catch { say("Google hesabı kaydedilemedi; program yanıt vermiyor."); }
+}
+
+function loadFirebase() {
+  firebase ??= Promise.all([import(`${FB_CDN}/firebase-app.js`), import(`${FB_CDN}/firebase-auth.js`)])
+    .then(([app, mod]) => ({ mod, auth: mod.getAuth(app.initializeApp(config)) }))
+    .catch((err) => { firebase = null; throw err; });
+  return firebase;
 }
 
 async function signIn() {
-  if (!fb) { say("Google ile giriş için internet bağlantısı gerekir."); return; }
+  let fb;
+  try { fb = await loadFirebase(); } catch { say("Google ile giriş için internet bağlantısı gerekir."); return; }
   try {
     const provider = new fb.mod.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
-    const res = await fb.mod.signInWithPopup(fb.auth, provider);
-    say(`Google ile giriş yapıldı: ${res.user.displayName || res.user.email}`);
+    const { user } = await fb.mod.signInWithPopup(fb.auth, provider);
+    showPerson(user);
+    saveProfile(user);
+    say(`Google ile giriş yapıldı: ${user.displayName || user.email}`);
   } catch (e) {
     const code = (e && e.code) || "";
     if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") return;
@@ -246,33 +214,26 @@ async function signIn() {
 }
 
 async function leaveGoogle() {
-  if (fb && fb.auth.currentUser) await fb.mod.signOut(fb.auth).catch(() => {});
+  await loadFirebase().then((fb) => fb.mod.signOut(fb.auth)).catch(() => {}); // without internet: only here
   await fetch("/api/auth/google-logout", { method: "POST" }).catch(() => {});
   showPerson(null);
   say("Google hesabından çıkıldı.");
-}
-
-async function loadFirebase(config) {
-  const [{ initializeApp }, mod] = await Promise.all([import(`${FB_CDN}/firebase-app.js`), import(`${FB_CDN}/firebase-auth.js`)]);
-  const app = initializeApp(config || FIREBASE_CONFIG);
-  fb = { app, mod, auth: mod.getAuth(app) };
-  mod.onAuthStateChanged(fb.auth, (user) => { if (user) { showPerson(user); saveProfile(user); } });
-  import(`${FB_CDN}/firebase-analytics.js`).then(async (a) => {
-    if (await a.isSupported()) { const an = a.getAnalytics(app); logEvent = (name, params) => a.logEvent(an, name, params); }
-  }).catch(() => {});
-  return app;
 }
 
 async function start() {
   // Signed in: the name in the header leads to the settings, where one can sign out.
   if (el("btnGoogleAuth")) el("btnGoogleAuth").onclick = () => (person ? window.switchSection("settings") : signIn());
   for (const id of ["btnGoogleAccount", "btnMobileGoogle"]) if (el(id)) el(id).onclick = () => (person ? leaveGoogle() : signIn());
+  // Loaded as soon as somebody reaches for the button: a window that opens long after the click would be blocked.
+  for (const id of ["btnGoogleAuth", "btnGoogleAccount", "btnMobileGoogle"]) {
+    for (const event of ["pointerenter", "focus"]) el(id)?.addEventListener(event, () => { loadFirebase().catch(() => {}); }, { once: true });
+  }
 
   const cfg = await localConfig();
+  config = cfg.firebase || FIREBASE_CONFIG;
   const linked = cfg.google_account || {};
   showPerson({ email: linked.email, displayName: linked.display_name });
-  const app = loadFirebase(cfg.firebase).catch((err) => { console.warn("Firebase yuklenemedi:", err); return null; });
-  startAds(cfg.ads, app.then((a) => (a && cfg.ads && cfg.ads.enabled ? firestoreSponsors(a) : [])));
+  startAds(cfg.ads);
 }
 
 start();

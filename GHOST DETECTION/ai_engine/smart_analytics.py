@@ -1,7 +1,7 @@
-"""Lightweight Oxania-style smart retail analytics for Ghost Detection Pro.
+"""Lightweight smart retail analytics for Ghost Detection Pro.
 
 Designed to run smoothly even on older dual-core CPUs (< 0.35 ms/frame total):
-  1. Oxania Green Focus Circle & Dynamic Auto-Crop Zoom (PiP inset + evidence highlight)
+  1. Green Focus Circle & Dynamic Auto-Crop Zoom (PiP inset + evidence highlight)
   2. Fall / Faint Detection (aspect-ratio shift + head/shoulder drop + stillness)
   3. Store Foot-Point Density Heatmap (compact 64x36 float32 grid, optional homography)
   4. Old-PC Performance Profiles ("eco" | "balanced" | "pro")
@@ -78,7 +78,7 @@ def resolve_performance_profile(profile: Optional[str]) -> Tuple[str, Dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# 2. Oxania Green Focus Circle & Dynamic Auto-Crop Zoom
+# 2. Green Focus Circle & Dynamic Auto-Crop Zoom
 # ---------------------------------------------------------------------------
 def compute_focus_point(
     bbox: Tuple[int, int, int, int],
@@ -86,7 +86,7 @@ def compute_focus_point(
     confs: Optional[np.ndarray] = None,
     bag_box: Optional[Tuple[int, int, int, int]] = None,
 ) -> Tuple[int, int, int]:
-    """Compute (cx, cy, radius) for the Oxania green target focus circle.
+    """Compute (cx, cy, radius) for the green focus circle.
 
     Prioritizes active bag/pocket box -> wrist/hip midpoint -> upper-mid torso.
     """
@@ -133,7 +133,7 @@ def compute_focus_point(
     return cx, cy, rad
 
 
-def draw_oxania_focus_circle(
+def draw_focus_circle(
     canvas: np.ndarray,
     cx: int,
     cy: int,
@@ -141,7 +141,7 @@ def draw_oxania_focus_circle(
     color: Tuple[int, int, int] = (75, 235, 95),
     pulse_phase: float = 0.0,
 ) -> None:
-    """Draw a crisp Oxania-style green tactical focus circle + crosshair ticks."""
+    """Draw a crisp green focus circle + crosshair ticks."""
     h, w = canvas.shape[:2]
     cx = max(4, min(w - 5, int(cx)))
     cy = max(4, min(h - 5, int(cy)))
@@ -281,7 +281,7 @@ def _subpixel_highres_zoom(
     return zoomed
 
 
-def render_oxania_focus_zoom(
+def render_focus_zoom(
     raw_frame: np.ndarray,
     annotated: np.ndarray,
     bbox: Tuple[int, int, int, int],
@@ -292,7 +292,7 @@ def render_oxania_focus_zoom(
     now: float = 0.0,
     tag: str = "ODAK",
 ) -> Tuple[int, int, int]:
-    """Draw Oxania green focus circle on `annotated` AND a sub-pixel gimbal-stabilized high-res PiP zoom."""
+    """Draw green focus circle on `annotated` AND a sub-pixel gimbal-stabilized high-res PiP zoom."""
     fh, fw = annotated.shape[:2]
     rh, rw = raw_frame.shape[:2]
     t_now = float(now if now > 0.0 else time.monotonic())
@@ -300,7 +300,7 @@ def render_oxania_focus_zoom(
     # Stabilize focus point with One-Euro gimbal filter so zoom never shakes
     scx, scy, srad = _ZOOM_GIMBAL.smooth((int(track_id), "focus"), float(cx0), float(cy0), float(rad0), t_now)
     cx, cy, rad = int(round(scx)), int(round(scy)), max(16, int(round(srad)))
-    draw_oxania_focus_circle(annotated, cx, cy, rad, pulse_phase=t_now * 6.0)
+    draw_focus_circle(annotated, cx, cy, rad, pulse_phase=t_now * 6.0)
 
     # Magnified PiP inset (scales cleanly on any resolution)
     pip_size = max(124, min(196, int(min(fw, fh) * 0.32)))
@@ -335,7 +335,7 @@ def render_oxania_focus_zoom(
 
     # Draw matching crisp focus circle dead-center inside the stabilized zoom inset
     zr = max(14, int(round(pw * 0.25)))
-    draw_oxania_focus_circle(zoomed, pw // 2, ph // 2, zr, pulse_phase=t_now * 6.0)
+    draw_focus_circle(zoomed, pw // 2, ph // 2, zr, pulse_phase=t_now * 6.0)
 
     # Subtle leader line connecting focus circle to PiP border
     anchor_x = px1 if px1 > cx else px2
@@ -533,13 +533,13 @@ def highlight_body_evidence(
     confs: Optional[np.ndarray] = None,
     bag_box: Optional[Tuple[int, int, int, int]] = None,
 ) -> np.ndarray:
-    """Return a copy of `body_crop` with an Oxania green focus circle at the action point."""
+    """Return a copy of `body_crop` with a green focus circle at the action point."""
     out = body_crop.copy()
     if out.size == 0:
         return out
     cx, cy, rad = compute_focus_point(bbox, kps=kps, confs=confs, bag_box=bag_box)
     ox, oy = crop_origin
-    draw_oxania_focus_circle(out, cx - ox, cy - oy, rad)
+    draw_focus_circle(out, cx - ox, cy - oy, rad)
     return out
 
 
@@ -738,6 +738,18 @@ class FallDetector:
             st.lying_seen_at = now
             return True
         return False
+
+
+def store_fall_detector() -> FallDetector:
+    """With the store-CCTV guards (night_trainer/replay_fall_rules.py; UR Fall frontal clips + 37 UCF store videos).
+
+    False fall alarms 15 -> 1 (14.5 -> 1.0 per hour), real falls caught 9/30 -> 7/30. Most missed falls are people the
+    person detector no longer finds once they lie down, not rule misses."""
+    return FallDetector(
+        still_confirm_sec=2.4, cooldown_sec=30.0, require_head_drop=True, max_bottom_rise=0.25,
+        min_torso_tilt=50.0, ignore_bottom_edge=True, require_standing_baseline=True,
+        require_visible_torso=True, max_head_height=0.40,
+    )
 
 
 # ---------------------------------------------------------------------------

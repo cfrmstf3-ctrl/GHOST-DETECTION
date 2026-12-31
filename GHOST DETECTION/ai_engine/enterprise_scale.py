@@ -22,16 +22,19 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
 import cv2
 import numpy as np
 
+from pipeline_utils import LOOKS_PER_SEC, look_due, looked
+
 T = TypeVar("T")
 
 TIER_ALERT = "alert"
 TIER_ACTIVE = "active"
 TIER_IDLE = "idle"
 
+# tier -> (priority_weight, min_interval_sec). Wherever somebody is in view, as often as a single camera is looked at: the
+# rules were measured that way. Cameras with shoppers got 3.3 looks a second at best, also from a computer that was idle.
 _TIER_CONFIG: Dict[str, Tuple[float, float]] = {
-    # tier -> (priority_weight, min_interval_sec)
-    TIER_ALERT: (100.0, 0.14),   # ~7 FPS on alerting/suspect camera
-    TIER_ACTIVE: (45.0, 0.30),   # ~3.3 FPS on active shopper/motion camera
+    TIER_ALERT: (100.0, 1.0 / LOOKS_PER_SEC),
+    TIER_ACTIVE: (45.0, 1.0 / LOOKS_PER_SEC),
     TIER_IDLE: (5.0, 2.00),      # 0.5 FPS safety heartbeat on empty aisle
 }
 
@@ -80,7 +83,7 @@ class PriorityCameraScheduler:
         return st
 
     def boost_camera(self, cam_name: str, now: float, duration_sec: Optional[float] = None) -> None:
-        """Promote a camera to TIER_ALERT (~7 FPS) immediately upon suspect/alarm."""
+        """Promote a camera to TIER_ALERT immediately upon suspect/alarm."""
         st = self._state(cam_name)
         dur = self.alert_boost_sec if duration_sec is None else max(1.0, float(duration_sec))
         st.alert_boost_until = max(st.alert_boost_until, float(now) + dur)
@@ -145,7 +148,7 @@ class PriorityCameraScheduler:
             st = self._state(cam_name)
             weight, min_int = self._tier_params(st.tier)
             elapsed = float(now) - st.last_scheduled_ts
-            if st.last_scheduled_ts > 0.0 and elapsed < min_int:
+            if not look_due(st.last_scheduled_ts, float(now), min_int):
                 if st.tier == TIER_IDLE:
                     self._idle_skips += 1
                 continue
@@ -165,7 +168,8 @@ class PriorityCameraScheduler:
                 self._idle_skips += 1
         out: List[Tuple[str, T]] = []
         for _, cam_name, payload in chosen:
-            self._state(cam_name).last_scheduled_ts = float(now)
+            st = self._state(cam_name)
+            st.last_scheduled_ts = looked(st.last_scheduled_ts, float(now), self._tier_params(st.tier)[1])
             out.append((cam_name, payload))
 
         self._batches_dispatched += 1

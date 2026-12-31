@@ -504,26 +504,6 @@ class DetectorCustomModelMixin:
             if confirmed and fused["confirmed"] and feats["temp_available"] > 0.5:
                 temporal_confirmed = True
 
-            # Active Learning: archive uncertain [0.65, 0.85] clips asynchronously for weekly fine-tuning
-            if (
-                self.config.active_learning_enabled
-                and not hard_veto
-                and self.active_learner.should_capture(self._active_camera_name or self.config.camera_name, smoothed_prob, now)
-            ):
-                cam_n = self._active_camera_name or self.config.camera_name
-                ring = self.camera.snapshot_ring_buffer() if self.camera is not None else [frame.copy()]
-                f_snap = annotated.copy()
-                tel = {
-                    "track_id": tid,
-                    "prob": smoothed_prob,
-                    "raw_prob": fused_prob,
-                    "has_item": state.item_state.has_item,
-                    "activity": state.behavior.activity,
-                    "garment": state.item_state.target_garment,
-                }
-                self._io_worker.submit(self.active_learner.save_uncertain_sample, cam_n, smoothed_prob, f_snap, ring, tel, now)
-                self.stats["active_learning_saved"] = self.active_learner.saved_count
-
             if confirmed and self._has_phone_in_box(frame, bbox):
                 state.phone_suppress_until = now + 4.5
                 state.conceal_window.clear()

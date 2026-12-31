@@ -1,20 +1,8 @@
 const crypto = require("crypto");
 
-/**
- * Ghost Detection Pro — Billing Plans & Pricing Catalog
- * Tiers map 1-to-1 to ai_engine/license_manager.py (STD, PRO, ENT, LFT) + companion Ghost Defender (%50 bundle).
- */
+const GHOST_DEFENDER_SHOP = "https://docs-chi-ashen-50.vercel.app";
 
-const GHOST_DEFENDER_BUNDLE = {
-  product_id: "GHOST_DEFENDER",
-  name: "Ghost Defender",
-  website_url: "https://docs-chi-ashen-50.vercel.app",
-  repo_url: "https://github.com/gezgin1314/GHOST-DEFENDER",
-  discount_pct: 50,
-  coupon_prefix: "GDEF50",
-  tagline: "Ghost Detection alan tüm işletmelere yan ürün Ghost Defender otomatik %50 indirimli!",
-};
-
+/** The packages of Ghost Detection Pro. The tiers are those of ai_engine/license_manager.py. */
 const PLANS = {
   STD: {
     tier: "STD",
@@ -26,8 +14,8 @@ const PLANS = {
       "4 kameraya kadar eşzamanlı yapay zekâ analizi",
       "Windows 10/11 & Linux yerel kurulum",
       "30 sn RAM halka tamponu kanıt MP4 kaydı",
-      "APK'sız QR + 4G/5G mobil tarayıcı erişimi",
-      "KVKK uyumlu yerel işlem (buluta video gitmez)",
+      "Uyarılar Telegram ile telefona gelir",
+      "Görüntüler mağazanın kendi bilgisayarında incelenir",
     ],
     cycles: {
       monthly: { label: "Aylık", duration_days: 31, price_try: 1490, price_usd: 39, recurring: true },
@@ -87,24 +75,6 @@ const PLANS = {
       lifetime: { label: "Tek Seferlik (Ömür Boyu)", duration_days: 36500, price_try: 49900, price_usd: 1390, recurring: false },
     },
   },
-  DEF: {
-    tier: "DEF",
-    name: "Ghost Defender",
-    tagline: "Ghost Detection yan ürünü — Ghost Detection sahiplerine otomatik %50 indirimli",
-    max_cameras: 0,
-    popular: false,
-    repo_url: GHOST_DEFENDER_BUNDLE.repo_url,
-    features: [
-      "Ghost Detection ile tam uyumlu yan güvenlik katmanı",
-      "Ghost Detection lisans sahiplerine anında %50 indirim (GDEF50 kuponu)",
-      "Aylık veya yıllık esnek abonelik",
-      "Öncelikli güncellemeler ve destek",
-    ],
-    cycles: {
-      monthly: { label: "Aylık", duration_days: 31, price_try: 990, price_usd: 29, recurring: true },
-      yearly: { label: "Yıllık (%20 İndirim)", duration_days: 365, price_try: 9500, price_usd: 279, recurring: true },
-    },
-  },
 };
 
 // No built-in fallback: this repo is public, so a default secret would let anyone forge coupons.
@@ -117,42 +87,33 @@ function issueDefenderCoupon(seedRaw) {
   const clean = String(seedRaw || "GHOST").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) || "GHOST";
   const tag = clean.slice(0, 4).padEnd(4, "X");
   const sig = crypto.createHmac("sha256", _defenderCouponSecret()).update(`GDEF50|${tag}`).digest("hex").slice(0, 8).toUpperCase();
-  return `${GHOST_DEFENDER_BUNDLE.coupon_prefix}-${tag}-${sig}`;
+  return `GDEF50-${tag}-${sig}`;
 }
 
-function verifyDefenderCoupon(codeRaw) {
-  const cleaned = String(codeRaw || "").trim().toUpperCase();
-  const m = cleaned.match(/^GDEF50-([A-Z0-9]{4})-([A-F0-9]{8})$/);
-  if (!m || !_defenderCouponSecret()) return false;
-  const expected = crypto.createHmac("sha256", _defenderCouponSecret()).update(`GDEF50|${m[1]}`).digest("hex").slice(0, 8).toUpperCase();
-  return crypto.timingSafeEqual(Buffer.from(m[2]), Buffer.from(expected));
-}
-
-function resolvePlan(tierRaw, cycleRaw, opts = {}) {
-  const tier = String(tierRaw || "PRO").trim().toUpperCase();
-  const plan = PLANS[tier];
-  if (!plan) return null;
-  const fallbackCycle = tier === "LFT" ? "lifetime" : "monthly";
-  const cycle = String(cycleRaw || fallbackCycle).trim().toLowerCase();
-  const spec = plan.cycles[cycle];
+/** The chosen package as it is written into the order, or null: nothing is guessed when something is missing. */
+function resolvePlan(tierRaw, cycleRaw) {
+  const tier = String(tierRaw || "").trim().toUpperCase();
+  const cycle = String(cycleRaw || "").trim().toLowerCase();
+  const plan = Object.hasOwn(PLANS, tier) && PLANS[tier];
+  const spec = plan && Object.hasOwn(plan.cycles, cycle) && plan.cycles[cycle];
   if (!spec) return null;
-  const applyHalf = tier === "DEF" && Boolean(opts && opts.defenderDiscount);
-  const priceTry = applyHalf ? Math.round(spec.price_try * 0.5) : spec.price_try;
-  const priceUsd = applyHalf ? Math.round(spec.price_usd * 0.5) : spec.price_usd;
   return {
-    tier: plan.tier,
-    name: applyHalf ? `${plan.name} (%50 Ghost Detection İndirimi)` : plan.name,
+    tier,
+    name: plan.name,
     max_cameras: plan.max_cameras,
     cycle,
-    cycle_label: spec.label,
+    cycle_name: { monthly: "Aylık", yearly: "Yıllık", lifetime: "Ömür boyu" }[cycle],
     duration_days: spec.duration_days,
-    price_try: priceTry,
-    price_usd: priceUsd,
-    original_price_try: spec.price_try,
-    original_price_usd: spec.price_usd,
-    discount_pct: applyHalf ? 50 : 0,
+    price_try: spec.price_try,
+    price_usd: spec.price_usd,
     recurring: spec.recurring,
   };
 }
+/** 249000, "TRY" -> "2.490,00 TL" */
+const money = (amount, currency) =>
+  `${(amount / 100).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === "TRY" ? "TL" : currency}`;
 
-module.exports = { PLANS, GHOST_DEFENDER_BUNDLE, issueDefenderCoupon, verifyDefenderCoupon, resolvePlan };
+/** "20271231" -> "31.12.2027" */
+const expiryText = (ymd) => (ymd === "20991231" ? "süresiz" : `${ymd.slice(6, 8)}.${ymd.slice(4, 6)}.${ymd.slice(0, 4)}`);
+
+module.exports = { PLANS, GHOST_DEFENDER_SHOP, issueDefenderCoupon, resolvePlan, money, expiryText };

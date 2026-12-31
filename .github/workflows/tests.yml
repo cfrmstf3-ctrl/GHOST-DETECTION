@@ -48,3 +48,13 @@ jobs:
         env:
           GHOST_NO_AUTOSTART: "1"
         run: python -m pytest -rs
+
+      - name: Merkez sunucu (program ve kurulum betiği)
+        working-directory: central_hub
+        run: |
+          python test_hub.py
+          python test_kur.py
+
+      - name: Ödeme (sitedeki satın alma, taklit iyzico ve Stripe ile)
+        working-directory: .
+        run: node --test odeme_testi/odeme.test.js

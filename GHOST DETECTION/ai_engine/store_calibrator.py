@@ -1,13 +1,11 @@
-"""Serverless Store-Local Auto-Calibration & Hard-Negative Feedback Engine.
+"""Serverless Store-Local Auto-Calibration from staff feedback.
 
 Works 100% locally on the store PC (zero cloud upload, pure NumPy, < 15 ms):
   1) Every operator verdict ('confirmed' / 'false_alarm') logs the alert's decision
      features (confidence, temporal probs, skeleton temporal prob, tabular features)
      into `%ProgramData%\\Ghost Detection\\config\\store_feedback_log.jsonl`.
-  2) Automatically archives evidence crops/videos into `alerts/hard_negatives/false_alarm/`
-     and `alerts/hard_negatives/confirmed/` so the store builds its own domain-specific
-     hard-negative dataset automatically.
-  3) Once >= 6 feedback samples accumulate for a camera (or >= 10 store-wide), computes
+     These are numbers about a movement; no picture is kept here (alert_store.py decides about those).
+  2) Once >= 6 feedback samples accumulate for a camera (or >= 10 store-wide), computes
      a bounded per-camera threshold offset (`[-0.10, +0.18]`) AND a pure-NumPy L2-regularized
      logistic calibration adjustment to drastically cut recurring false alarms specific
      to that camera angle / lighting!
@@ -18,7 +16,6 @@ from __future__ import annotations
 import base64
 import json
 import math
-import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -179,7 +176,6 @@ class StoreAutoCalibrator:
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.config_dir / "store_feedback_log.jsonl"
         self.cal_path = self.config_dir / "store_calibration.json"
-        self.hard_neg_dir = self.alerts_dir / "hard_negatives"
         self._lock = threading.RLock()
         self._pending_features: Dict[str, Dict[str, Any]] = {}
         self._calibration: Dict[str, Any] = self._load_calibration()
@@ -231,7 +227,7 @@ class StoreAutoCalibrator:
         alert_record: Optional[Dict[str, Any]] = None,
         auto_apply: bool = False,
     ) -> Dict[str, Any]:
-        """Log verdict, archive hard-negative media locally, and prepare calibration proposal."""
+        """Log the verdict and prepare a calibration proposal."""
         v_norm = str(verdict or "").strip().lower()
         is_confirmed = v_norm in ("confirmed", "caught", "hirsizlik")
         label = 1 if is_confirmed else 0
@@ -261,10 +257,6 @@ class StoreAutoCalibrator:
             with self.log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-        # Archive hard-negative / confirmed evidence locally for future fine-tuning
-        if alert_record:
-            self._archive_hard_negative_media(alert_id, entry["verdict"], alert_record, entry)
-
         self.memory.learn(alert_id, label)
         samples = self._load_samples()
         if auto_apply and len(samples) >= 6:
@@ -275,32 +267,6 @@ class StoreAutoCalibrator:
             self._calibration["false_alarm_count"] = sum(1 for s in samples if s["label"] == 0)
             self._save_calibration()
         return self.summary()
-
-    def _archive_hard_negative_media(
-        self,
-        alert_id: str,
-        bucket: str,
-        alert_record: Dict[str, Any],
-        meta: Dict[str, Any],
-    ) -> None:
-        try:
-            dst_dir = self.hard_neg_dir / bucket
-            dst_dir.mkdir(parents=True, exist_ok=True)
-            for key, suffix in (("suspect_image_path", ".jpg"), ("video_path", ".mp4")):
-                src_s = str(alert_record.get(key, "") or "").strip()
-                if not src_s:
-                    continue
-                src = Path(src_s)
-                if src.is_file():
-                    dst = dst_dir / f"{alert_id}_{src.name}"
-                    if not dst.exists():
-                        shutil.copy2(src, dst)
-            (dst_dir / f"{alert_id}_meta.json").write_text(
-                json.dumps(meta, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
 
     def _load_samples(self) -> List[Dict[str, Any]]:
         if not self.log_path.is_file():

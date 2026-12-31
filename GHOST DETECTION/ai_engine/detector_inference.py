@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from statistics import median
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
@@ -29,10 +30,10 @@ from detector_models import (
     KP_R_WRIST,
     PersonTrackState,
 )
-from evidence_pipeline import load_yunet_detector
 from fusion_engine import judge_pose_scale_invariant
 from garment_parser import COCO_BAG_CLASSES, COCO_RETAIL_ITEMS, parse_garment_zones
-from gpu_twin import graphics
+
+CROP_LOOKS_MS = 250.0  # what the looks of the crop model may cost in one picture
 
 
 class DetectorInferenceMixin:
@@ -344,13 +345,10 @@ class DetectorInferenceMixin:
         work_shape: Tuple[int, int],
         bbox: Tuple[int, int, int, int],
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        """Auto Full-Res Person-Zoom (Oxania/Veesion style): crop small/distant person directly
+        """Auto Full-Res Person-Zoom: crop small/distant person directly
         from original 1080p/720p raw_frame, run OpenVINO pose at crisp detail, map keypoints back."""
         return self._refine_distant_person_pose_batch(raw_frame, work_shape, [bbox])[0]
 
-    def _load_yunet(self) -> None:
-        if self._yunet is None:
-            self._yunet = load_yunet_detector(Path(__file__).resolve().parent / "models", logger=self._logger)
 
     def _load_models_async(self) -> None:
         if self._model_loading:
@@ -548,11 +546,11 @@ class DetectorInferenceMixin:
         if not self._async_temporal:  # measuring tools; like the live job below, the interval is already checked
             return self._verify_candidate_multimodal(state, bf, now, s_score=s_score, n_score=n_score, force=True)
 
-        tid = int(state.track_id)
+        person = (self._active_camera_name, int(state.track_id))
         with self._temporal_lock:
-            if tid in self._temporal_inflight:
+            if person in self._temporal_inflight:
                 return out
-            self._temporal_inflight.add(tid)
+            self._temporal_inflight.add(person)
         state.last_temporal_ts = now
         if not self._temporal_worker._running:
             self._temporal_worker.start()
@@ -563,18 +561,27 @@ class DetectorInferenceMixin:
                 self._verify_candidate_multimodal(state, dict(bf), now, s_score=s_score, n_score=n_score, force=True)
             finally:
                 with self._temporal_lock:
-                    self._temporal_inflight.discard(tid)
+                    self._temporal_inflight.discard(person)
 
         if state.insertion.active(now):
             self._temporal_worker.submit_first(_job)  # an alarm is waiting for this answer
         elif not self._temporal_worker.submit(_job):
             with self._temporal_lock:
-                self._temporal_inflight.discard(tid)
+                self._temporal_inflight.discard(person)
         return out
 
+    def _crop_looks_per_picture(self) -> int:
+        """At how many people the crop model may look in one picture: two, and more where it is quick.
+
+        In a full aisle a look at everybody made the pictures come too slowly for the hands to be followed. Each person is
+        looked at about as often this way; the others have their turn in the next picture."""
+        if len(self._crop_ms) < 3:
+            return 3
+        return max(2, int(CROP_LOOKS_MS / max(1.0, median(self._crop_ms))))
+
     def _ensure_shop_crop_model(self) -> Tuple[Any, int]:
-        gpu_active = bool(graphics.in_use())
-        crop_sz = 480 if (self._profile_key == "pro" or gpu_active) else 320
+        # At 320 px small things in a hand are lost: another verdict in 13 of 72 crops of recorded scenes (30.12.2026).
+        crop_sz = 320 if self._profile_key == "eco" else 480
         with self._shop_crop_lock:
             if self._shop_crop_model is not None and getattr(self, "_shop_crop_size", None) != crop_sz:
                 self._shop_crop_model = None
@@ -638,6 +645,7 @@ class DetectorInferenceMixin:
                                 shop_score = val
                 out[orig_idx] = (shop_score, normal_score, per_ms)
             self._last_candidate_ms = total_ms
+            self._crop_ms.append(per_ms)
         except Exception as exc:
             self._logger.warning("Shoplifting toplu kirpinti cikarim hatasi: %s", exc)
         return out
@@ -647,7 +655,7 @@ class DetectorInferenceMixin:
         frame: np.ndarray,
         bbox: Tuple[int, int, int, int],
     ) -> Tuple[float, float, float]:
-        """Run the shoplifting model (pro/GPU: 480 px; CPU balanced/eco: 320 px for ~2.5x speed)."""
+        """Run the shoplifting model on one person (480 px; 320 px on an old PC)."""
         return self._run_shop_crop_batch(frame, [bbox])[0]
 
     def _maybe_zone_zoom(self, result: Any, frame: np.ndarray, raw_frame: Optional[np.ndarray]) -> Any:
@@ -668,7 +676,7 @@ class DetectorInferenceMixin:
         except Exception:
             pass
 
-        self._zoom_tick = getattr(self, "_zoom_tick", 0) + 1
+        tick = self._pictures.get(cam, 0)
         auto_tile = False
         motion_driven = False
         motion_zoomer = getattr(self, "motion_zoomer", None)
@@ -689,7 +697,7 @@ class DetectorInferenceMixin:
                 )
             if motion_crops:
                 motion_every = 1 if self._profile_key == "pro" else 2
-                if self._zoom_tick % motion_every:
+                if tick % motion_every:
                     return result
                 zones = motion_crops
                 auto_tile = True
@@ -698,21 +706,21 @@ class DetectorInferenceMixin:
                 if raw_frame.shape[1] < 640:
                     return result
                 auto_every = 2 if self._profile_key == "pro" else 3
-                if self._zoom_tick % auto_every:
+                if tick % auto_every:
                     return result
                 from zone_zoom import AUTO_DISTANT_TILES, has_distant_people
 
                 if not has_distant_people(result, frame.shape[:2]):
                     return result
-                tile_idx = (self._zoom_tick // auto_every) % len(AUTO_DISTANT_TILES)
+                tile_idx = (tick // auto_every) % len(AUTO_DISTANT_TILES)
                 zones = [AUTO_DISTANT_TILES[tile_idx]]
                 auto_tile = True
-        elif self._zoom_tick % zoom_every:
+        elif tick % zoom_every:
             return result
         elif motion_zoomer is not None and raw_frame.shape[1] >= 480:
             # Pilot store safety: even when a shelf zone is drawn on one side, still peek at uncovered distant movers
             extra_every = 2 if self._profile_key == "pro" else 4
-            if self._zoom_tick % extra_every == 0:
+            if tick % extra_every == 0:
                 extra_m = motion_zoomer.propose_crops(cam, raw_frame, result, frame.shape[:2], max_crops_override=1)
                 if extra_m:
                     zones = list(zones) + list(extra_m)

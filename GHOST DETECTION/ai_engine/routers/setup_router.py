@@ -18,10 +18,16 @@ from auth_rbac import DEFAULT_ADMIN_USER, read_initial_credentials
 from camera_autoconnect import find_all_cameras, merge_into_config
 from camera_discovery import discover_local_cameras, discover_onvif_cameras, probe_source
 from gpu_twin import graphics
-from license_manager import evaluate_license_state
+from license_manager import REVOKED_REFUSAL, evaluate_license_state, revocation
 from safety_monitor import valid_clock_time
 from server_state import state
-from telegram_bot import discover_telegram_chat_id
+from telegram_bot import (
+    build_telegram_qr_links,
+    discover_telegram_chat_id,
+    get_telegram_bot_username,
+    make_license_pair_token,
+    poll_telegram_qr_pair,
+)
 from system_setup import (
     SECTOR_PRESETS,
     discover_network_cameras,
@@ -140,7 +146,7 @@ class PartialConfigPayload(BaseModel):
     sensitivity: Optional[float] = None
     sensitivity_tier: Optional[str] = None
     sound_enabled: Optional[bool] = None
-    save_face_crops: Optional[bool] = None
+    panel_login: Optional[bool] = None
     graphics_boost: Optional[bool] = None
     kvkk_blur_faces: Optional[bool] = None
     tamper_alert_enabled: Optional[bool] = None
@@ -165,6 +171,7 @@ class PartialConfigPayload(BaseModel):
     active_learning_enabled: Optional[bool] = None
     clip_ai_enabled: Optional[bool] = None
     vlm_check_enabled: Optional[bool] = None
+    vlm_consent: Optional[Literal["yes", "no"]] = None
     daily_summary_enabled: Optional[bool] = None
     camera_offline_alert_minutes: Optional[int] = None
     extra_cameras: Optional[str] = None
@@ -172,6 +179,7 @@ class PartialConfigPayload(BaseModel):
     telegram_chat_id: Optional[str] = None
     telegram_staff_chat_ids: Optional[str] = None
     notify_suspects: Optional[bool] = None
+    telegram_video: Optional[bool] = None
     staff_uniform_enabled: Optional[bool] = None
     staff_uniform_color: Optional[str] = None
     basket_filter_enabled: Optional[bool] = None
@@ -196,6 +204,8 @@ class PartialConfigPayload(BaseModel):
     fall_detection_enabled: Optional[bool] = None
     heatmap_enabled: Optional[bool] = None
     retention_hours: Optional[int] = None
+    confirmed_retention_days: Optional[int] = None
+    hub_evidence_backup: Optional[bool] = None
     heartbeat_url: Optional[str] = None
     heartbeat_token: Optional[str] = None
     update_manifest_url: Optional[str] = None
@@ -221,7 +231,7 @@ async def get_system_profile():
         "tunnel": state.tunnel_mgr.status() if state.tunnel_mgr else {},
         "calibration": state.detector.calibrator.summary() if state.detector else {},
         "license": evaluate_license_state(state.config_store.load()) if state.config_store else {},
-        "setup_password_pending": bool(state.rbac and DEFAULT_ADMIN_USER in (read_initial_credentials(state.rbac.config_dir) or {})),
+        "setup_password_pending": state.admin_password_pending(),
     }
 
 
@@ -236,6 +246,8 @@ async def setup_activate(payload: SetupActivatePayload, request: Request):
     if not lic.get("ok"):
         return JSONResponse(lic, status_code=400)
     current = state.config_store.load()
+    if revocation(current, str(lic.get("license_id") or "")) == "closed":
+        return JSONResponse({"ok": False, "error": REVOKED_REFUSAL}, status_code=403)
     if not lic.get("signed"):
         # Trial: the 14 days run from the FIRST trial activation; re-entering TRIAL never resets it.
         started = str(current.get("trial_started_ymd") or "") or datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -305,6 +317,11 @@ async def setup_admin_password(payload: SetupAdminPasswordPayload, request: Requ
 async def setup_complete(request: Request):
     if state.config_store is None:
         return JSONResponse({"ok": False}, status_code=503)
+    if not state.config_store.load().get("vlm_consent"):
+        return JSONResponse(
+            {"ok": False, "code": "vlm_consent", "error": "Önce ikinci kontrol sorusunu yanıtlayın: internetteki yapay zekâ kullanılsın mı?"},
+            status_code=400,
+        )
     merged = state.config_store.merge_partial({"setup_completed": True, "first_run_done": True})
     state.audit(request, "setup.complete", summary="Kurulum sihirbazi tamamlandi")
     tunnel_started = state.maybe_start_tunnel() if not os.environ.get("GHOST_NO_AUTOSTART") == "1" else False
@@ -362,22 +379,16 @@ async def api_upload_video(request: Request, file: UploadFile = File(...), camer
     Important: uploaded files are NEVER added to live camera configuration.
     Mixing test videos into live camera slots caused stale/looping "live" playback.
     """
-    if state.data_dirs is None or not state.data_dirs:
+    if state.video_lab is None:
         return JSONResponse({"ok": False, "error": "Depolama hazir degil"}, status_code=503)
-    up_dir = state.data_dirs["root"] / "uploads" / "video_lab"
-    up_dir.mkdir(parents=True, exist_ok=True)
     orig = Path(file.filename or "video.mp4").name
-    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in orig) or "video.mp4"
-    if not safe.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-        safe += ".mp4"
     raw = await file.read()
     if not raw:
         return JSONResponse({"ok": False, "error": "Video dosyasi bos."}, status_code=400)
     # Guardrail: avoid huge accidental uploads on weak PCs.
     if len(raw) > 1024 * 1024 * 1024:
         return JSONResponse({"ok": False, "error": "Video cok buyuk (maks. 1 GB)."}, status_code=413)
-    dst = up_dir / f"{int(time.time())}_{safe}"
-    dst.write_bytes(raw)
+    dst = state.video_lab.save_upload(raw, orig)
     label = (camera_name or "").strip() or Path(orig).stem[:40] or "Test Videosu"
     state.audit(request, "video_lab.upload", target=label, summary=f"Test videosu yuklendi (canliya eklenmedi): {orig}")
     return {
@@ -402,6 +413,8 @@ async def api_list_devices():
 async def api_tunnel_start(payload: TunnelStartPayload, request: Request):
     if state.tunnel_mgr is None or state.config_store is None:
         return JSONResponse({"ok": False}, status_code=503)
+    if state.admin_password_pending():
+        return JSONResponse({"ok": False, "error": "Önce yönetici şifrenizi belirleyin (Yönetim sayfası)."}, status_code=400)
     st = state.tunnel_mgr.start(state.active_port, payload.tunnel_token, payload.custom_url)
     patch: Dict[str, Any] = {"cloudflare_tunnel_enabled": bool(st.get("running"))}
     if payload.tunnel_token.strip():
@@ -683,6 +696,20 @@ async def get_config():
     return ConfigStore.public_view(state.config_store.load())
 
 
+def _note_vlm_choice(patch: Dict[str, Any], request: Request) -> None:
+    """The shop's answer whether an AI on the internet may look at pictures of alerts: the switch, who said it and when."""
+    if "vlm_consent" in patch:
+        patch["vlm_check_enabled"] = patch["vlm_consent"] == "yes"
+    elif "vlm_check_enabled" in patch:
+        patch["vlm_consent"] = "yes" if patch["vlm_check_enabled"] else "no"
+    else:
+        return
+    patch["vlm_consent_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    patch["vlm_consent_by"] = state.actor_info(request)[0]
+    said = "izin verildi" if patch["vlm_check_enabled"] else "izin verilmedi"
+    state.audit(request, "privacy.second_check", target="vlm_check_enabled", summary=f"Internetteki ikinci kontrol: {said}")
+
+
 @router.post("/config")
 async def update_config(payload: PartialConfigPayload, request: Request):
     if state.detector is None or state.config_store is None:
@@ -691,6 +718,9 @@ async def update_config(payload: PartialConfigPayload, request: Request):
     for tkey in ("opening_time", "closing_time"):
         if tkey in patch and not valid_clock_time(str(patch[tkey])):
             return JSONResponse({"ok": False, "error": f"Geçersiz saat biçimi ({tkey}): SS:DD olmalıdır."}, status_code=400)
+    if patch.get("panel_login") and state.admin_password_pending():
+        return JSONResponse({"ok": False, "error": "Önce yönetici şifrenizi belirleyin (Yönetim sayfası)."}, status_code=400)
+    _note_vlm_choice(patch, request)
     merged = state.config_store.merge_partial(patch)
     new_cfg = state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir)
     graphics.allow(bool(merged.get("graphics_boost", True)))
@@ -723,6 +753,115 @@ class TelegramDiscoverPayload(BaseModel):
 
 class TelegramMutePayload(BaseModel):
     minutes: int = 30
+
+
+class TelegramQrPairStartPayload(BaseModel):
+    telegram_bot_token: str = ""
+    rotate: bool = False
+
+
+class TelegramQrPairPollPayload(BaseModel):
+    telegram_bot_token: str = ""
+
+
+@router.post("/api/telegram/qr-pair/start")
+async def api_telegram_qr_pair_start(payload: TelegramQrPairStartPayload, request: Request):
+    """Prepare a per-license isolated Telegram QR deep-link (private DM & dedicated store group)."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cur = state.config_store.load()
+    tok = (
+        payload.telegram_bot_token.strip()
+        or str(cur.get("telegram_bot_token") or "").strip()
+        or os.environ.get("GHOST_DEFAULT_TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    lic_info = evaluate_license_state(cur)
+    lic_id = str(lic_info.get("license_id") or "").strip().upper()
+    hwid = str(cur.get("hwid") or "").strip().upper()
+    pair_tok = str(cur.get("telegram_pair_token") or "").strip().upper()
+    patch: Dict[str, Any] = {}
+    if payload.rotate or not pair_tok:
+        pair_tok = make_license_pair_token(lic_id, hwid)
+        patch["telegram_pair_token"] = pair_tok
+    if payload.telegram_bot_token.strip() and payload.telegram_bot_token.strip() != str(cur.get("telegram_bot_token") or "").strip():
+        patch["telegram_bot_token"] = payload.telegram_bot_token.strip()
+    if patch:
+        cur = state.config_store.merge_partial(patch)
+    if not tok:
+        return {
+            "ok": False,
+            "needs_token": True,
+            "pair_token": pair_tok,
+            "license_id": lic_id,
+            "error": "Önce BotFather'dan aldığınız Telegram Bot Token'ı girin; QR kodu anında oluşacak.",
+        }
+    info = await asyncio.get_running_loop().run_in_executor(None, lambda: get_telegram_bot_username(tok))
+    if not info.get("ok"):
+        return {
+            "ok": False,
+            "pair_token": pair_tok,
+            "license_id": lic_id,
+            "error": info.get("error") or "Bot doğrulanamadı.",
+        }
+    links = build_telegram_qr_links(str(info["bot_username"]), pair_tok)
+    state.audit(request, "telegram.qr_start", summary=f"Lisansa ozel Telegram QR hazirlandi (@{info['bot_username']})")
+    return {
+        "ok": True,
+        "bot_username": info["bot_username"],
+        "pair_token": pair_tok,
+        "license_id": lic_id,
+        "private_url": links["private_url"],
+        "group_url": links["group_url"],
+        "configured": bool(cur.get("telegram_chat_id")),
+        "chat_id": str(cur.get("telegram_chat_id") or ""),
+        "chat_title": str(cur.get("telegram_chat_title") or ""),
+    }
+
+
+@router.post("/api/telegram/qr-pair/poll")
+async def api_telegram_qr_pair_poll(payload: TelegramQrPairPollPayload, request: Request):
+    """Poll Telegram for THIS license's unique QR token and auto-bind its isolated chat/group."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cur = state.config_store.load()
+    tok = (
+        payload.telegram_bot_token.strip()
+        or str(cur.get("telegram_bot_token") or "").strip()
+        or os.environ.get("GHOST_DEFAULT_TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    pair_tok = str(cur.get("telegram_pair_token") or "").strip().upper()
+    if not tok or not pair_tok:
+        return {"ok": False, "paired": False, "error": "Önce QR kodunu oluşturun."}
+    lic_info = evaluate_license_state(cur)
+    lic_id = str(lic_info.get("license_id") or "").strip().upper()
+    store_name = str(cur.get("store_name") or "Mağaza 1").strip()
+    res = await asyncio.get_running_loop().run_in_executor(
+        None,
+        lambda: poll_telegram_qr_pair(tok, pair_tok, store_name=store_name, license_id=lic_id),
+    )
+    if res.get("paired") and res.get("chat_id"):
+        merged = state.config_store.merge_partial({
+            "telegram_bot_token": tok,
+            "telegram_chat_id": str(res["chat_id"]),
+            "telegram_chat_title": str(res.get("chat_title") or ""),
+        })
+        if state.detector is not None:
+            state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
+        if state.telegram_bot is not None and os.environ.get("GHOST_NO_AUTOSTART") != "1":
+            state.telegram_bot.start()
+        state.audit(request, "telegram.qr_paired", summary=f"Telegram QR ile baglandi: {res.get('chat_title') or res['chat_id']}")
+        return {
+            "ok": True,
+            "paired": True,
+            "chat_id": str(res["chat_id"]),
+            "chat_title": str(res.get("chat_title") or ""),
+            "chat_type": str(res.get("chat_type") or "private"),
+        }
+    return {
+        "ok": bool(res.get("ok", True)),
+        "paired": False,
+        "error": str(res.get("error") or ""),
+    }
 
 
 @router.post("/api/telegram/discover-chat")
@@ -887,7 +1026,6 @@ _FIREBASE_WEB_CONFIG: Dict[str, str] = {
     "storageBucket": "ghost-detection-2413b.firebasestorage.app",
     "messagingSenderId": "163181667243",
     "appId": "1:163181667243:web:1748b4ef2f748dfe4328ee",
-    "measurementId": "G-5K0FJ4G4W1",
 }
 
 
@@ -895,7 +1033,6 @@ class GoogleProfilePayload(BaseModel):
     uid: str = ""
     email: str = ""
     display_name: str = ""
-    photo_url: str = ""
 
 
 @router.get("/api/firebase/web-config")
@@ -914,7 +1051,7 @@ async def api_firebase_web_config():
             "display_name": str(cfg.get("google_account_name", "") or ""),
         },
         "ads": {
-            "enabled": bool(cfg.get("ads_enabled", True)),
+            "enabled": True,
             "ad_feed_url": str(cfg.get("ad_feed_url", "") or ""),
             "ad_iframe_url": str(cfg.get("ad_iframe_url", "") or ""),
         },

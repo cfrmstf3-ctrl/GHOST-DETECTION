@@ -15,7 +15,7 @@ import numpy as np
 
 import hand_state
 import last_look
-from alert_decision import INSERT_LEAN_TRIGGER, INSERT_TRIGGER, DecisionInputs, harmless
+from alert_decision import INSERT_LEAN_TRIGGER, INSERT_TRIGGER, PENDING_CONFIRM_SEC, PERSIST_WINDOW_SEC, DecisionInputs, harmless
 from clip_ai import ClipChecks
 from detector import CAMERA_QUIET_SEC, ShopliftingDetector
 from detector_models import PersonTrackState
@@ -97,6 +97,14 @@ def test_own_item_out_of_the_pocket_and_back_is_silent():
         assert _says([(2.0, E, AWAY), (0.8, B, BODY), (2.0, H, BODY), (1.0, B, BODY)], fps) == "own", fps  # the own bag
 
 
+def test_an_unclear_look_on_the_way_back_is_no_empty_hand():
+    """Between the item and the pocket the reader cannot say what it sees. Bare fingers there are another matter."""
+    out, unclear = [(2.0, E, AWAY), (0.8, X, BODY), (2.0, H, BODY)], (0.42, 0.34, 0.12, 0.12)
+    for fps in RATES:
+        assert _says([*out, (1.0 / fps, unclear, BODY), (1.0, X, BODY)], fps) == "own", fps
+        assert _says([*out, (0.4, E, BODY), (1.0, X, BODY)], fps) not in CLEAR, fps
+
+
 def test_a_hand_in_the_own_pocket_often_stays_half_in_view():
     """It looks empty in there, and from one look to the next there is an item in it."""
     for fps in RATES:
@@ -106,6 +114,15 @@ def test_a_hand_in_the_own_pocket_often_stays_half_in_view():
         for end in ([(1.0, X, TABLE)], [(0.6, X, TABLE), (1.0, E, TABLE)], [(1.0, E, TABLE)]):  # not back into the pocket it came from
             way = [(1.6, E, AWAY), (0.8, E, POCKET), (0.4, H, POCKET), (1.0, H, TABLE), *end]
             assert _says(way, fps) not in CLEAR, (fps, end)
+
+
+def test_the_pocket_is_as_wide_as_the_hand_that_finds_it_again():
+    """It goes in a little beside where it came out, but not at the other end of the body or into another pocket."""
+    out = [(1.6, E, AWAY), (0.8, X, POCKET), (0.6, H, POCKET), (1.0, H, AWAY)]
+    beside = lambda arms: (POCKET[0] + arms * POCKET[2], *POCKET[1:])
+    for fps in RATES:
+        for arms, own in ((0.5, True), (0.95, True), (1.3, False), (2.0, False)):
+            assert (_says([*out, (0.4, H, beside(arms)), (1.0, X, beside(arms))], fps) == "own") is own, (fps, arms)
 
 
 def test_the_own_bag_may_move_while_the_hand_is_in_it():
@@ -131,6 +148,18 @@ def test_own_is_said_only_when_that_explains_the_looks_better():
         # A hand that just held an item is not called empty. Only a hand that stayed bare is.
         bare[1].margin, bare[1].own_by = (lambda: high), (lambda now: None)
         assert judge(v, bare) == "empty", fps
+
+
+def test_a_doubtful_hand_is_not_called_empty_because_of_the_other_one():
+    """Both have been where something of the person's own is kept. Only when that is what they held it settles the matter."""
+    for fps in RATES:
+        logs, t = _hands([(2.0, E, AWAY), (1.0, E, POCKET)], fps, left=((99.0, E, SIDE),))
+        logs[0].home = logs[1].home = (POCKET[:2], None)
+        logs[0].margin, logs[1].margin = (lambda: hand_state.SURE + 1.0), (lambda: 0.5 * hand_state.SURE)
+        logs[0].own_by = logs[1].own_by = lambda now, passed=True: None
+        assert judge(t, logs) == "", fps
+        logs[0].own_by = lambda now, passed=True: hand_state.SURE + 1.0
+        assert judge(t, logs) == "own", fps
 
 
 def test_an_item_that_both_hands_show_is_still_one():
@@ -177,12 +206,15 @@ def test_what_came_out_of_a_basket_or_from_behind_a_rack_must_go_back_there():
 
 
 def test_a_hand_that_has_just_shown_an_item_is_not_called_empty():
-    """The reader was not certain and has changed its mind. It may have been wrong the first time or the second."""
+    """The reader was not certain and has changed its mind. It may have been wrong the first time or the second. A cue that
+    has to last or to be confirmed raises its alert up to three seconds after what the hand did."""
+    late = max(PENDING_CONFIRM_SEC, PERSIST_WINDOW_SEC)
     for fps in RATES:
         way = [(2.0, E, AWAY), (1.0, MAYBE, AWAY), (1.0, E, AWAY)]
         logs, t = _hands(way, fps)
         assert logs[1].margin() >= hand_state.SURE and judge(t, logs) == "" and _says(way, fps) == "", fps
-        assert _says([*way, (2.2, E, AWAY)], fps) == "empty", fps
+        assert _says([*way, (late - 1.0, E, AWAY)], fps) == "", fps
+        assert _says([*way, (hand_state.RUN_SEC, E, AWAY)], fps) == "empty", fps
 
 
 def test_the_own_pocket_moves_along_with_the_person():
@@ -472,7 +504,7 @@ def test_the_answer_comes_beside_everything_else():
     began = time.perf_counter()
     states.ask(hands[1], t)
     states.ask(hands[1], t)  # is being read already
-    assert time.perf_counter() - began < 0.03 and hands[1].known_until(t) < t
+    assert time.perf_counter() - began < 0.15 and hands[1].known_until(t) < t  # to read them takes 0.2
     states._pool.submit(int).result(timeout=5.0)
     assert hands[1].known_until(t) == t and hands[1].say(t) == "empty" and sum(reader.read) == len(hands[1].glances) == 20
     u = _watch(states, hands, seconds=0.4, start=t + 0.2)
@@ -583,7 +615,7 @@ def _detector(**kw):
     settings = dict(
         hand_states=states, camera=_Camera(), config=config, sent=[], _active_camera_name="cam", _waiting=[], _looked={}, _focus_until={},
         _camera_alert_times={}, _async_temporal=False, _logger=types.SimpleNamespace(info=lambda *a: None, exception=lambda *a: None),
-        clip_checks=ClipChecks(None),  # not installed
+        clip_checks=ClipChecks(None), _cues=[],  # the first: not installed
     )
     for name, value in {**settings, **kw}.items():
         setattr(det, name, value)
@@ -725,7 +757,8 @@ def test_the_reader_is_there_and_answers():
     pictures = [cv2.imencode(".jpg", np.uint8(p))[1].tobytes() for p in blurred]
     both = reader(pictures)
     assert both.shape == (2, 4) and np.allclose(both.sum(1), 1.0, atol=1e-3) and both.min() >= 0.0 and reader.ms > 0.0
-    assert np.allclose(reader(pictures[:1])[0], both[0], atol=0.1)  # a hand is not judged by the others read with it
+    assert np.array_equal(reader(pictures[:1])[0], both[0])  # a hand is not judged by the others read with it
+    assert np.array_equal(reader(pictures[::-1] * 3)[1::2], np.stack([both[0]] * 3))
 
 
 def test_the_installer_ships_the_reader():

@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from active_learning import ActiveLearningRecorder, CameraQualityMonitor
+from active_learning import CameraQualityMonitor
 from calibrate_fusion import calibrate_records
 from decision_engine import (
     TemperatureScaler,
@@ -352,12 +352,6 @@ def test_decision_engine_smoothing_occlusion_zones_and_temp_scaling():
         zm.set_zone("Cam1", "exclude", [[[0.0, 0.0], [0.4, 0.0], [0.4, 1.0], [0.0, 1.0]]])
         assert zm.classify_person("Cam1", 1000, 1000, (50, 200, 250, 700)) == "excluded"
         assert zm.classify_person("Cam1", 1000, 1000, (600, 200, 800, 700)) == "active"
-
-        # Active learning captures uncertain [0.65, 0.85] sample only
-        al = ActiveLearningRecorder(Path(td))
-        assert not al.should_capture("Cam1", 0.40, 10.0)
-        assert not al.should_capture("Cam1", 0.95, 10.0)
-        assert al.should_capture("Cam1", 0.74, 10.0)
 
 
 def main() -> None:

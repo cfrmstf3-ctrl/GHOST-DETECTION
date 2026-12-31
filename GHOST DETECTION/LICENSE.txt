@@ -1,35 +1,54 @@
-Ghost Detection Pro — Urun Lisansi ve Yasal Uyari (Surum 2.1.0)
+﻿Ghost Detection Pro — Ürün Lisansı ve Yasal Uyarı (Sürüm 2.5.0)
 ==================================================================
 
-1. Ticari Kullanim
-Bu yazilim ("Ghost Detection Pro"), tek magaza bilgisayari uzerinde yerel calisacak
-sekilde paketlenmistir. Yazilimin ticari kurulumu, yeniden dagitimi veya abonelikle
-sunulmasi ancak hak sahibinin yazili izni ve ucuncu parti bilesen lisanslarina
-(bkz. THIRD_PARTY_NOTICES.txt) tam uyum kosuluyla yapilabilir.
+1. Kullanım hakkı
+Bu program, lisans süresince lisanstaki bilgisayarda ve kamera sayısında kullanılabilir. Çoğaltmak,
+başkasına satmak veya abonelikle sunmak için hak sahibinin yazılı izni gerekir. Programın içindeki
+üçüncü taraf bileşenler kendi lisanslarına bağlıdır; onların verdiği hakları bu metin sınırlamaz.
+Parası iade edilen lisans sona erer. Program iptal edilip edilmediğini günde bir kez satıcıya sorar; iptali
+öğrenince haber verir ve bir gün sonra kameraları izlemeyi bırakır. Kayıtlarınız silinmez.
 
-2. Ucuncu Parti Bilesenler ve Model Agirliklari
-Dagitim paketinde yalniz acik kaynak izinli cikarim motorlari (OpenVINO, ONNX Runtime,
-OpenCV, FastAPI, scikit-learn, pyzmq, nlohmann/json, CPython) bulunur. Gelistirme
-ortaminda kullanilan Ultralytics paketinin AGPL-3.0 lisansi ve olasi ticari lisans
-gereksinimleri THIRD_PARTY_NOTICES.txt dosyasinda acikca belgelenmistir.
+2. Üçüncü taraf bileşenler
+Bileşenler, lisansları ve kaynak kod adresleri THIRD_PARTY_NOTICES.txt dosyasındadır.
 
-3. KVKK, Kisisel Veri ve Yuz Goruntusu Uyarisi (6698 Sayili Kanun)
-- Yazilim tum video analizini magaza icindeki yerel bilgisayarda gerceklestirir;
-  buluta goruntu, video veya biyometrik veri gondermez.
-- Yuz yakin cekim kaydi (save_face_crops) varsayilan olarak KAPALIDIR. Bu secenek
-  yalnizca magaza isletmecisinin acik tercihi ve hukuki sorumlulugu altinda acilabilir.
-- Magazada guvenlik kamerasi ve analitik kayit yapildigina dair KVKK aydinlatma
-  metni ve gorunur bilgilendirme levhalarinin bulundurulmasi isletmenin sorumlulugundadir.
-- Kanit kayitlari %ProgramData%\Ghost Detection\alerts\ altinda yerel saklanir ve
-  14 gun veya 2 GB sinirini asan ham medya otomatik silinir (operator tarafindan
-  arsivlenen feedback\ klasoru haric).
+3. KVKK ve kişisel veriler (6698 sayılı Kanun)
+- Kamera görüntüsü kişisel veridir. Veri sorumlusu mağazadır: kameraları nereye koyacağına, görüntüyü
+  neden ve ne kadar süre tutacağına mağaza karar verir. Aydınlatma metinleri, kamera levhası, gerekiyorsa
+  VERBİS kaydı ve yurt dışına aktarımın dayanağı mağazanın görevidir. Hazır belgeler ve kontrol listesi
+  programdadır: Ayarlar > Gizlilik > KVKK belgeleri.
+- Program görüntüyü mağazadaki bilgisayarda inceler ve orada saklar. Yüz tanımaz, kimlik, yaş veya
+  cinsiyet çıkarmaz, ses kaydetmez.
+- Kaydettiği görüntülerde herkesin başını kapatır. Bunu kendiliğinden yapar; arada bir yüz açık kalabilir.
+- Onaylanmayan uyarıların görüntüsü 2 gün, "Doğru" denenlerinki 180 gün sonra kendiliğinden silinir.
+  Süreler Ayarlar > Gizlilik bölümünden değiştirilir. "Kanıtı sakla" denen kayıt siz silene kadar durur.
+- Görüntü mağazadan yalnız şu üç durumda çıkar ve üçü de sizin seçiminizdir:
+  a) Telegram bağlarsanız uyarı videosu sizin Telegram hesabınıza gider. Telegram yurt dışındadır.
+     İsterseniz yalnız yazı gönderebilirsiniz.
+  b) İkinci kontrole izin verirseniz, program emin olamadığında o ana ait en çok 10 küçük resim, başlar
+     kapatılmış ve şifreli olarak, satıcının sunucusu üzerinden Google Gemini'ye (yurt dışı) gider.
+  c) Yedeği açarsanız alarm videolarının şifreli kopyası en çok 30 gün satıcının sunucusunda durur.
+- Program çalıştığını ve lisansı bildirmek için satıcının sunucusuna mağazanın adını, bilgisayar ve lisans
+  numarasını, sürümü, bilgisayarın yükünü, kamera sayısını ve günlük uyarı ve ziyaretçi sayısını gönderir.
+  Bu bilgide görüntü yoktur. Lisansın iptal edilip edilmediğini satıcının sitesine de (Vercel, yurt dışı)
+  sorar; oraya yalnız lisansın ve bilgisayarın numarası gider.
+- Panelin altındaki reklam, reklam ağı ancak siz izin verirseniz yüklenir.
+- Satıcı, yukarıdaki (b) ve (c) işlerini mağaza adına yapar (veri işleyen). Bunun için mağaza ile satıcı
+  arasında veri işleme sözleşmesi imzalanır; örneği KVKK belgeleri arasındadır.
+- Hiçbir kamera tuvaleti, soyunma kabinini, mescidi ve dinlenme yerini görmemelidir. Program çalışanların mesaisini
+  veya performansını izlemek için kullanılamaz.
 
-4. Hukuki sorumluluk reddi
-Ghost Detection Pro bir uyarı aracıdır. Hırsızlık hükmü vermez, kimseyi suçlu ilan etmez, gözaltı, arama, şikayet, dava veya icra gibi hiçbir hukuki süreci başlatmaz ve üstlenmez.
-Yazılımı geliştiren, dağıtan ve lisanslayan taraf, yazılımın kullanımından doğan hiçbir hukuki, cezai, idari veya mali sorumluluğu kabul etmez. Bu ret şunları da kapsar: kaçırılan olay, yanlış uyarı, bir kişinin haksız yere şüpheli sanılması, güvenlik personelinin uyarı üzerine yaptığı müdahale, arama, suç duyurusu, itibar kaybı, ciro kaybı, iş kaybı, veri kaybı, kamera veya bilgisayar arızası ve dolaylı zararlar.
-Alarm, “çıkışta kontrol edin” anlamındadır. Durdurma, üst arama, ödeme kontrolü ve suç duyurusu kararını yalnızca mağaza işletmecisi ve onun görevli personeli verir. Bu kararların hukuki sonucu işletmeciye aittir.
-İşletmeci, 6698 sayılı KVKK kapsamındaki aydınlatma, kamera bilgilendirmesi ve kayıt süresinden kendisi sorumludur. Yüz yakın çekimini açmak da işletmecinin kendi kararı ve sorumluluğudur.
-Yazılım “olduğu gibi” verilir. Belirli bir yakalama oranı, kesintisiz çalışma veya sıfır yanlış uyarı taahhüt edilmez.
+4. Hukuki sorumluluk
+Ghost Detection Pro bir uyarı aracıdır. Hırsızlık hükmü vermez, kimseyi suçlu ilan etmez, hiçbir hukuki
+süreci başlatmaz. Uyarılar yanlış olabilir, gerçek bir olay da kaçabilir; belirli bir yakalama oranı veya
+kesintisiz çalışma taahhüt edilmez.
+Alarm, "videoyu izleyin ve kendiniz değerlendirin" demektir. Bir kişiyle konuşma, ödeme kontrolü ve suç
+duyurusu kararını yalnız mağaza işletmecisi ve görevli personeli verir; bu kararların sonucu işletmeciye
+aittir. Kimse yalnız programın uyarısına dayanılarak durdurulamaz, aranamaz, suçlanamaz.
+Satıcı; kaçırılan olaydan, yanlış uyarıdan, personelin müdahalesinden, kamera veya bilgisayar arızasından,
+veri veya kazanç kaybından ve dolaylı zararlardan, kanunun izin verdiği ölçüde sorumlu değildir. Bu sınır
+satıcının kastını ve ağır kusurunu, kanunun satıcıya veri işleyen olarak yüklediği görevleri ve
+tüketicilerin kanundan doğan haklarını kapsamaz.
 
 5. Onay
-Kurulumu tamamlamak ve uygulamayı açmak, bu metnin okunup kabul edildiği anlamına gelir. Kabul edilmezse kurulum bitmez ve uygulama ana ekranı açılmaz.
+Kurulumu tamamlamak, bu metnin okunup kabul edildiği anlamına gelir. Bu onay bir KVKK açık rızası değildir;
+ikinci kontrol ve reklam ağı için program ayrıca sorar.

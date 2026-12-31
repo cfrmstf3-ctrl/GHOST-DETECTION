@@ -2,7 +2,7 @@
 
 Runs ONLY when the local AI engine flags a candidate alert or shelf-reach concealment sequence.
 Before leaving the store PC:
-  1. Faces/heads are blurred locally (KVKK privacy protection).
+  1. The heads of everybody in view are made unrecognisable locally (KVKK privacy protection, `hide_heads`).
   2. Each sampled chronological frame is stamped with elapsed time (#1 t=0.0s .. #8 t=+3.8s).
   3. A 2x close-up of the hands/waist/pocket/bag region ('EL/CEP ZOOM') is placed side-by-side
      with the 512px person frame so fast sleight-of-hand disappearances are clearly visible.
@@ -17,16 +17,22 @@ import gzip
 import http.client
 import json
 import os
+import re
 import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
+
+from evidence_pipeline import hide_heads
+from hub_link import HUB
 
 _TL_STATE = threading.local()
 
@@ -49,7 +55,9 @@ class _KeepAliveHTTPPool:
         self._idle: Dict[Tuple[str, str, int], List[Tuple[float, http.client.HTTPConnection]]] = {}
         self._ssl_ctx = ssl.create_default_context()
 
-    def _acquire(self, scheme: str, host: str, port: int, timeout_sec: float) -> Tuple[http.client.HTTPConnection, bool]:
+    def _acquire(
+        self, scheme: str, host: str, port: int, timeout_sec: float, context: Optional[ssl.SSLContext]
+    ) -> Tuple[http.client.HTTPConnection, bool]:
         key = (scheme, host, port)
         now = time.monotonic()
         with self._lock:
@@ -68,7 +76,7 @@ class _KeepAliveHTTPPool:
                 except Exception:
                     pass
         if scheme == "https":
-            return http.client.HTTPSConnection(host, port, timeout=float(timeout_sec), context=self._ssl_ctx), False
+            return http.client.HTTPSConnection(host, port, timeout=float(timeout_sec), context=context or self._ssl_ctx), False
         return http.client.HTTPConnection(host, port, timeout=float(timeout_sec)), False
 
     def _release(self, key: Tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
@@ -82,7 +90,10 @@ class _KeepAliveHTTPPool:
         except Exception:
             pass
 
-    def post(self, url: str, body: bytes, headers: Dict[str, str], timeout_sec: float) -> Tuple[int, str, bytes]:
+    def post(
+        self, url: str, body: bytes, headers: Dict[str, str], timeout_sec: float, context: Optional[ssl.SSLContext] = None
+    ) -> Tuple[int, str, bytes]:
+        """`context`: the certificate to expect from `url`, if it is not one of the usual ones."""
         parsed = urllib.parse.urlsplit(url)
         scheme = (parsed.scheme or "http").lower()
         host = parsed.hostname or ""
@@ -95,7 +106,7 @@ class _KeepAliveHTTPPool:
 
         last_exc: Optional[BaseException] = None
         for attempt in range(2):
-            conn, reused = self._acquire(scheme, host, port, timeout_sec)
+            conn, reused = self._acquire(scheme, host, port, timeout_sec, context)
             try:
                 conn.request("POST", path_q, body=body, headers=req_headers)
                 resp = conn.getresponse()
@@ -128,6 +139,7 @@ _VLM_HTTP_POOL = _KeepAliveHTTPPool()
 DEFAULT_CLOUD_VLM_URL = "http://93.177.102.28/api/vlm/verify"
 FALLBACK_CLOUD_VLM_URL = "https://ghost-detection-pro.vercel.app/api/vlm/verify"
 FocusRect = Tuple[float, float, float, float]  # normalized (x1, y1, x2, y2) inside person crop
+Heads = Sequence[Tuple[int, int, int, int]]  # where they are in a picture, in its pixels
 TrailData = Any  # dict {"L": [(x,y)...], "R": [(x,y)...]} or list[(x,y)]
 FrameItem = Union[
     np.ndarray,
@@ -135,20 +147,8 @@ FrameItem = Union[
     Tuple[float, np.ndarray, Optional[FocusRect]],
     Tuple[float, np.ndarray, Optional[FocusRect], Optional[np.ndarray]],
     Tuple[float, np.ndarray, Optional[FocusRect], Optional[np.ndarray], Optional[TrailData]],
+    Tuple[float, np.ndarray, Optional[FocusRect], Optional[np.ndarray], Optional[TrailData], Heads],
 ]
-
-
-def _blur_head_band(crop: np.ndarray) -> np.ndarray:
-    """KVKK local privacy blur over the upper head band of a person crop before cloud upload."""
-    if crop is None or crop.size == 0:
-        return crop
-    out = crop.copy()
-    h, w = out.shape[:2]
-    head_h = max(8, int(h * 0.28))
-    roi = out[:head_h, :]
-    k = max(11, (min(head_h, w) // 3) | 1)
-    out[:head_h, :] = cv2.GaussianBlur(roi, (k, k), 0)
-    return out
 
 
 def _unpack_item(
@@ -345,6 +345,7 @@ def _compose_vlm_frame(
     trail_data: Optional[TrailData] = None,
     distant_mode: bool = False,
     blur_faces: bool = True,
+    heads: Optional[Heads] = None,
     hand_zoom: bool = True,
     max_side: int = 512,
 ) -> np.ndarray:
@@ -353,8 +354,10 @@ def _compose_vlm_frame(
     - Distant ceiling CCTV (`distant_mode=True`): side-by-side 'GENIS RAF' aisle context
       + Detail-SR 2x enhanced 'HD YAKIN' shopper zoom with Set-of-Mark hand trajectory arrow.
     """
-    safe = _blur_head_band(crop) if blur_faces else crop.copy()
-    h, w = safe.shape[:2]
+    h, w = crop.shape[:2]
+    if heads is None:  # unknown. The crop is twice as big as the person, so that their head may be well below its top
+        heads = [(0, 0, w, int(0.42 * h))]
+    safe = hide_heads(crop, heads if blur_faces else ())  # `ctx_crop` has been treated when it was cut out
     ts_lbl = f"#{idx + 1} t=+{rel_sec:.1f}s" if (rel_sec is not None and rel_sec > 0.04) else (f"#{idx + 1} t=0.0s" if rel_sec is not None else f"#{idx + 1}")
 
     # Upgrade #1 + #3 + #4: Distant CCTV dual-panel ('RAF' context + Detail-SR 2x 'HD YAKIN' + hand trajectory arrow)
@@ -464,17 +467,37 @@ def _encode_jpeg_b64(img: np.ndarray, max_side: int = 680, quality: int = 82) ->
     return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+_PLAIN_LETTERS = str.maketrans("çğıöşüâîÇĞİÖŞÜ", "cgiosuaicgiosu")
+_TO_THE_MOUTH = re.compile(r"\b(tuket|agz|yiyor|yiyip|yedi|yemekte|iciyor|icip|icti|icmekte|yudum|isir)")
+_HIDDEN = re.compile(r"\b(sakla|gizle|cebine|cebe|cantasina|cantaya|koynuna|soktu|sokuyor|sokmakta|sokarak)")
+
+
+def eats_or_drinks(answer: Dict[str, Any], trigger: str = "") -> bool:
+    """The "theft" the cloud AI saw is somebody eating or drinking.
+
+    Its question counts that as theft, too, but whose bottle it is no picture shows: half of the phone alarms of two days
+    were people with a drink of their own. All of those answers said so in words, none that spoke of hiding did."""
+    if str(answer.get("verdict") or "").lower() != "theft":
+        return False
+    words = str(answer.get("reason_tr") or "").translate(_PLAIN_LETTERS).lower()
+    return not _HIDDEN.search(words) and (trigger == "in_store_consumption" or _TO_THE_MOUTH.search(words) is not None)
+
+
 def apply_vlm_verdict(
     vlm_result: Optional[Dict[str, Any]],
     current_level: str,
     trigger: str,
     current_reason: str,
+    from_shelf: bool = False,
 ) -> Tuple[Optional[str], str]:
-    """Combine VLM referee result with local engine decision.
+    """Combine VLM referee result with local engine decision. `from_shelf`: they reached into a drawn shelf before.
 
     Returns (new_level_or_None_to_drop, new_reason).
-    Never drops `exit_without_checkout` and always fails open if VLM is unavailable/uncertain.
-    """
+    Never drops `exit_without_checkout` and always fails open if VLM is unavailable/uncertain: an unsure answer used to
+    delete the notes of the video models, three of the twelve thefts recorded at the desk among them.
+    What the engine is sure of does not vanish because the cloud AI sees "normal" (its answer to nearly everything it
+    cannot make out, always with 95 % and more): it stays as a note. So does a hand that went to the mouth
+    (`eats_or_drinks`)."""
     if trigger == "exit_without_checkout" or not vlm_result or not vlm_result.get("available"):
         return current_level, current_reason
 
@@ -493,18 +516,18 @@ def apply_vlm_verdict(
 
     if verdict == "theft" and conf >= 0.62:
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
+        if eats_or_drinks(vlm_result, trigger) and not from_shelf:
+            return "suspect" if conf >= 0.92 else current_level, reason
         return "alarm", reason
 
     if verdict in ("own_item", "placing_back"):
         if (current_level != "alarm" and conf >= 0.72) or (current_level == "alarm" and conf >= 0.85):
             return None, reason_tr or verdict
     if verdict == "normal":
-        if (current_level != "alarm" and conf >= 0.82) or (current_level == "alarm" and conf >= 0.92):
+        if current_level != "alarm" and conf >= 0.82:
             return None, reason_tr or verdict
-    if verdict == "uncertain" and current_level != "alarm":
-        # Drop weak visual-only notes on uncertain, but keep physical pocket/bag triggers intact
-        if trigger not in ("pose_rule", "bag_rule", "pocket_insert", "pocket_insert_lean", "pose_persistent", "bag_persistent"):
-            return None, reason_tr or "uncertain_suspect_dropped"
+        if current_level == "alarm" and conf >= 0.92:
+            return "suspect", current_reason
 
     return current_level, current_reason
 
@@ -557,8 +580,109 @@ class QuestionBudget:
             return True
 
 
+People = Sequence[Tuple[int, Sequence[float]]]  # track id and box of everybody a question is about
+
+
+@dataclass(eq=False)
+class Question:
+    """A question to the cloud AI about one or two people. Whoever wants to know the same goes by the same answer."""
+
+    ALERT = -1  # `prio` of an alert the rules have raised; a mere cue has 0 (the strongest) to 3
+
+    people: People
+    at: float  # the moment it is about, by the time of the pictures
+    prio: int
+    answer: Dict[str, Any] = field(default_factory=dict)
+    done: threading.Event = field(default_factory=threading.Event)
+    taken: bool = False  # an alert goes by the answer: the cue that asked sends nothing of its own
+    rang: bool = False  # the answer was "theft" and the staff has been alarmed
+
+    BEFORE_SEC, AFTER_SEC = 4.0, 1.5  # its pictures show that much around the moment
+
+    @property
+    def theft(self) -> bool:
+        return bool(self.answer.get("available")) and apply_vlm_verdict(self.answer, "suspect", "", "")[0] == "alarm"
+
+    def answer_for(self, moment: float) -> Optional[Dict[str, Any]]:
+        """The answer, if it says something about this moment: its pictures show it, or they show a theft anyway."""
+        shown = -self.BEFORE_SEC <= moment - self.at <= self.AFTER_SEC
+        return self.answer if self.answer.get("available") and (shown or self.theft) else None
+
+
+class IncidentQuestions:
+    """One incident, one question.
+
+    A hand on its way from a shelf to a pocket was asked about as a cue, as the alert of the rules and as the "team" of
+    whoever stood there: about four questions within seconds, and the quota of a day was used up before the evening."""
+
+    QUIET_SEC = 12.0  # after a question about somebody no other cue of theirs is asked about, unless it is a stronger one
+    KNOWN_SEC = 30.0  # whom the AI has called a thief it is not asked about again for this long
+    SAME_PLACE_SEC = 4.0  # somebody who stands where the other stood so lately is the same person under a new number
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.asked: Dict[str, Deque[Question]] = {}  # by camera
+
+    @classmethod
+    def _same(cls, a: People, b: People, apart: float) -> bool:
+        for tid, box in a:
+            for other, place in b:
+                if int(tid) == int(other):
+                    return True
+                if abs(apart) <= cls.SAME_PLACE_SEC:
+                    wide = min(box[2], place[2]) - max(box[0], place[0])
+                    high = min(box[3], place[3]) - max(box[1], place[1])
+                    small = min((q[2] - q[0]) * (q[3] - q[1]) for q in (box, place))
+                    if wide > 0 and high > 0 and wide * high >= 0.7 * small:
+                        return True
+        return False
+
+    def about(self, camera: str, people: People, now: float, within: float) -> Optional[Question]:
+        """The latest question about one of these people."""
+        with self.lock:
+            for q in reversed(self.asked.get(camera, ())):
+                if abs(now - q.at) <= within and self._same(people, q.people, now - q.at):
+                    return q
+        return None
+
+    def quiet(self, camera: str, people: People, now: float, prio: int) -> bool:
+        """Has something at least as strong as this cue been asked about them just now?"""
+        latest = self.about(camera, people, now, self.QUIET_SEC)
+        return latest is not None and latest.prio <= prio
+
+    def ask(self, camera: str, people: People, at: float, prio: int) -> Question:
+        question = Question(people, at, prio)
+        with self.lock:
+            self.asked.setdefault(camera, deque(maxlen=24)).append(question)
+        return question
+
+    def take(self, question: Question) -> bool:
+        """An alert will go by this answer. False: it is there already, and whoever asked has acted on it."""
+        with self.lock:
+            question.taken = question.taken or not question.done.is_set()
+            return question.taken
+
+    def answered(self, question: Question, answer: Optional[Dict[str, Any]]) -> bool:
+        """True: an alert goes by it."""
+        with self.lock:
+            question.answer = dict(answer or {})
+            question.done.set()
+            return question.taken
+
+    def rings(self, question: Question) -> bool:
+        """True once: the alarm this answer raises. Whatever else goes by it is about the same incident."""
+        with self.lock:
+            first, question.rang = not question.rang, True
+            return first
+
+
 class CloudVLMVerifier:
     """Verifies candidate alerts against the 2-stage Vercel Gemini proxy (or custom GPU VLM)."""
+
+    # Nobody answers: every event would only wait for the refusal. So the engine decides alone for a while, then one
+    # question tries again.
+    QUOTA_REST_SEC, BUSY_REST_SEC = 900.0, 60.0
+    FAILED_REST_SEC, FAILURES = 120.0, 3  # after so many failures in a row, twice as long each time up to QUOTA_REST_SEC
 
     def __init__(
         self,
@@ -583,6 +707,10 @@ class CloudVLMVerifier:
         self.calls_today: int = 0
         self.last_quota: Dict[str, Any] = {}
         self.budget = QuestionBudget()
+        self.clock = time.monotonic
+        self._rest_until = 0.0
+        self._failures = 0  # in a row
+        self.no_answer = ""  # why nobody is asked right now
 
     def _bump_day_counter(self) -> None:
         import time as _t
@@ -592,7 +720,36 @@ class CloudVLMVerifier:
             self.calls_today = 0
         self.calls_today += 1
 
-    def verify(
+    @property
+    def resting(self) -> bool:
+        """An answer is not to be expected (`_outcome`)."""
+        return self.clock() < self._rest_until
+
+    def _outcome(self, res: Dict[str, Any]) -> None:
+        reason = str(res.get("reason") or res.get("error") or "")
+        if res.get("available"):
+            self._failures, self._rest_until, self.no_answer = 0, 0.0, ""
+            return
+        if reason in ("no_frames_or_url", "encode_failed"):
+            return
+        if "daily_quota_exceeded" in reason or reason.startswith(("HTTP 401", "HTTP 403")):
+            rest = self.QUOTA_REST_SEC
+        elif reason.startswith("HTTP 429"):
+            rest = self.BUSY_REST_SEC
+        else:
+            self._failures += 1
+            if self._failures < self.FAILURES:
+                return
+            rest = min(self.QUOTA_REST_SEC, self.FAILED_REST_SEC * 2.0 ** (self._failures - self.FAILURES))
+        self._rest_until, self.no_answer = self.clock() + rest, reason
+
+    def verify(self, tube_frames: Sequence[Any], **how: Any) -> Dict[str, Any]:
+        """The answer of the cloud AI about these pictures; `how`: see `_verify`."""
+        res = self._verify(tube_frames, **how)
+        self._outcome(res)
+        return res
+
+    def _verify(
         self,
         tube_frames: Sequence[Any],
         *,
@@ -642,6 +799,7 @@ class CloudVLMVerifier:
                 trail_data=trail_data,
                 distant_mode=eff_distant,
                 blur_faces=blur_faces,
+                heads=picks[idx][5] if isinstance(picks[idx], tuple) and len(picks[idx]) > 5 else None,
                 hand_zoom=hand_zoom,
                 max_side=512,
             )
@@ -685,21 +843,18 @@ class CloudVLMVerifier:
             urls_to_try.append(FALLBACK_CLOUD_VLM_URL)
 
         use_proxy = bool(os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY") or os.environ.get("http_proxy") or os.environ.get("https_proxy"))
+
+        def send(url: str, context: Optional[ssl.SSLContext]) -> Tuple[int, str, bytes]:
+            if not use_proxy:
+                return _VLM_HTTP_POOL.post(url, payload, headers, self.timeout_sec, context)
+            req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=self.timeout_sec, context=context) as resp:
+                return int(resp.status), "", resp.read()
+
         last_err = "vlm_unreachable"
         for target_url in urls_to_try:
             try:
-                if use_proxy:
-                    req = urllib.request.Request(
-                        target_url,
-                        data=payload,
-                        headers=headers,
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-                        status, reason_str, raw_bytes = int(resp.status), "", resp.read()
-                else:
-                    status, reason_str, raw_bytes = _VLM_HTTP_POOL.post(target_url, payload, headers, self.timeout_sec)
-
+                status, reason_str, raw_bytes = HUB.call(target_url, send, private=True)
                 if status in (401, 403, 429):
                     err_body = raw_bytes.decode("utf-8", "ignore")[:180]
                     return {"available": False, "verdict": "uncertain", "reason": f"HTTP {status}: {err_body or reason_str}"[:120]}

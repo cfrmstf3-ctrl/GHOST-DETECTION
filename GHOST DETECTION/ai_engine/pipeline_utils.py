@@ -98,13 +98,21 @@ class LatestFrameQueue(Generic[T]):
 LOOKS_PER_SEC = 5.0
 
 
-def analysis_due(step: int, since_last: float) -> bool:
-    """Load shedding: every `step`-th picture of a 30 FPS camera, but measured in time instead of pictures.
+EARLY_SEC = 0.5 / 30.0  # so much earlier a picture is taken rather than waiting for the next one
 
-    Counting pictures also thinned out slow cameras (12 FPS IP camera on a busy PC: 3 looks a second, too few to see a
-    hand go into a pocket) and after every slow analysis the next one still had to wait for the right picture number.
-    """
-    return since_last < 0.0 or since_last >= (step - 0.5) / 30.0
+
+def look_due(last: float, now: float, every: float) -> bool:
+    """Is it time for the next look at a camera? `last`: what `looked` gave for the one before (after an early look a little
+    more than its time); `every`: in seconds."""
+    return not -EARLY_SEC <= now - last < every - EARLY_SEC
+
+
+def looked(last: float, now: float, every: float) -> float:
+    """What to keep as the time of a look at `now`.
+
+    Pictures come only every so often, so most looks are a little late, and the next one makes up for it. Otherwise a camera
+    with 12 pictures a second was looked at four times instead of five, and one with six pictures three times."""
+    return max(last + every, now - every) if now >= last - EARLY_SEC else now  # the clock may be set back
 
 
 ENOUGH_LOOKS_PER_SEC = 3.0  # with fewer, a hand can be in the pocket before the next look

@@ -3,58 +3,123 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>6698 Sayılı KVKK — Mağaza Güvenlik Kamerası Aydınlatma Metni</title>
+  <title>Güvenlik Kamerası Aydınlatma Metni (KVKK)</title>
   <style>
-    @page { size: A4; margin: 16mm; }
+    @page { size: A4; margin: 15mm; }
     * { box-sizing: border-box; }
-    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.55; }
-    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 36px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
-    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: #334155; }
+    .toolbar p { flex: 1 1 320px; margin: 0; font-size: 13px; }
+    .toolbar a { color: #3730a3; font-weight: 600; }
+    .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
-    h1 { font-size: 21px; margin: 10px 0 6px; color: #0f172a; }
-    h2 { font-size: 14.5px; margin: 16px 0 6px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
-    p, li { font-size: 13.5px; margin: 0 0 6px; }
-    ul { margin: 4px 0 8px 20px; padding: 0; }
-    .fill { display: inline-block; min-width: 190px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
-    .box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin: 12px 0; font-size: 13px; }
-    .foot { margin-top: 22px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
-    @media print { body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; } }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    h2 { font-size: 14.5px; margin: 15px 0 5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; break-after: avoid; }
+    p, li, td, th { font-size: 13.3px; }
+    p { margin: 0 0 6px; }
+    ul, ol { margin: 4px 0 8px 20px; padding: 0; }
+    li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #f1f5f9; }
+    [data-f] { display: inline-block; min-width: 24px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
+    [data-c] { font-weight: 600; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    [hidden] { display: none !important; }
+    @media print {
+      body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+      [data-f] { color: #0f172a; border-bottom-color: transparent; }
+    }
   </style>
 </head>
 <body>
   <div class="toolbar">
-    <span style="font-size:13px;color:#334155;">Mağaza girişi ve kasa yanına asılmak üzere A4 şablon — mavi alanlara tıklayıp işletme bilgilerinizi yazabilirsiniz.</span>
-    <button class="btn" onclick="window.print()">🖨️ A4 Yazdır / PDF Kaydet</button>
+    <p>Mavi yerlere tıklayıp yazın; bir belgede yazdığınız öbürlerine de geçer. Mavi olmayan süreler ve satırlar programın ayarlarına göre dolar.</p>
+    <a href="KVKK_KONTROL_LISTESI.html">Kontrol listesi</a>
+    <button class="btn" onclick="window.print()">Yazdır / PDF kaydet</button>
+    <label><input type="checkbox" data-opt="telegram" checked /> Telegram'a video gidiyor</label>
+    <label><input type="checkbox" data-opt="gemini" checked /> İnternetteki yapay zekâya soruluyor</label>
+    <label><input type="checkbox" data-opt="kopya" checked /> Satıcının sunucusunda kopya duruyor</label>
+    <label><input type="checkbox" data-opt="egitim" checked /> Eğitim için kopya saklanıyor</label>
   </div>
   <article class="sheet">
-    <span class="badge">6698 SAYILI KVKK MADDE 10 AYDINLATMA METNİ</span>
-    <h1>Güvenlik Kamerası ve Fiziksel Mekân Güvenliği Aydınlatma Metni</h1>
-    <p><strong>Veri Sorumlusu:</strong> <span class="fill" contenteditable="true">[İŞLETME / MAĞAZA UNVANI]</span></p>
-    <p><strong>Adres / İletişim:</strong> <span class="fill" contenteditable="true">[MAĞAZA ADRESİ &amp; E-POSTA / TELEFON]</span></p>
+    <span class="badge">6698 SAYILI KANUN (KVKK) MADDE 10</span>
+    <h1>Güvenlik Kamerası Aydınlatma Metni</h1>
+    <p><strong>Veri sorumlusu:</strong> <span data-f="unvan">[İşletmenin unvanı]</span><br />
+    <strong>Adres ve iletişim:</strong> <span data-f="adres">[Mağazanın adresi]</span> <span data-f="iletisim">[E-posta ve telefon]</span></p>
 
-    <h2>1. İşlenen Kişisel Veriler ve İşleme Amacı</h2>
-    <p>Mağazamızda fiziksel mekân güvenliğinin sağlanması, ürün kayıplarının önlenmesi ve olası uyuşmazlıklarda delil teşkil etmesi amacıyla kapalı devre güvenlik kameraları (CCTV) ile görüntü kaydı alınmakta; yalnızca mağaza içindeki yerel bilgisayarda çalışan hareket/uyarı destek yazılımı kullanılmaktadır.</p>
+    <h2>1. Hangi bilgileriniz işlenir?</h2>
+    <p>Mağazamızda güvenlik kameraları vardır; ses kaydedilmez. Görüntüler kayıt cihazımızda saklanır ve mağazadaki bilgisayarda çalışan bir program tarafından da incelenir. Program bir ürünün gizlenmiş olabileceğini fark ederse yaklaşık 10 saniyelik bir video ile birkaç resim kaydeder; yanına tarihi, saati, kameranın adını ve görevlinin kararını yazar.</p>
+    <p>Program <strong>kimseyi yüzünden tanımaz</strong>, kim olduğunuzu, yaşınızı veya cinsiyetinizi çıkarmaz. Kaydettiği görüntülerde herkesin başını kapatır; bunu kendiliğinden yaptığı için arada bir yüz açık kalabilir. Aynı kişiyi iki kamerada karıştırmamak için kıyafetinin renklerini kısa süre hatırlar; bu bilgi kaydedilmez, en geç gün sonunda silinir. Kaç kişinin geçtiğini de sayar; bu sayılar kimseyi göstermez.</p>
 
-    <div class="box">
-      <strong>Önemli Gizlilik Güvencesi:</strong> Sistemde <strong>yüz tanıma veya biyometrik kimliklendirme yapılmaz</strong>. Görüntüler üçüncü parti bulut sunuculara veya yurt dışına aktarılmaz; kayıtlar yalnızca mağaza içindeki yerel cihazda işlenir.
-    </div>
+    <h2>2. Hangi amaçla ve hangi hukuki sebeple?</h2>
+    <p>Amaç yalnızca mağazanın, müşterilerin ve çalışanların güvenliğini sağlamak, hırsızlığı önlemek, bir olay olduğunda hakkımızı korumak ve yetkili makamlara bilgi vermektir. Görüntüler reklam için kullanılmaz.</p>
+    <p>Görüntüler kameralarla ve otomatik yolla elde edilir. Hukuki sebep, KVKK madde 5/2-f'dir: temel hak ve özgürlüklerinize zarar vermemek kaydıyla, meşru menfaatimiz için işlemenin zorunlu olması. Bir olay yaşanırsa madde 5/2-e de geçerlidir: bir hakkın tesisi, kullanılması veya korunması için işlemenin zorunlu olması.</p>
 
-    <h2>2. Hukuki Sebep ve Toplama Yöntemi</h2>
-    <p>Görüntü kayıtları, 6698 sayılı Kişisel Verilerin Korunması Kanunu'nun 5/2-f maddesinde yer alan <em>"ilgili kişinin temel hak ve özgürlüklerine zarar vermemek kaydıyla, veri sorumlusunun meşru menfaatleri için veri işlenmesinin zorunlu olması"</em> hukuki sebebine dayalı olarak elektronik ortamda otomatik yöntemlerle toplanmaktadır.</p>
+    <h2>3. Kararı program vermez</h2>
+    <p>Programın uyarısı suçlama değildir. Görüntüyü yetkili bir görevli izler, değerlendirmeyi o yapar.</p>
 
-    <h2>3. Saklama Süresi ve Aktarım</h2>
+    <h2>4. Kimlere aktarılır?</h2>
     <ul>
-      <li>Kayıtlar yerel diskte en fazla <span class="fill" contenteditable="true" style="min-width:60px;">14 gün</span> süreyle saklanır; süresi dolan kayıtlar sistem tarafından otomatik olarak silinir.</li>
-      <li>Kayıtlar, yetkili kamu kurum ve kuruluşlarının (savcılık, emniyet, mahkemeler) yasal talebi dışında üçüncü kişilerle paylaşılmaz.</li>
+      <li data-if="telegram">Uyarı videosu, başlar kapatılmış olarak, Telegram uygulamasıyla mağazanın görevli kişilerine gider. Telegram'ın bilgisayarları yurt dışındadır.</li>
+      <li data-if="gemini">Program emin olamadığında o ana ait en çok 10 küçük resim, başlar kapatılmış ve şifreli olarak, program sağlayıcımız <span data-f="satici_unvan">[Program satıcısının unvanı]</span> üzerinden Google'ın yapay zekâ hizmetine (Gemini) gider. Google'ın bilgisayarları yurt dışındadır.</li>
+      <li data-if="kopya">Alarm videolarının başları kapatılmış, şifreli bir kopyası en çok 30 gün program sağlayıcımızın sunucusunda durur.</li>
+      <li>Suç şüphesinde ya da kanuni bir istek olduğunda kolluk, savcılık ve mahkemeler.</li>
+    </ul>
+    <p>Bunların dışında kimseyle paylaşılmaz.</p>
+    <p data-if="yurtdisi">Yurt dışına aktarımın dayanağı (KVKK madde 9): <span data-f="yurtdisi">[ör. ../../.... tarihli standart sözleşme]</span></p>
+
+    <h2>5. Ne kadar saklanır?</h2>
+    <ul>
+      <li>Kayıt cihazındaki sürekli kayıt: <span data-f="kayit_gun">[.. gün]</span></li>
+      <li>Programın uyarı görüntüleri: <span data-c="uyari">2 gün</span>, sonra kendiliğinden silinir. Tarih, kamera ve karar bilgisi 90 gün kalır.</li>
+      <li>Görevlinin doğruladığı olaylar: <span data-c="dogru">180 gün</span>. Polise, savcılığa veya mahkemeye giden olaylar iş sonuçlanana kadar.</li>
+      <li data-if="egitim">Görevlinin karar verdiği olayların kopyası: programı mağazaya alıştırmak için 90 gün.</li>
     </ul>
 
-    <h2>4. İlgili Kişinin KVKK Madde 11 Hakları</h2>
-    <p>KVKK'nın 11. maddesi kapsamındaki taleplerinizi (bilgi alma, silinmesini isteme vb.) yazılı olarak yukarıdaki mağaza adresine veya iletişim e-posta adresine iletebilirsiniz.</p>
+    <h2>6. Haklarınız</h2>
+    <p>KVKK madde 11'e göre görüntünüzün işlenip işlenmediğini, neden işlendiğini ve kimlere aktarıldığını öğrenebilir; yanlışsa düzeltilmesini, silinmesini ve bunun aktarılan kişilere de bildirilmesini isteyebilir; yalnız otomatik incelemeyle aleyhinize çıkan bir sonuca itiraz edebilir; zarar gördüyseniz giderilmesini isteyebilirsiniz.</p>
+    <p>Başvurunuzu yukarıdaki adrese yazılı olarak yapabilirsiniz. Tarihi, saati ve o günkü kıyafetinizi yazmanız görüntüyü bulmamızı kolaylaştırır. En geç 30 gün içinde ücretsiz yanıt veririz. Yanıtı yeterli bulmazsanız Kişisel Verileri Koruma Kurulu'na şikâyet edebilirsiniz.</p>
 
-    <div class="foot">
-      Not: Bu şablon bilgilendirme amaçlıdır. İşletmeci, 6698 sayılı KVKK kapsamındaki aydınlatma metninin kendi faaliyetine uygunluğundan ve görünür alanlara asılmasından kendisi sorumludur.
-    </div>
+    <div class="foot">Son güncelleme: <span data-f="tarih">[gün.ay.yıl]</span></div>
   </article>
+  <script>
+    // Fields of the same name are filled together in all documents. What is written stays in this browser.
+    const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    const memory = (key, value) => {
+      try { if (value !== undefined) localStorage.setItem('belge_' + key, value); return localStorage.getItem('belge_' + key); } catch { return null; }
+    };
+    each('[data-f]', el => {
+      const name = el.dataset.f;
+      el.contentEditable = 'true';
+      el.textContent = memory(name) || el.textContent;
+      el.addEventListener('focus', () => { if (el.textContent.startsWith('[')) getSelection().selectAllChildren(el); });
+      el.addEventListener('input', () => {
+        memory(name, el.textContent);
+        each(`[data-f="${name}"]`, other => { if (other !== el) other.textContent = el.textContent; });
+      });
+    });
+    const choose = (name, on) => {
+      each(`[data-opt="${name}"]`, box => { box.checked = on; });
+      each(`[data-if="${name}"]`, el => { el.hidden = !on; });
+      const abroad = [...document.querySelectorAll('[data-opt="telegram"], [data-opt="gemini"]')].some(box => box.checked);
+      each('[data-if="yurtdisi"]', el => { el.hidden = !abroad; });
+    };
+    each('[data-opt]', box => { box.onchange = () => choose(box.dataset.opt, box.checked); });
+    each('[data-mark]', box => { box.checked = memory(box.dataset.mark) === '1'; box.onchange = () => memory(box.dataset.mark, box.checked ? '1' : '0'); });
+    // Opened from the program: what the shop has really switched on, and how long it really keeps the records.
+    if (location.protocol !== 'file:') fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+      if (!cfg || !cfg.retention_hours) return;
+      const days = n => n % 365 === 0 ? `${n / 365} yıl` : `${n} gün`;
+      each('[data-c="uyari"]', el => { el.textContent = days(Math.round(cfg.retention_hours / 24)); });
+      each('[data-c="dogru"]', el => { el.textContent = days(Math.round(cfg.confirmed_retention_days)); });
+      choose('telegram', !!(cfg.telegram_configured && cfg.telegram_video));
+      choose('gemini', !!cfg.vlm_check_enabled);
+      choose('kopya', !!cfg.hub_evidence_backup);
+      choose('egitim', !!cfg.active_learning_enabled);
+    }).catch(() => {});
+  </script>
 </body>
 </html>

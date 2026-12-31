@@ -77,14 +77,18 @@ def cuda_available() -> bool:
         return False
 
 
+def _int8_wanted() -> bool:
+    """The INT8 versions are a third faster, but on 24 recorded thefts each of the two lost the one of 632d7f71, and together
+    they lost another (30.12.2026). So they are only used when asked for."""
+    return os.environ.get("GHOST_ENABLE_INT8", "0").strip() == "1"
+
+
 def _openvino_dir(base: Path) -> Optional[Tuple[Path, str]]:
     stem = base.stem if base.suffix else base.name
     if stem.endswith("_openvino_model") and base.is_dir() and any(base.glob("*.xml")):
         return base, "openvino"
     variants = [("_int8_openvino_model", "openvino-int8"), ("_openvino_model", "openvino")]
-    if os.environ.get("GHOST_DISABLE_INT8", "0").strip() == "1":
-        variants = variants[1:]
-    for suffix, tag in variants:
+    for suffix, tag in variants if _int8_wanted() else variants[1:]:
         folder = base.with_name(stem + suffix)
         if folder.is_dir() and any(folder.glob("*.xml")):
             return folder, tag
@@ -107,8 +111,8 @@ def resolve_weights(model_path: str, target_imgsz: Optional[int] = None) -> Tupl
     stem = p.stem if p.suffix else p.name
     onnx_fp = p.with_suffix(".onnx")
 
-    # 0) Always prefer a quantized INT8 OpenVINO IR directory if present (OpenVINO reshapes it to target_imgsz!)
-    if os.environ.get("GHOST_DISABLE_INT8", "0").strip() != "1":
+    # 0) The quantized INT8 OpenVINO IR directory, if wanted (OpenVINO reshapes it to target_imgsz!)
+    if _int8_wanted():
         int8_dir = p.with_name(stem + "_int8_openvino_model")
         if int8_dir.is_dir() and any(int8_dir.glob("*.xml")):
             return str(int8_dir), "openvino-int8", False

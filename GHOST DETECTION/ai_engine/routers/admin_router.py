@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from backup_restore import MIN_PASSWORD_LEN
 from license_manager import LICENSE_TIERS, verify_signed_license_key
 from server_state import state
 from store_calibrator import VerdictMemory
@@ -66,6 +67,11 @@ class UpdateManifestPayload(BaseModel):
 
 class RollbackPayload(BaseModel):
     snapshot_id: Optional[str] = None
+
+
+class BackupPayload(BaseModel):
+    password: str
+    include_media: bool = False
 
 
 class RegisterStorePayload(BaseModel):
@@ -137,7 +143,7 @@ async def api_auth_logout(request: Request):
 @router.get("/api/auth/me")
 async def api_auth_me(request: Request):
     sess = state.get_rbac_session(request)
-    return {"authenticated": sess is not None, "session": sess}
+    return {"authenticated": sess is not None, "session": {k: v for k, v in sess.items() if k != "token"} if sess else None}
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +207,7 @@ async def api_video_lab_samples(request: Request):
     app_root = Path(__file__).resolve().parent.parent.parent
     for folder in (app_root / "test_videolar" / "kisa_klipler" / "hirsizlik", app_root / "test_videolar" / "kisa_klipler" / "normal"):
         if folder.is_dir():
-            label = "Hırsızlık Örneği" if folder.name == "hirsizlik" else "Normal Örnek"
+            label = "Gizleme Örneği" if folder.name == "hirsizlik" else "Normal Örnek"
             for f in sorted(folder.glob("*.mp4"))[:10]:
                 samples.append({"name": f"{label} — {f.name}", "path": str(f.resolve()), "category": folder.name})
     return {"ok": True, "samples": samples}
@@ -221,11 +227,11 @@ async def api_video_lab_start(
         return err
     if state.video_lab is None:
         return JSONResponse({"ok": False, "error": "Video Test Laboratuvarı hazır değil"}, status_code=503)
-    live_settings = None
-    if camera_name.strip() and state.config_store is not None:
+    live_cfg = state.build_detector_config(state.config_store.load() if state.config_store else {}, alerts_dir="")
+    live_settings = {"vlm_check_enabled": live_cfg.vlm_check_enabled}  # pictures go to the internet only if the shop allows it
+    if camera_name.strip():
         # Same configuration the live engine uses for this camera (zones/calibration are keyed by name).
-        live_cfg = state.build_detector_config(state.config_store.load(), alerts_dir="")
-        live_settings = {
+        live_settings |= {
             "camera_name": camera_name.strip(),
             "sensitivity": live_cfg.sensitivity,
             "cooldown_seconds": live_cfg.cooldown_seconds,
@@ -312,7 +318,8 @@ async def api_video_lab_multi_start(request: Request):
         else:
             return JSONResponse({"ok": False, "error": f"Pencere {i + 1} için video seçilmedi."}, status_code=400)
 
-    session = await asyncio.to_thread(state.video_lab.start_multi, videos, sensitivity)
+    vlm = bool(state.config_store.load().get("vlm_check_enabled")) if state.config_store else False
+    session = await asyncio.to_thread(state.video_lab.start_multi, videos, sensitivity, vlm)
     state.rbac.record_audit(
         sess["username"],
         "admin",
@@ -546,30 +553,37 @@ async def api_admin_list_backups(request: Request):
 
 
 @router.post("/api/admin/backups/create")
-async def api_admin_create_backup(request: Request, include_media: bool = Query(default=False)):
+async def api_admin_create_backup(payload: BackupPayload, request: Request):
     sess, err = state.require_admin_session(request)
     if err:
         return err
     if state.backup_mgr is None:
         return JSONResponse({"ok": False}, status_code=503)
-    res = state.backup_mgr.create_backup_bytes(include_media=include_media, source_hwid=get_hardware_id())
+    if len(payload.password) < MIN_PASSWORD_LEN:
+        return JSONResponse({"ok": False, "error": f"Yedek şifresi en az {MIN_PASSWORD_LEN} karakter olmalı."}, status_code=400)
+    res = await asyncio.to_thread(
+        state.backup_mgr.create_backup_bytes,
+        include_media=payload.include_media, source_hwid=get_hardware_id(), password=payload.password,
+    )
     state.rbac.record_audit(sess["username"], "admin", "backup.create", target=res["filename"], summary=f"Yedek olusturuldu ({res['manifest']['file_count']} dosya)")
     return Response(
         content=res["bytes"],
-        media_type="application/zip",
+        media_type="application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{res["filename"]}"'},
     )
 
 
 _TRAINING_README = """Ghost Detection - egitim paketi
 
-confirmed/<olay>/   personelin "Onayla" dedigi uyarilar (gercek hirsizlik)
+confirmed/<olay>/   personelin "Onayla" dedigi uyarilar
 false_alarm/<olay>/ personelin "Yanlis" dedigi uyarilar (sistemin yanildigi normal hareketler)
   clip_*.mp4  olay klibi (once / sonra saniyeleri dahil)
   frame_*.jpg tam kare, body_*.jpg kisi kirpintisi, meta.json olay bilgisi
 missed_events.json  personelin bildirdigi, sistemin kacirdigi olaylar (kamera ve saat)
 
-Yuz kirpintilari pakete konmaz. Paketi yalnizca model egitimi icin yaziliminizin saglayicisina iletin.
+DIKKAT: Bu paket kisilerin goruntulerini, yani kisisel veri icerir. Magazanin guvenlik kaydi baska bir amacla (model
+egitimi) kullanilacaksa KVKK geregi ayri bir hukuki dayanak gerekir: goruntudeki kisilerin acik rizasi ya da kisilerin
+hicbir sekilde taninamayacagi goruntuler. Bu saglanmadan paketi kimseye vermeyin.
 """
 
 
@@ -599,14 +613,14 @@ async def api_admin_training_package(request: Request):
 
 
 @router.post("/api/admin/backups/restore")
-async def api_admin_restore_backup(request: Request, file: UploadFile = File(...)):
+async def api_admin_restore_backup(request: Request, file: UploadFile = File(...), password: str = Form(default="")):
     sess, err = state.require_admin_session(request)
     if err:
         return err
     if state.backup_mgr is None:
         return JSONResponse({"ok": False}, status_code=503)
     raw = await file.read()
-    res = state.backup_mgr.restore_backup_zip(raw, create_safety_backup=True)
+    res = await asyncio.to_thread(state.backup_mgr.restore_backup_zip, raw, True, password)
     if res.get("ok") and state.config_store and state.detector:
         merged = state.config_store.load()
         state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
@@ -617,7 +631,7 @@ async def api_admin_restore_backup(request: Request, file: UploadFile = File(...
         sess["username"],
         "admin",
         "backup.restore",
-        target=file.filename or "backup.zip",
+        target=file.filename or "yedek",
         summary=f"Yedek geri yukleme: ok={res.get('ok')} ({res.get('restored_count', 0)} dosya)",
     )
     return JSONResponse(res, status_code=200 if res.get("ok") else 400)

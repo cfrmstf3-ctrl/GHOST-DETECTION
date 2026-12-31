@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -171,6 +172,32 @@ def ensure_data_dirs(root: Optional[Path] = None) -> Dict[str, Path]:
     return paths
 
 
+def _is_installed_service() -> bool:
+    """The installed program runs as LocalSystem, whose profile is a folder of Windows itself."""
+    return os.name == "nt" and os.environ.get("USERPROFILE", "").lower().endswith("\\config\\systemprofile")
+
+
+def close_data_root(root: Path) -> bool:
+    """Records, settings and backups are for the program and for administrators (law 6698, art. 12). Installers up to 2.4.0 had
+    opened them to every Windows user of the shop's PC; those keep the log files only, which support needs."""
+    if os.environ.get("GHOST_DATA_DIR", "").strip() or not _is_installed_service():
+        return False
+    tool = str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "icacls.exe")
+    # S-1-5-18: LocalSystem, S-1-5-32-544: administrators, S-1-5-32-545: users. The logs come first: later the way there is closed.
+    steps = (
+        [str(root / "logs"), "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"],
+        [str(root), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/remove:g", "*S-1-5-32-545"],
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        codes = [subprocess.run([tool, *step, "/Q"], capture_output=True, timeout=300, check=False, creationflags=flags).returncode for step in steps]
+    except (OSError, subprocess.SubprocessError) as exc:
+        codes = [type(exc).__name__]
+    if any(codes):
+        get_engine_logger().warning("Kayit klasoru diger Windows kullanicilarina kapatilamadi: %s", codes)
+    return not any(codes)
+
+
 # ---------------------------------------------------------------------------
 # Rotating File Logger (5 MB x 3 files, secret-redacting)
 # ---------------------------------------------------------------------------
@@ -268,9 +295,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "mode": "pose",
     "sensitivity": 0.65,
     "sound_enabled": True,
-    "save_face_crops": False,  # KVKK default: OFF
+
     "graphics_boost": True,  # the networks may use the built-in Intel graphics chip (gpu_twin.py)
-    "kvkk_blur_faces": True,   # KVKK default: ON — blur customer faces in Telegram/external alerts; keep original on local PC
+    "kvkk_blur_faces": True,   # hide the heads of all people in the pictures and videos of alerts, here and on the phone
     "tamper_alert_enabled": False,
     "auto_low_light": True,        # Adaptive gamma+CLAHE lift only when scene luminance is genuinely dark
     "conf_threshold": 0.30,
@@ -292,21 +319,30 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "smoothing_votes": 3,
     "active_learning_enabled": False,
     "clip_ai_enabled": True,            # an AI on this computer watches the 10-second clip before an alert goes out (clip_ai.py)
-    "vlm_check_enabled": True,          # Cloud Gemini 3.5 Flash-Lite / GPU VLM referee on candidate alerts (0 TL fixed)
-    "cloud_vlm_url": "",                # Empty = default Vercel Gemini 2.5 Flash proxy
+    # A few small pictures of an alert, heads hidden, are looked at by an AI on the internet (vlm_verifier.py). They leave the
+    # shop and the country, so the owner decides: the set-up asks, and "vlm_consent" holds the answer ("yes", "no", "" = not
+    # asked yet; shops that had it switched on before there was a question keep it on and are asked in the panel).
+    "vlm_check_enabled": False,
+    "vlm_consent": "",
+    "vlm_consent_utc": "",
+    "vlm_consent_by": "",
+    "cloud_vlm_url": "",                # empty: vlm_verifier's own address
     "clip_pre_seconds": 5,
     "clip_post_seconds": 5,
     "clip_fps": 8,
-    "retention_hours": 48,              # KVKK nightly auto-purge for unconfirmed clips (24-72h)
-    "heartbeat_url": "",                # Optional remote fleet health endpoint (text-only every 5 min)
-    "heartbeat_token": "",
-    "auto_calibration_enabled": True,   # bounded daily threshold adjustment from staff feedback              # Per-store X-Fleet-Token issued by the central fleet admin
+    "retention_hours": 48,              # pictures and videos of alerts nobody has confirmed: 24-168 h (alert_store.py)
+    "confirmed_retention_days": 180,    # ... of confirmed ones: 7-365 days; those kept on purpose stay until deleted by hand
+    "hub_evidence_backup": False,       # a copy of certain alarms (heads hidden) at the provider's server
+    "hub_evidence_url": "",
+    "heartbeat_url": "",                # where the state of the program is reported (no pictures); empty: the provider's server
+    "heartbeat_token": "",              # per-store X-Fleet-Token issued by the central fleet admin
+    "auto_calibration_enabled": True,   # bounded daily threshold adjustment from staff feedback
     "update_manifest_url": "",          # Optional off-hours silent model update manifest URL
-    "cloudflare_tunnel_enabled": True,  # Free zero-port Cloudflare Tunnel for 4G/5G mobile access (no same-Wi-Fi needed)
+    "cloudflare_tunnel_enabled": False,  # the panel gets an address on the internet; whatever is looked at there passes Cloudflare (abroad)
     "cloudflare_tunnel_token": "",      # Optional free named tunnel token (leave blank for trycloudflare.com)
     "cloudflare_custom_url": "",        # Optional custom domain if using named tunnel
     "performance_profile": "balanced",  # "eco" (eski PC) | "balanced" | "pro"
-    "focus_zoom_enabled": True,         # Oxania green focus circle + magnified PiP auto-crop
+    "focus_zoom_enabled": True,         # green focus circle + magnified PiP auto-crop
     "overlay_style": "sade",            # "sade": ince iskelet + el pencereleri | "detayli": kutu, etiketler, odak
     "fall_detection_enabled": True,     # Fall / fainting geometric detector (O(1) CPU)
     "heatmap_enabled": False,           # Foot-point density heatmap overlay
@@ -330,17 +366,24 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "license_key_masked": "",
     "license_tier": "",
     "license_id": "",
-    "license_revoked": False,
-    "license_last_sync_utc": "",
+    "license_last_sync_utc": "",        # last answer of the seller, who is asked once a day
+    "license_revoked_id": "",           # number of a licence that the seller has revoked (money given back) ...
+    "license_revoked_by": "",           # ... on the website ("site") or with the button on the hub ("hub"), ...
+    "license_revoked_utc": "",          # ... when the program first heard of it ...
+    "license_revoked": False,           # ... and that it was still so a day later: analysis stops, as after the last day
     "license_max_cameras": 0,           # enforced camera limit from the activated license (0 = unlimited/legacy)
     "license_expires_ymd": "",          # re-checked at start-up and hourly; analysis stops when expired
     "trial_started_ymd": "",            # first trial activation date (re-entering TRIAL never resets it)
     "setup_completed": False,
+    "panel_login": False,               # the panel asks for a password on the shop's computer too; the set-up switches it on
     "extra_cameras": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "telegram_chat_title": "",
+    "telegram_pair_token": "",
     "telegram_staff_chat_ids": "",      # Optional cashier/security group Chat ID(s), comma-separated (urgent red alarms ONLY)
-    "notify_suspects": False,  # Telegram gets verified red alarms only by default; unconfirmed yellow notes stay on the panel
+    "notify_suspects": True,  # what is not certain (yellow) goes to the owner's Telegram as well, without a sound
+    "telegram_video": True,   # False: only the words go to Telegram (its computers are abroad), the video stays in the shop
     "staff_uniform_enabled": False,     # KVKK-safe torso color exemption for store employees (zero face recognition)
     "staff_uniform_color": "",          # Preset uniform/apron color: kirmizi, mavi, lacivert, yesil, turuncu, sari, bordo, mor
     "basket_filter_enabled": True,      # Recognize retail shopping baskets so dropping items into a basket is never theft
@@ -359,6 +402,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 _OLD_AD_FOOTER = "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin."
 
 _SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token", "license_key")
+_CAMERA_FIELDS = ("source", "extra_cameras")  # an address may hold a password; the number of a webcam does not
 
 
 class ConfigStore:
@@ -445,13 +489,22 @@ class ConfigStore:
                 cfg[k] = v
         if cfg["ad_telegram_footer"] == _OLD_AD_FOOTER:
             cfg["ad_telegram_footer"] = ""
-        if cfg["config_schema_version"] == 5:  # only a build of 25 December 2026: its finer pose input was slower and found no more
+        saved_by = raw.get("config_schema_version")
+        if saved_by == 5:  # only a build of 25 December 2026: its finer pose input was slower and found no more
             from smart_analytics import resolve_performance_profile
 
-            cfg["config_schema_version"] = CONFIG_SCHEMA_VERSION
             cfg["imgsz"] = resolve_performance_profile(str(cfg["performance_profile"]))[1]["imgsz"]
             if cfg["conf_threshold"] == 0.22:
                 cfg["conf_threshold"] = DEFAULT_SETTINGS["conf_threshold"]
+        if not isinstance(saved_by, int) or saved_by < 6:
+            # Notes used to ring like alarms, so they were switched off, and with them went every second theft the engine
+            # caught. They are silent now and start switched on; whoever switches them off from now on keeps it so.
+            cfg["notify_suspects"] = True
+            # The panel of every shop was opened to the internet, unasked and without a word about it, for phones that can no longer
+            # be paired. It stays open only for those who have set up a tunnel of their own.
+            if not cfg["cloudflare_tunnel_token"]:
+                cfg["cloudflare_tunnel_enabled"] = False
+            cfg["config_schema_version"] = CONFIG_SCHEMA_VERSION
         cfg["version"] = APP_VERSION
         cfg = self._sanitize_camera_config(cfg)
         return cfg
@@ -469,14 +522,7 @@ class ConfigStore:
             for k, v in merged.items():
                 if k in _SECRET_FIELDS:
                     s_val = str(v or "")
-                    # Always encrypt Telegram token and any RTSP/HTTP URL or multi-camera string
-                    needs_dpapi = (
-                        k in ("telegram_bot_token", "email_password")
-                        or ("@" in s_val)
-                        or ("rtsp://" in s_val.lower())
-                        or (k == "extra_cameras" and bool(s_val.strip()))
-                    )
-                    if needs_dpapi and s_val:
+                    if s_val and (k not in _CAMERA_FIELDS or not s_val.isdigit()):
                         disk_obj[f"{k}_dpapi"] = dpapi_protect(s_val)
                     else:
                         disk_obj[k] = s_val
@@ -487,6 +533,17 @@ class ConfigStore:
             tmp.write_text(json.dumps(disk_obj, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.path)
             return merged
+
+    def encrypt_old_secrets(self) -> bool:
+        """Versions before 2.5 wrote the licence key and two tokens down as they are."""
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(raw, dict) or not any(raw.get(k) for k in _SECRET_FIELDS if k not in _CAMERA_FIELDS):
+            return False
+        self.save(self.load())
+        return True
 
     def merge_partial(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         """Merge ONLY explicitly provided non-None fields over current saved settings."""
@@ -510,9 +567,11 @@ class ConfigStore:
 
     @staticmethod
     def public_view(cfg: Dict[str, Any]) -> Dict[str, Any]:
-        """Safe UI view: never sends raw Telegram token back; indicates whether configured."""
+        """Safe UI view: no token and no password goes back, only whether there is one."""
         out = dict(cfg)
         out.pop("license_key", None)
+        for key in ("cloudflare_tunnel_token", "heartbeat_token"):
+            out[f"{key}_set"] = bool(out.pop(key, ""))
         tok = str(out.pop("telegram_bot_token", "") or "")
         out["telegram_configured"] = bool(tok and str(out.get("telegram_chat_id", "")).strip())
         epw = str(out.pop("email_password", "") or "")
@@ -577,18 +636,19 @@ def send_telegram_alert_async(
 ) -> Optional[threading.Thread]:
     """One message per alert per recipient: the evidence video with its buttons. Only without a usable clip is it text.
 
-    Supports multiple comma-separated Patron + Cashier/Security Chat IDs cleanly in one worker thread.
+    Supports multiple comma-separated Patron + Cashier/Security Chat IDs cleanly in one worker thread. What is not certain
+    (level "suspect") is for the owner alone and comes without a sound.
     A lost connection or "too many messages" (alerts in quick succession) is tried again; a refusal is not."""
     from pilot_store_features import resolve_telegram_recipients
 
+    sure = str(event.get("level", "alarm")) != "suspect"
     tok = str(bot_token or "").strip()
-    cids = resolve_telegram_recipients(chat_id, extra_chat_ids, role="alarm")
+    cids = resolve_telegram_recipients(chat_id, extra_chat_ids, role="alarm" if sure else "note")
     if not cids and str(chat_id or "").strip():
         cids = [str(chat_id).strip()]
     if not tok or not cids:
         return None
 
-    sure = str(event.get("level", "alarm")) != "suspect"
     caption = (
         f"{'🚨' if sure else '🟡'} Ghost Detection v{APP_VERSION} {'Alarm' if sure else 'Şüpheli hareket (kesin değil)'}\n"
         f"Saat: {event.get('timestamp', '')}\n"
@@ -602,6 +662,8 @@ def send_telegram_alert_async(
 
     def _send_video(requests: Any, target_cid: str) -> Any:
         form: Dict[str, Any] = {"chat_id": target_cid, "caption": caption, "supports_streaming": "true"}
+        if not sure:
+            form["disable_notification"] = "true"
         if reply_markup:
             form["reply_markup"] = reply_markup
         with video_path.open("rb") as fh:
@@ -611,7 +673,9 @@ def send_telegram_alert_async(
             )
 
     def _send_text(requests: Any, target_cid: str) -> Any:
-        payload: Dict[str, Any] = {"chat_id": target_cid, "text": caption + "\n\n(Video gönderilemedi; panelden izleyin.)"}
+        payload: Dict[str, Any] = {"chat_id": target_cid, "text": caption + "\n\n(Videoyu mağazadaki panelden izleyin.)"}
+        if not sure:
+            payload["disable_notification"] = True
         if reply_markup:
             payload["reply_markup"] = reply_markup
         return requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", json=payload, timeout=8.0)
@@ -693,7 +757,7 @@ def send_test_telegram(cfg: Dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Optional SMTP E-Mail Notifier (Body JPEG ONLY — NEVER Face JPEG, Non-Blocking)
+# Optional e-mail alerts (SMTP): words only, the picture of the person stays in the shop
 # ---------------------------------------------------------------------------
 _SMTP_BY_DOMAIN = {
     "gmail.com": "smtp.gmail.com",
@@ -715,7 +779,6 @@ def _send_email(
     port: int,
     subject: str,
     body: str,
-    image: Optional[Path] = None,
 ) -> None:
     import smtplib
     import ssl
@@ -729,8 +792,6 @@ def _send_email(
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = sender, ", ".join(to), subject
     msg.set_content(body)
-    if image is not None and image.is_file():
-        msg.add_attachment(image.read_bytes(), maintype="image", subtype="jpeg", filename=image.name)
     ctx = ssl.create_default_context()
     secret = password.replace(" ", "") if host == "smtp.gmail.com" else password
     if int(port) == 465:
@@ -751,7 +812,6 @@ def send_email_alert_async(
     server: str,
     port: int,
     event: Dict[str, Any],
-    body_image_path: Optional[Path] = None,
     logger: Optional[logging.Logger] = None,
 ) -> None:
     if not (sender.strip() and password and receiver.strip()):
@@ -760,13 +820,13 @@ def send_email_alert_async(
         f"Saat: {event.get('timestamp', '')}\n"
         f"Kamera: {event.get('camera_name', '')}\n"
         f"{event.get('reason', '')}\n\n"
-        "Bu bir inceleme uyarisidir; karar personele aittir."
+        "Uyarı suçlama değildir. Videoyu panelde izleyin, kararı siz verin."
     )
-    subject = f"Ghost Detection uyarisi - {event.get('camera_name', '')}".replace("\r", " ").replace("\n", " ")
+    subject = f"Ghost Detection uyarısı - {event.get('camera_name', '')}".replace("\r", " ").replace("\n", " ")
 
     def _worker() -> None:
         try:
-            _send_email(sender, password, receiver, server, port, subject, body, body_image_path)
+            _send_email(sender, password, receiver, server, port, subject, body)
         except (OSError, ValueError) as exc:
             if logger is not None:
                 logger.warning("E-posta bildirimi gonderilemedi: %s", type(exc).__name__)

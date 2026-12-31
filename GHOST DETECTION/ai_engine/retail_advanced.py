@@ -30,6 +30,8 @@ from typing import Deque, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from body_intake_rule import perspective_torso_height
+
 BBox = Tuple[int, int, int, int]
 
 KP_NOSE = 0
@@ -96,8 +98,9 @@ class OpenBagDropDetector:
         if not eligible or not had_shelf_or_item or bag_box is None or kps is None or confs is None:
             return None
         bx1, by1, bx2, by2 = bag_box
-        bw_b = max(12.0, float(bx2 - bx1))
-        bh_b = max(12.0, float(by2 - by1))
+        bw_b = max(8.0, float(bx2 - bx1))
+        bh_b = max(8.0, float(by2 - by1))
+        torso_h = perspective_torso_height(kps, confs, None)
 
         # Open mouth hover zone right ABOVE the top rim of the bag
         mouth_x1 = bx1 - 0.18 * bw_b
@@ -132,11 +135,11 @@ class OpenBagDropDetector:
                 elif in_x and inside_y1 <= wy <= inside_y2:
                     dt = now - m.above_bag_ts
                     dy = wy - m.above_y
-                    if 0.08 <= dt <= 2.2 and dy >= max(10.0, 0.16 * bh_b):
+                    if 0.08 <= dt <= 2.2 and dy >= max(4.0, min(0.11 * torso_h, 0.18 * bh_b), 0.14 * bh_b):
                         if (now - m.last_fired) >= self.cooldown_sec:
                             m.last_fired = now
                             m.above_bag_ts = -1e9
-                            conf = min(0.95, 0.72 + min(0.20, dy / max(20.0, bh_b) * 0.35))
+                            conf = min(0.95, 0.72 + min(0.20, dy / max(12.0, bh_b) * 0.35))
                             fired = OpenBagDropEvent(track_id=tid, side=side, bag_box=bag_box, confidence=round(conf, 3))
             if len(self._mem) > 200:
                 self._mem.pop(next(iter(self._mem)), None)
@@ -199,8 +202,9 @@ class PackageTamperAndConsumptionDetector:
             return None
 
         x1, y1, x2, y2 = bbox
-        bw = max(18.0, float(x2 - x1))
-        bh = max(32.0, float(y2 - y1))
+        bw = max(14.0, float(x2 - x1))
+        bh = max(24.0, float(y2 - y1))
+        torso_h = perspective_torso_height(kps, confs, bbox)
         nose = _kp_xy(kps, confs, KP_NOSE, 0.30)
         l_ear = _kp_xy(kps, confs, KP_L_EAR, 0.28)
         r_ear = _kp_xy(kps, confs, KP_R_EAR, 0.28)
@@ -214,10 +218,10 @@ class PackageTamperAndConsumptionDetector:
                 m = _ConsumeTamperMem()
                 self._mem[key] = m
 
-            # --- A) In-store consumption (hand to mouth below nose, clearly NOT at ear on phone!) ---
+            # --- A) In-store consumption (hand to mouth below nose, normalized by torso_height) ---
             if nose is not None and (lw is not None or rw is not None):
-                mouth_x, mouth_y = nose[0], nose[1] + 0.055 * bh
-                mouth_r = max(14.0, 0.115 * bh)
+                mouth_x, mouth_y = nose[0], nose[1] + 0.15 * torso_h
+                mouth_r = max(6.0, 0.31 * torso_h)
                 hand_at_mouth = False
                 for wpt in (lw, rw):
                     if wpt is None:
@@ -650,8 +654,8 @@ class WaistbandAndCrouchDetector:
                 base_bh = float(np.median(list(m.stand_bh)))
                 base_y2 = float(np.median(list(m.stand_y2)))
                 bh_ratio = bh / max(24.0, base_bh)
-                # Feet stay near same ground level (filters out walking away into distance!)
-                feet_anchored = abs(float(y2) - base_y2) <= max(18.0, 0.16 * base_bh)
+                # Feet stay near same ground level (filters out walking away into distance; perspective scaled!)
+                feet_anchored = abs(float(y2) - base_y2) <= max(6.0, 0.16 * base_bh)
                 if bh_ratio <= 0.75 and feet_anchored:
                     is_crouched_now = True
                     if m.crouch_start_ts < 0.0:

@@ -11,8 +11,8 @@ Architecture (v2.3.0):
   - Security:
       * Local desktop/browser panel uses HttpOnly `ghost_admin` cookie or DPAPI `X-Ghost-Token`.
       * Admin Panel (`/api/admin/*`) enforces RBAC `admin` session (PBKDF2-SHA256 authenticated).
-      * Remote mobile staff app works over BOTH store Wi-Fi AND Cloudflare HTTPS Tunnel (4G/5G, no same-Wi-Fi needed!)
-        using per-device tokens (`X-Device-Token` / `ghost_device`) restricted to mobile alert/clip endpoints.
+      * Paired phones use per-device tokens (`X-Device-Token` / `ghost_device`) restricted to mobile alert/clip endpoints.
+      * From outside the shop nothing can be reached unless somebody sets up a Cloudflare tunnel.
 """
 
 from __future__ import annotations
@@ -23,16 +23,17 @@ import json
 import logging
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from app_storage import ConfigStore, ensure_data_dirs, get_engine_logger, load_or_create_api_token
+from app_storage import ConfigStore, close_data_root, ensure_data_dirs, get_engine_logger, load_or_create_api_token
 from auth_rbac import RBACAuditManager
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
@@ -54,6 +55,7 @@ from version import APP_VERSION
 from video_lab import VideoLabManager
 
 WEB_UI_DIR = Path(__file__).resolve().parent / "web_ui"
+DOCS_DIR = WEB_UI_DIR.parents[1] / "docs"  # notices and forms for the shop, to be printed
 
 _MOBILE_ALLOWED_PREFIXES = (
     "/mobile",
@@ -68,6 +70,25 @@ _MOBILE_ALLOWED_PREFIXES = (
 
 _MEDIA_TICKET_PREFIXES = ("/media/alert/", "/clips/")
 
+# What a shop worker's account may do (ROLE_PERMISSIONS["staff"]): watch, take over and judge alerts, reconnect a camera.
+_STAFF_MAY_SEE = (
+    "/kasa",
+    "/alerts",
+    "/api/cases",
+    "/clips/",
+    "/media/alert/",
+    "/video_feed",
+    "/snapshot.jpg",
+    "/camera_tile.jpg",
+    "/cameras",
+    "/stats",
+    "/telemetry",
+    "/api/health/",
+    "/api/reports/",
+    "/belgeler/",
+)
+_STAFF_MAY_CHANGE = ("/alerts/", "/cameras/retry", "/api/pilot/staff-uniforms/enroll-alert/")
+
 _PUBLIC_PATHS = (
     "/health",
     "/mobile",
@@ -81,29 +102,17 @@ _PUBLIC_PATHS = (
 )
 
 
-def _is_loopback(request_or_ws: Any) -> bool:
-    try:
-        host = request_or_ws.client.host if request_or_ws.client else ""
-    except AttributeError:
-        host = ""
-    # Note: traffic arriving through local cloudflared tunnel has CF-Connecting-IP / X-Forwarded-For
-    try:
-        hdrs = request_or_ws.headers
-        if hdrs.get("cf-connecting-ip") or hdrs.get("cf-ray"):
-            return False
-    except AttributeError:
-        pass
-    return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state.started_ts = time.time()
     state.loop_ref = asyncio.get_running_loop()
     state.data_dirs = ensure_data_dirs()
     state.logger = get_engine_logger()
+    threading.Thread(target=close_data_root, args=(state.data_dirs["root"],), daemon=True, name="close-data-folder").start()
     state.api_token = load_or_create_api_token()
     state.config_store = ConfigStore()
+    if state.config_store.encrypt_old_secrets():
+        state.logger.info("Ayar dosyasindaki acik anahtarlar sifrelendi.")
     state.device_mgr = PairedDeviceManager(state.data_dirs["config"])
     state.rbac = RBACAuditManager(state.data_dirs["config"], logger=state.logger)
     state.license_ledger = LicenseLedger(state.data_dirs["config"], logger=state.logger)
@@ -142,7 +151,7 @@ async def lifespan(app: FastAPI):
     shard_src = os.environ.get("GHOST_SHARD_SOURCE", "").strip()
     if shard_src:
         saved = dict(saved)
-        saved["camera_source"] = shard_src
+        saved["source"] = shard_src
         saved["camera_name"] = os.environ.get("GHOST_SHARD_CAMERA_NAME", "Kamera 1").strip() or "Kamera 1"
         saved["extra_cameras"] = os.environ.get("GHOST_SHARD_EXTRA_CAMERAS", "")
         saved["cameras_discovered"] = True
@@ -156,6 +165,8 @@ async def lifespan(app: FastAPI):
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)
     state.detector = ShopliftingDetector(cfg, on_alert=state.broadcast_alert_sync)
     state.detector.on_video_ready = state.broadcast_video_ready_sync
+    state.detector.on_verdict = state.on_verdict
+    state.detector.on_alerts_gone = state.on_alerts_gone
     state.detector.on_new_picture = state.new_picture_sync
     state.calibration_advisor = CalibrationAdvisor(state.detector.calibrator, state.data_dirs["config"])
     state.update_mgr = UpdateRollbackManager(
@@ -189,10 +200,14 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=_first_run_network_scan, daemon=True, name="first-run-camera-scan").start()
 
     async def _license_watchdog() -> None:
+        wait = 300.0  # the first time once the start is over: a shop may switch its computer off every evening
         while True:
-            await asyncio.sleep(3600)
+            await asyncio.sleep(wait)
+            wait = 3600.0
             try:
                 state.apply_license_state()
+                if billing_router.licence_question_due(state.config_store.load()):
+                    await asyncio.to_thread(billing_router.ask_about_licence)
             except Exception as exc:  # noqa: BLE001 - saatlik kontrol; hata bir sonraki turda yeniden denenir
                 state.logger.warning("Lisans kontrolu yapilamadi: %s", exc)
 
@@ -232,12 +247,50 @@ async def lifespan(app: FastAPI):
         elif name == "request_summary" and state.ops_scheduler is not None:
             txt = state.ops_scheduler.build_boss_summary_text()
             state.ops_scheduler._send_telegram_ops(txt)
+        elif name == "push_pilot_report" and state.ops_scheduler is not None:
+            threading.Thread(target=state.ops_scheduler.send_heartbeat, daemon=True, name="ghost-pilot-push").start()
+            state.logger.info("Hub uzaktan komut: canli pilot raporu gonderiliyor")
+        elif name == "pull_logs" and state.ops_scheduler is not None:
+            max_ln = max(20, min(400, int(pl.get("max_lines", 160) or 160)))
+            threading.Thread(
+                target=state.ops_scheduler.push_diagnostic_logs,
+                kwargs={"max_lines": max_ln},
+                daemon=True,
+                name="ghost-logs-push",
+            ).start()
+            state.logger.info("Hub uzaktan komut: anonim tani logu gonderiliyor (%d satir)", max_ln)
+        elif name == "ota_check" and state.ops_scheduler is not None:
+            def _run_ota() -> None:
+                res = state.ops_scheduler.check_silent_update(update_mgr=state.update_mgr, allow_hub_default=True)
+                state.logger.info("Hub OTA guncelleme sonucu: %s", res.get("message"))
+                if res.get("restart_required"):
+                    from camera_adapter import restart_engine
+                    time.sleep(1.5)
+                    restart_engine()
+            threading.Thread(target=_run_ota, daemon=True, name="ghost-ota-check").start()
+        elif name == "restart_service":
+            state.logger.info("Hub uzaktan komut: servis yeniden baslatiliyor")
+            def _delayed_restart() -> None:
+                from camera_adapter import restart_engine
+                time.sleep(1.5)
+                restart_engine()
+            threading.Thread(target=_delayed_restart, daemon=True, name="ghost-remote-restart").start()
+
+    def _clean_records() -> int:
+        """What has been kept long enough: alerts, uploaded test videos, backups, the log of who did what."""
+        removed = state.detector.clean_records()["removed_files"] if state.detector else 0
+        for clean in (state.video_lab.clean, state.backup_mgr.clean, state.rbac.clean_audit):
+            try:
+                removed += clean()
+            except (OSError, sqlite3.Error) as exc:
+                state.logger.warning("Eski kayitlar silinemedi: %s", exc)
+        return removed
 
     state.ops_scheduler = EdgeOpsScheduler(
         get_config=lambda: state.config_store.load() if state.config_store else {},
         get_stats=lambda: dict(state.detector.stats) if state.detector else {},
         get_alerts=lambda: list(state.detector.alerts_history) if state.detector else [],
-        is_protected_fn=lambda aid, st: state.detector.incidents.is_protected(aid, st) if state.detector else False,
+        clean_records=_clean_records,
         get_hwid=get_hardware_id,
         models_dir=Path(__file__).resolve().parent,
         alerts_dir=Path(state.data_dirs["alerts"]),
@@ -303,30 +356,41 @@ app = FastAPI(title="Ghost Detection Pro Edge Server", version=APP_VERSION, life
 
 @app.middleware("http")
 async def edge_auth_middleware(request: Request, call_next):
+    resp = await _let_in(request, call_next)
+    if not request.url.path.startswith("/web_assets/"):
+        # Nobody on the way may keep a copy: Cloudflare's tunnel holds every .jpg for two hours and gives it to whoever has its address
+        resp.headers.setdefault("Cache-Control", "private")
+    return resp
+
+
+async def _let_in(request: Request, call_next):
     path = request.url.path
-    is_local = _is_loopback(request)
+    is_local = state.is_local_request(request)
 
     if path in _PUBLIC_PATHS or path.startswith("/web_assets/"):
         return await call_next(request)
 
-    if path in ("/", "/setup"):
-        rbac_sess = state.get_rbac_session(request)
-        if not is_local and not (rbac_sess and rbac_sess.get("role") == "admin"):
+    trusted = is_local and not state.panel_locked()  # this computer's own browser, and the owner wants no password there
+    if path in ("/", "/setup", "/kasa"):
+        if trusted:
+            resp = await call_next(request)
+            resp.set_cookie(key="ghost_admin", value=state.api_token, httponly=True, samesite="strict", path="/")
+            return resp
+        rbac_sess = state.get_rbac_session(request) or {}
+        role = "" if rbac_sess.get("must_change_password") else rbac_sess.get("role")
+        if role == "admin" or (role == "staff" and path == "/kasa"):
+            return await call_next(request)
+        if is_local:
+            resp = FileResponse(str(WEB_UI_DIR / "giris.html"), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+            resp.delete_cookie("ghost_admin", path="/")
+            return resp
+        if path != "/kasa":  # a paired phone may open the till screen: looked at below
             return HTMLResponse(
                 "<h3>Yönetim Paneli</h3>"
                 "<p>Personel mobil bildirim ekranı için <a href='/mobile'>/mobile</a> adresini açın. "
                 "Uzaktan yönetici erişimi için önce yerel panelde oturum açın.</p>",
                 status_code=403,
             )
-        resp = await call_next(request)
-        if is_local:
-            resp.set_cookie(key="ghost_admin", value=state.api_token, httponly=True, samesite="strict", path="/")
-        return resp
-
-    if path == "/kasa" and is_local:
-        resp = await call_next(request)
-        resp.set_cookie(key="ghost_admin", value=state.api_token, httponly=True, samesite="strict", path="/")
-        return resp
 
     # Admin RBAC endpoints enforce their own role check in admin_router (require_admin_session)
     if path.startswith("/api/admin/"):
@@ -334,14 +398,15 @@ async def edge_auth_middleware(request: Request, call_next):
 
     admin_tok = (
         request.headers.get("X-Ghost-Token")
-        or (request.cookies.get("ghost_admin") if is_local else None)
+        or (request.cookies.get("ghost_admin") if trusted else None)
     )
     if state.check_admin_token(admin_tok):
         return await call_next(request)
 
     rbac_sess = state.get_rbac_session(request)
     if rbac_sess is not None and not rbac_sess.get("must_change_password"):
-        return await call_next(request)
+        if rbac_sess.get("role") == "admin" or path.startswith(_STAFF_MAY_SEE if request.method in ("GET", "HEAD") else _STAFF_MAY_CHANGE):
+            return await call_next(request)
 
     dev_tok = request.headers.get("X-Device-Token") or request.cookies.get("ghost_device")
     if dev_tok and any(path.startswith(pref) for pref in _MOBILE_ALLOWED_PREFIXES):
@@ -355,6 +420,8 @@ async def edge_auth_middleware(request: Request, call_next):
         if state.device_mgr is not None and state.device_mgr.verify_media_ticket(ticket) is not None:
             return await call_next(request)
 
+    if rbac_sess is not None and not rbac_sess.get("must_change_password"):
+        return JSONResponse({"ok": False, "error": "Bu işlem için yönetici hesabı gerekir."}, status_code=403)
     return JSONResponse({"ok": False, "error": "Yetkisiz istek"}, status_code=401)
 
 
@@ -400,6 +467,14 @@ async def web_kasa():
     if p.is_file():
         return FileResponse(str(p), media_type="text/html; charset=utf-8")
     return HTMLResponse("<h2>Ghost Detection Kasa Müdahale Ekranı</h2>")
+
+
+@app.get("/belgeler/{filename}")
+async def web_document(filename: str):
+    p = DOCS_DIR / Path(filename).name
+    if p.suffix != ".html" or not p.is_file():
+        return JSONResponse({"ok": False, "error": "Belge bulunamadı"}, status_code=404)
+    return FileResponse(str(p), media_type="text/html; charset=utf-8")
 
 
 @app.get("/manifest.json")
@@ -527,14 +602,15 @@ async def ws_mobile(websocket: WebSocket):
 
 @app.websocket("/ws/alerts")
 async def ws_alerts(websocket: WebSocket):
-    is_local = _is_loopback(websocket)
+    is_local = state.is_local_request(websocket)
     provided = (
         websocket.headers.get("x-ghost-token")
-        or (websocket.cookies.get("ghost_admin") if is_local else None)
+        or (websocket.cookies.get("ghost_admin") if is_local and not state.panel_locked() else None)
     )
     rbac_tok = websocket.headers.get("x-rbac-token") or websocket.cookies.get("ghost_rbac")
     rbac_sess = state.rbac.verify_session(rbac_tok) if state.rbac is not None else None
-    authed = state.check_admin_token(provided) or (rbac_sess is not None and not rbac_sess.get("must_change_password"))
+    is_admin = state.check_admin_token(provided)
+    authed = is_admin or (rbac_sess is not None and not rbac_sess.get("must_change_password"))
     if not authed:
         await websocket.close(code=1008)
         return
@@ -547,7 +623,7 @@ async def ws_alerts(websocket: WebSocket):
                     {
                         "type": "init",
                         "alerts": state.detector.alerts_history,
-                        "devices": state.current_pair_info(),
+                        "devices": state.current_pair_info() if is_admin or rbac_sess.get("role") == "admin" else {},
                         "stats": {
                             **state.detector.stats,
                             "version": APP_VERSION,

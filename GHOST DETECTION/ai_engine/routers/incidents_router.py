@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from health_monitor import build_store_camera_performance_report
-from incident_manager import FALSE_ALARM_REASONS
+from incident_manager import FALSE_ALARM_REASONS, HASH_NOTE, REPORT_NOTE, VERDICT_TR
 from ops_runtime import ensure_browser_mp4
 from server_state import state
 from system_setup import get_hardware_id
@@ -45,16 +45,36 @@ class CalibrationActionPayload(BaseModel):
 
 
 def _find_alert(alert_id: str) -> Optional[Dict[str, Any]]:
-    if state.detector is None:
+    """Also one that is no longer among the latest hundred: confirmed incidents are kept for months."""
+    det = state.detector
+    if det is None:
         return None
-    for a in state.detector.alerts_history:
+    for a in det.alerts_history:
         if str(a.get("id", "")) == str(alert_id):
             return a
-    return None
+    old = det.alert_store.find(alert_id) if det.alert_store is not None else None
+    return det.incidents.enrich_alert(old) if old is not None else None
+
+
+def _kept_alerts() -> List[Dict[str, Any]]:
+    det = state.detector
+    kept = det.alert_store.load_confirmed() if det is not None and det.alert_store is not None else []
+    return [{**det.incidents.enrich_alert(a), "suspect_image_base64": ""} for a in kept]
+
+
+def _case_alerts(case_id: str) -> List[Dict[str, Any]]:
+    """The alerts of a case, the older ones too."""
+    if state.detector is None:
+        return []
+    ids = state.detector.incidents.alert_ids(case_id) or [case_id]
+    return [a for a in map(_find_alert, ids) if a is not None]
 
 
 @router.get("/alerts")
-async def get_alerts(request: Request):
+async def get_alerts(request: Request, kept: bool = Query(default=False)):
+    """The latest hundred. `kept`: confirmed incidents and those kept on purpose, however old."""
+    if kept:
+        return {"alerts": await asyncio.to_thread(_kept_alerts)}
     alerts = state.detector.alerts_history if state.detector else []
     if request.headers.get("X-Device-Token"):
         # Phones get alarm-level events only; single-cue "suspect" events stay on the admin panel.
@@ -70,16 +90,65 @@ async def get_alert_detail(alert_id: str):
     return {"ok": True, "alert": al}
 
 
+@router.delete("/alerts/{alert_id}")
+async def delete_alert(alert_id: str, request: Request):
+    """Everything about one alert, for good: somebody asked for it (KVKK art. 7 and 11), or it is not needed any more."""
+    if not state.is_admin_request(request):
+        return JSONResponse({"ok": False, "error": "Kaydı yalnızca yönetici silebilir."}, status_code=403)
+    try:
+        done = await asyncio.to_thread(state.delete_alert, alert_id)
+    except OSError:
+        return JSONResponse(
+            {"ok": False, "error": "Video şu anda izleniyor veya kaydediliyor. Videoyu kapatıp biraz sonra yeniden deneyin."},
+            status_code=409,
+        )
+    if done is None:
+        return JSONResponse({"ok": False, "error": "Olay bulunamadı"}, status_code=404)
+    state.audit(request, "alert.delete", target=alert_id, summary=f"Olay kaydi, resimleri ve videosu silindi (sunucudaki kopya: {done['server_copy']})")
+    return {"ok": True, **done}
+
+
+def _admin_only() -> JSONResponse:
+    """What leaves the program as a file is handed out by an administrator, not by a phone or a shop worker's account."""
+    return JSONResponse({"ok": False, "error": "Bu belgeyi yalnızca yönetici alabilir."}, status_code=403)
+
+
+def _privacy_state() -> Dict[str, Any]:
+    store = state.detector.alert_store if state.detector is not None else None
+    if store is None:
+        return {"training": {"enabled": False, "clips": 0, "mb": 0.0, "deleted_on": ""}, "held": {"count": 0, "oldest_days": 0}}
+    return {"training": store.archive_state(), "held": store.held()}
+
+
+@router.get("/api/privacy")
+async def api_privacy():
+    """What is stored longer than the settings say: the copies for training, and what somebody has kept on purpose."""
+    return {"ok": True, **await asyncio.to_thread(_privacy_state)}
+
+
+@router.post("/api/privacy/training-copies/delete")
+async def api_delete_training_copies(request: Request):
+    if not state.is_admin_request(request):
+        return JSONResponse({"ok": False, "error": "Kopyaları yalnızca yönetici silebilir."}, status_code=403)
+    if state.detector is None or state.detector.alert_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazır değil"}, status_code=503)
+    gone = await asyncio.to_thread(state.detector.alert_store.delete_archive)
+    state.audit(request, "privacy.training_copies_delete", summary=f"Egitim icin saklanan kopyalar silindi ({gone} dosya)")
+    return {"ok": True, "deleted_files": gone, **await asyncio.to_thread(_privacy_state)}
+
+
 @router.get("/alerts/{alert_id}/export.zip")
 async def api_export_alert_zip(alert_id: str, request: Request):
-    """1-click official Turkish Police/Legal evidence bundle (.zip) for any alert."""
-    if state.detector is None:
-        return JSONResponse({"ok": False}, status_code=503)
-    store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
-    zbytes = state.detector.incidents.build_alert_zip(alert_id, state.detector.alerts_history, store_name=store_name)
-    if not zbytes:
+    """The report and the files of an alert as one ZIP."""
+    if not state.is_admin_request(request):
+        return _admin_only()
+    al = _find_alert(alert_id)
+    if al is None:
         return JSONResponse({"ok": False, "error": "Olay bulunamadı"}, status_code=404)
-    state.audit(request, "alert.export_zip", target=alert_id, summary="Resmi kanit ve tutanak ZIP indirildi")
+    store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
+    others = _case_alerts(str(al.get("case_id") or alert_id))
+    zbytes = await asyncio.to_thread(state.detector.incidents.build_alert_zip, alert_id, others or [al], store_name)
+    state.audit(request, "alert.export_zip", target=alert_id, summary="Olay dosyasi (ZIP) indirildi")
     return Response(
         content=zbytes,
         media_type="application/zip",
@@ -145,13 +214,15 @@ async def api_list_cases():
 
 @router.get("/api/cases/{case_id}/export.zip")
 async def api_export_case_zip(case_id: str, request: Request):
+    if not state.is_admin_request(request):
+        return _admin_only()
     if state.detector is None:
         return JSONResponse({"ok": False}, status_code=503)
     store_name = state.config_store.load().get("store_name", "Mağaza") if state.config_store else "Mağaza"
-    zbytes = state.detector.incidents.build_case_zip(case_id, state.detector.alerts_history, store_name=store_name)
+    zbytes = await asyncio.to_thread(state.detector.incidents.build_case_zip, case_id, _case_alerts(case_id), store_name)
     if not zbytes:
         return JSONResponse({"ok": False, "error": "Vaka bulunamadı"}, status_code=404)
-    state.audit(request, "case.export_zip", target=case_id, summary="Vaka kanit ZIP indirildi")
+    state.audit(request, "case.export_zip", target=case_id, summary="Vaka dosyasi (ZIP) indirildi")
     return Response(
         content=zbytes,
         media_type="application/zip",
@@ -169,10 +240,12 @@ def _file_sha256(p: Path) -> str:
 
 @router.get("/api/cases/{case_id}/report")
 async def api_case_printable_report(case_id: str, request: Request):
-    """Printable / Save-as-PDF Turkish Police & Legal Incident Report (Tutanak) with SHA-256 chain of custody."""
+    """The shop's own report about a case, to print or to save as a PDF."""
+    if not state.is_admin_request(request):
+        return _admin_only()
     if state.detector is None:
         return HTMLResponse("<h3>Motor hazır değil</h3>", status_code=503)
-    events = [a for a in state.detector.alerts_history if str(a.get("case_id") or a.get("id")) == str(case_id)]
+    events = _case_alerts(case_id)
     if not events:
         return HTMLResponse("<h3>Vaka bulunamadı</h3>", status_code=404)
     events.sort(key=lambda x: str(x.get("timestamp", "")))
@@ -186,13 +259,7 @@ async def api_case_printable_report(case_id: str, request: Request):
     hash_rows: List[str] = []
     thumbs_html: List[str] = []
     for idx, ev in enumerate(events, start=1):
-        st_lbl = {
-            "caught": "Hırsızlık Doğrulandı",
-            "confirmed": "Hırsızlık Doğrulandı",
-            "keep_evidence": "Kanıt Olarak Korunuyor",
-            "false_alarm": "Yanlış Alarm",
-            "pending": "İnceleme Bekliyor",
-        }.get(str(ev.get("status", "pending")), str(ev.get("status", "")))
+        st_lbl = VERDICT_TR.get(str(ev.get("status", "pending")), str(ev.get("status", "")))
         rows_html.append(
             f"<tr><td>{idx}</td><td>{_html.escape(str(ev.get('timestamp','')))}</td>"
             f"<td>{_html.escape(str(ev.get('camera_name','')))}</td>"
@@ -201,7 +268,7 @@ async def api_case_printable_report(case_id: str, request: Request):
             f"<td>{_html.escape(str(ev.get('claimed_by') or '—'))}</td>"
             f"<td><strong>{_html.escape(st_lbl)}</strong></td></tr>"
         )
-        for kind, key in (("Kanıt Videosu (MP4)", "video_path"), ("Odak Fotoğrafı (JPEG)", "suspect_image_path")):
+        for kind, key in (("Olay videosu (MP4)", "video_path"), ("Olay resmi (JPEG)", "suspect_image_path")):
             fp = Path(str(ev.get(key, "") or ""))
             if fp.is_file():
                 try:
@@ -254,8 +321,8 @@ async def api_case_printable_report(case_id: str, request: Request):
 <div class="sheet">
   <div class="top">
     <div>
-      <h1>GHOST DETECTION PRO — RESMİ OLAY VE KANIT TUTANAĞI</h1>
-      <div class="sub">Yarı Otomatik Kayıp Önleme ve Yerel Dijital Kanıt Raporu</div>
+      <h1>GHOST DETECTION PRO — OLAY TUTANAĞI</h1>
+      <div class="sub">Mağazanın kendi iç kaydı</div>
     </div>
     <div style="text-align:right;font-size:12px;color:#334155">
       <div><strong>Belge Tarihi:</strong> {_html.escape(now_str)}</div>
@@ -270,18 +337,17 @@ async def api_case_printable_report(case_id: str, request: Request):
   </div>
   <h2>1. Kronolojik Olay Çizelgesi</h2>
   <table>
-    <thead><tr><th>#</th><th>Tarih / Saat</th><th>Kamera / Reyon</th><th>Güven</th><th>Tespit Özeti</th><th>İlgilenen Personel</th><th>Karar</th></tr></thead>
+    <thead><tr><th>#</th><th>Tarih / Saat</th><th>Kamera / Reyon</th><th>Programın puanı</th><th>Uyarının nedeni</th><th>İlgilenen personel</th><th>Personelin kararı</th></tr></thead>
     <tbody>{''.join(rows_html)}</tbody>
   </table>
-  {('<h2>2. Odak Kanıt Görüntüleri</h2><div class="thumbs">' + ''.join(thumbs_html) + '</div>') if thumbs_html else ''}
-  <h2>3. Dijital Kanıt Bütünlüğü (SHA-256 Delil Zinciri)</h2>
+  {('<h2>2. Olay Anının Görüntüleri</h2><div class="thumbs">' + ''.join(thumbs_html) + '</div>') if thumbs_html else ''}
+  <h2>3. Dosya Özetleri (SHA-256)</h2>
   <table>
-    <thead><tr><th>Kanıt Türü</th><th>Dosya Adı</th><th>Boyut</th><th>SHA-256 Özet (Değiştirilmezlik Doğrulaması)</th></tr></thead>
+    <thead><tr><th>Dosya türü</th><th>Dosya adı</th><th>Boyut</th><th>SHA-256 özeti</th></tr></thead>
     <tbody>{''.join(hash_rows) if hash_rows else '<tr><td colspan="4">Disk üzerinde ek medya kaydı bulunamadı.</td></tr>'}</tbody>
   </table>
-  <div class="kvkk">
-    <strong>KVKK ve Hukuki Uyum Beyanı:</strong> Bu sistem yüz tanıma (biyometrik kimliklendirme) yapmaz ve hiçbir görüntü veya videoyu harici bulut sunuculara yüklemez. Sistem yalnızca hareket geometrisi uyarısı üretir; nihai tespit ve adli bildirim sorumluluğu yetkili mağaza personeline aittir.
-  </div>
+  <p style="font-size:11.5px;color:#475569">{_html.escape(HASH_NOTE)}</p>
+  <div class="kvkk"><strong>Önemli:</strong> {_html.escape(REPORT_NOTE)}</div>
   <div class="sigs">
     <div class="sig-box"><strong>Mağaza Yetkilisi / Müdür</strong><br><br>Ad Soyad &amp; İmza</div>
     <div class="sig-box"><strong>Güvenlik / Reyon Görevlisi</strong><br><br>Ad Soyad &amp; İmza</div>
@@ -365,7 +431,7 @@ async def api_daily_report_print(request: Request, date: Optional[str] = Query(d
   </div>
   <div class="kpis">
     <div class="kpi"><div class="v">{int(daily.get('total_alerts',0))}</div><div class="l">Bugünkü uyarı</div></div>
-    <div class="kpi"><div class="v" style="color:#15803d">{int(daily.get('confirmed_cases',0))}</div><div class="l">Önlenen / Doğrulanan Vaka</div></div>
+    <div class="kpi"><div class="v" style="color:#15803d">{int(daily.get('confirmed_cases',0))}</div><div class="l">Personelin doğruladığı</div></div>
     <div class="kpi"><div class="v" style="color:#b45309">{int(daily.get('false_alarms',0))}</div><div class="l">Yanlış Alarm</div></div>
     <div class="kpi"><div class="v" style="font-size:18px;padding-top:4px">{_html.escape(str(daily.get('peak_window') or '—'))}</div><div class="l">En Yoğun Risk Saati</div></div>
   </div>
@@ -375,7 +441,7 @@ async def api_daily_report_print(request: Request, date: Optional[str] = Query(d
     <thead><tr><th>Kamera</th><th>Uyarı</th><th>Doğrulandı</th><th>Yanlış Alarm</th><th>Kaçırılan</th><th>Kesinti</th></tr></thead>
     <tbody>{''.join(cam_rows) if cam_rows else '<tr><td colspan="6">Henüz kamera istatistiği oluşmadı.</td></tr>'}</tbody>
   </table>
-  <p style="margin-top:20px;font-size:11.5px;color:#475569">Tüm video ve analiz işlemleri %100 mağaza içi yerel bilgisayarda gerçekleştirilir; buluta görüntü aktarılmaz (KVKK uyumlu).</p>
+  <p style="margin-top:20px;font-size:11.5px;color:#475569">Bu rapor mağazanın iç kaydıdır. Sayılar programın uyarılarıdır; bir uyarı kimsenin suç işlediği anlamına gelmez.</p>
 </div></body></html>"""
     return HTMLResponse(content=doc_html)
 
@@ -516,12 +582,6 @@ async def api_shrinkage_report():
         "daily": daily,
         "by_aisle": by_aisle,
         "heatmap_samples": hm_samples,
-        "privacy_guarantee": {
-            "cloud_upload": False,
-            "biometric_face_recognition": False,
-            "offline_capable": True,
-            "face_crops_enabled": bool(det.config.save_face_crops),
-        },
     }
 
 
@@ -534,24 +594,16 @@ async def media_alert_body(alert_id: str):
     return FileResponse(str(p), media_type="image/jpeg") if p.is_file() else JSONResponse({"ok": False}, status_code=404)
 
 
-@router.get("/media/alert/{alert_id}/face.jpg")
-async def media_alert_face(alert_id: str):
-    al = _find_alert(alert_id)
-    if not al:
-        return JSONResponse({"ok": False}, status_code=404)
-    p = Path(str(al.get("face_image_path", "")))
-    return FileResponse(str(p), media_type="image/jpeg") if p.is_file() else JSONResponse({"ok": False}, status_code=404)
-
-
 @router.get("/clips/{alert_id}.mp4")
 @router.get("/media/alert/{alert_id}/video.mp4")
-async def media_alert_video(alert_id: str):
+async def media_alert_video(alert_id: str, request: Request):
     al = _find_alert(alert_id)
     if not al:
         return JSONResponse({"ok": False}, status_code=404)
     p = Path(str(al.get("video_path", "")))
     if not p.is_file() or (al.get("video_status") == "recording" and time.time() - p.stat().st_mtime < 20.0):
         return JSONResponse({"ok": False, "error": "Video henuz hazir degil"}, status_code=404)
+    state.note_view(request, alert_id)
     await asyncio.to_thread(ensure_browser_mp4, p)  # clips recorded by older versions are converted on first view
     return FileResponse(str(p), media_type="video/mp4", headers={"Cache-Control": "no-cache"})
 
@@ -611,24 +663,5 @@ async def api_executive_pdf(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-    )
-
-
-@router.get("/api/alerts/{alert_id}/evidence-pack.zip")
-async def api_alert_evidence_pack(alert_id: str, request: Request):
-    from pilot_store_features import build_verified_evidence_zip
-
-    al = _find_alert(alert_id)
-    if not al:
-        return JSONResponse({"ok": False, "error": "Olay bulunamadi"}, status_code=404)
-    cfg = state.config_store.load() if state.config_store else {}
-    store_name = str(cfg.get("store_name") or "Mağaza 1")
-    zip_bytes = await asyncio.to_thread(build_verified_evidence_zip, al, store_name)
-    state.audit(request, "alert.evidence_zip", target=str(alert_id), summary="SHA-256 dogrulamali KVKK kanit paketi indirildi")
-    fname = f"GhostDetection_Kanit_{alert_id}.zip"
-    return Response(
-        content=zip_bytes,
-        media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )

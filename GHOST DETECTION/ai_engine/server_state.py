@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -13,7 +14,7 @@ from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from app_storage import ConfigStore
-from auth_rbac import DEFAULT_ADMIN_USER, RBACAuditManager, read_initial_credentials
+from auth_rbac import DEFAULT_ADMIN_USER, INITIAL_CREDENTIALS_FILE, RBACAuditManager, read_initial_credentials
 from backup_restore import BackupRestoreManager
 from calibration_advisor import CalibrationAdvisor
 from detector import DetectorConfig, ShopliftingDetector
@@ -22,7 +23,7 @@ from fleet_manager import MultiStoreFleetManager
 from health_monitor import MissedEventStore
 from license_manager import LicenseLedger, evaluate_license_state
 from mobile_bridge import CloudflareTunnelManager, FirebasePushBridge
-from ops_scheduler import EdgeOpsScheduler
+from ops_scheduler import EdgeOpsScheduler, tell_hub_about_evidence, upload_evidence_to_hub_async
 from system_setup import PairedDeviceManager, get_hardware_id, get_local_lan_ip
 from update_manager import UpdateRollbackManager
 from video_lab import VideoLabManager
@@ -59,8 +60,11 @@ class ServerRuntimeState:
         self.hw_profile_cache: Optional[Dict[str, Any]] = None
         self.logger: Any = None
         self.license_state: Dict[str, Any] = {}
+        self._license_lock = threading.Lock()
         self.autostart_enabled: bool = True
         self.next_picture = asyncio.Event()  # set when the next live picture is ready; every picture gets a new one
+        self._lock_seen: tuple[Any, bool] = (None, False)  # state of the two files `panel_locked` depends on, and its answer
+        self._views: Dict[tuple[str, str], float] = {}
 
     def new_picture_sync(self) -> None:
         """The engine has a new live picture: wake the open streams."""
@@ -92,12 +96,14 @@ class ServerRuntimeState:
         return self.rbac.verify_session(tok)
 
     @staticmethod
-    def is_local_request(request: Request) -> bool:
-        """True only for requests from this PC itself (not via the cloudflared tunnel)."""
-        host = request.client.host if request.client else ""
+    def is_local_request(request: Request | WebSocket) -> bool:
+        """True only for what this PC asks itself: not through the cloudflared tunnel, and by an address of its own. A page on
+        the internet can let its name lead to 127.0.0.1, and the shop's browser would open the panel to it ("DNS rebinding")."""
         if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
             return False
-        return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+        here = ("127.0.0.1", "::1", "localhost")
+        host = request.client.host if request.client else ""
+        return host in (*here, "::ffff:127.0.0.1") and request.url.hostname in here
 
     @staticmethod
     def client_ip(request: Request) -> str:
@@ -122,6 +128,32 @@ class ServerRuntimeState:
             )
         return sess, None
 
+    def admin_password_pending(self) -> bool:
+        """Nobody has chosen the administrator's password yet: the one-time password of the installation still holds."""
+        return self.rbac is not None and DEFAULT_ADMIN_USER in (read_initial_credentials(self.rbac.config_dir) or {})
+
+    def panel_locked(self) -> bool:
+        """The panel asks for a password on the shop's own computer too ("panel_login"). Not before the set-up is over and an
+        administrator's password has been chosen: nobody could get in. Asked at every request, so the files are read only when they change."""
+        if self.config_store is None or self.rbac is None:
+            return False
+        try:
+            seen = [p.stat().st_mtime_ns if p.is_file() else 0 for p in (self.config_store.path, self.rbac.config_dir / INITIAL_CREDENTIALS_FILE)]
+        except OSError:  # being replaced at this moment
+            return self._lock_seen[1]
+        if seen != self._lock_seen[0]:
+            cfg = self.config_store.load()
+            self._lock_seen = (seen, bool(cfg.get("panel_login") and cfg.get("setup_completed")) and not self.admin_password_pending())
+        return self._lock_seen[1]
+
+    def is_admin_request(self, request: Request) -> bool:
+        """The panel on the shop's computer (unless it asks for a password) or a signed-in administrator; no phone and no staff account."""
+        sess = self.get_rbac_session(request)
+        if sess is not None:
+            return sess.get("role") == "admin" and not sess.get("must_change_password")
+        cookie = request.cookies.get("ghost_admin") if self.is_local_request(request) and not self.panel_locked() else None
+        return self.check_admin_token(request.headers.get("X-Ghost-Token") or cookie)
+
     def actor_info(self, request: Request) -> tuple[str, str]:
         sess = self.get_rbac_session(request)
         if sess is not None:
@@ -131,6 +163,15 @@ class ServerRuntimeState:
         if dev is not None:
             return str(dev.get("name") or "Mobil Personel"), "staff"
         return "yerel_konsol", "local"
+
+    def note_view(self, request: Request, alert_id: str) -> None:
+        """Who watched the video of an alert. A player asks for a video piece by piece: one line per person and quarter of an hour."""
+        who, now = (self.actor_info(request)[0], alert_id), time.time()
+        if now - self._views.get(who, 0.0) < 900.0:
+            return
+        self._views = {seen: at for seen, at in self._views.items() if now - at < 900.0}
+        self._views[who] = now
+        self.audit(request, "evidence.view", target=alert_id, summary="Uyarinin videosu izlendi")
 
     def audit(self, request: Request, action: str, target: str = "", summary: str = "", details: Optional[Dict[str, Any]] = None) -> None:
         if self.rbac is None:
@@ -167,7 +208,7 @@ class ServerRuntimeState:
             smoothing_votes=int(saved.get("smoothing_votes", 3)),
             active_learning_enabled=bool(saved.get("active_learning_enabled", False)),
             clip_ai_enabled=bool(saved.get("clip_ai_enabled", True)),
-            vlm_check_enabled=bool(saved.get("vlm_check_enabled", True)),
+            vlm_check_enabled=bool(saved.get("vlm_check_enabled", False)),
             cloud_vlm_url=str(saved.get("cloud_vlm_url", "") or ""),
             license_key=str(saved.get("license_key", "") or ""),
             license_id=str(saved.get("license_id", "") or ""),
@@ -176,14 +217,16 @@ class ServerRuntimeState:
             clip_post_seconds=int(saved.get("clip_post_seconds", 5)),
             clip_fps=int(saved.get("clip_fps", 8)),
             jpeg_quality=60,
-            save_face_crops=bool(saved.get("save_face_crops", False)),
             kvkk_blur_faces=bool(saved.get("kvkk_blur_faces", True)),
+            retention_hours=float(saved.get("retention_hours", 48) or 48),
+            confirmed_retention_days=float(saved.get("confirmed_retention_days", 180) or 180),
             tamper_alert_enabled=bool(saved.get("tamper_alert_enabled", False)),
             auto_low_light=bool(saved.get("auto_low_light", True)),
             telegram_bot_token=str(saved.get("telegram_bot_token", "")),
             telegram_chat_id=str(saved.get("telegram_chat_id", "")),
             telegram_staff_chat_ids=str(saved.get("telegram_staff_chat_ids", "") or ""),
-            notify_suspects=bool(saved.get("notify_suspects", False)),
+            notify_suspects=bool(saved.get("notify_suspects", True)),
+            telegram_video=bool(saved.get("telegram_video", True)),
             ad_telegram_footer=str(saved.get("ad_telegram_footer", "") or ""),
             staff_uniform_enabled=bool(saved.get("staff_uniform_enabled", False)),
             staff_uniform_color=str(saved.get("staff_uniform_color", "") or ""),
@@ -217,11 +260,9 @@ class ServerRuntimeState:
         A fresh install must never be reachable from the internet before its owner has secured it.
         """
         c = cfg if cfg is not None else (self.config_store.load() if self.config_store else {})
-        if not c.get("setup_completed") or not c.get("cloudflare_tunnel_enabled", True):
+        if not c.get("setup_completed") or not c.get("cloudflare_tunnel_enabled", False):
             return False
-        if self.rbac is not None and DEFAULT_ADMIN_USER in (read_initial_credentials(self.rbac.config_dir) or {}):
-            return False
-        return True
+        return not self.admin_password_pending()
 
     def maybe_start_tunnel(self) -> bool:
         if self.tunnel_mgr is None or self.tunnel_mgr.running or not self.remote_access_allowed():
@@ -256,21 +297,30 @@ class ServerRuntimeState:
         return res
 
     def apply_license_state(self) -> Dict[str, Any]:
-        """Re-evaluate the license; stop analysis when expired, (re)start it once valid again."""
-        cfg = self.config_store.load() if self.config_store else {}
-        st = evaluate_license_state(cfg)
-        prev_active = self.license_state.get("active")
-        self.license_state = st
-        if self.detector is not None:
-            if not st["active"] and self.detector.running:
-                if self.logger:
-                    self.logger.warning("Lisans gecersiz (%s): analiz durduruldu.", st["reason"])
-                self.detector.stop()
-            elif st["active"] and not self.detector.running and self.autostart_enabled and prev_active is False:
-                if self.logger:
-                    self.logger.info("Lisans gecerli: analiz yeniden baslatiliyor.")
-                self.detector.start()
+        """Re-evaluate the license; stop analysis when expired or revoked, (re)start it once valid again."""
+        with self._license_lock:
+            cfg = self.config_store.load() if self.config_store else {}
+            st = evaluate_license_state(cfg)
+            prev_active = self.license_state.get("active")
+            self.license_state = st
+            if self.detector is not None:
+                if not st["active"] and self.detector.running:
+                    if self.logger:
+                        self.logger.warning("Lisans gecersiz (%s): analiz durduruldu.", st["reason"])
+                    self.detector.stop()
+                    why = {"revoked": "Satıcınız lisansınızı iptal etti", "expired": "Lisansınızın süresi doldu"}.get(st["reason"], "Geçerli bir lisans yok")
+                    self.tell_owner(f"{why}. Ghost Detection artık kameraları izlemiyor. Yeni anahtarı panelden girin: Ayarlar > Lisans gir.")
+                elif st["active"] and not self.detector.running and self.autostart_enabled and prev_active is False:
+                    if self.logger:
+                        self.logger.info("Lisans gecerli: analiz yeniden baslatiliyor.")
+                    self.detector.start()
+                    self.tell_owner("Lisansınız geçerli. Ghost Detection kameraları yeniden izliyor.")
         return st
+
+    def tell_owner(self, text: str) -> None:
+        """A message to the owner's Telegram; nobody waits for it."""
+        if self.ops_scheduler is not None:
+            threading.Thread(target=self.ops_scheduler._send_telegram_ops, args=(text,), daemon=True, name="tell-owner").start()
 
     def current_pair_info(self) -> Dict[str, Any]:
         if self.device_mgr is None:
@@ -342,22 +392,50 @@ class ServerRuntimeState:
                 store_id=get_hardware_id(),
                 event=event,
             )
-        if is_alarm and bool(event.get("video_path") or event.get("suspect_image_path")):
-            try:
-                from ops_scheduler import upload_evidence_to_hub_async
-                cfg = self.config_store.load() if self.config_store else {}
-                if bool(cfg.get("hub_evidence_backup", True)):
-                    upload_evidence_to_hub_async(
-                        event=event,
-                        hwid=get_hardware_id(),
-                        store_name=str(cfg.get("store_name") or "Magaza 1"),
-                        license_id=str(cfg.get("license_id") or ""),
-                        license_key=str(cfg.get("license_key") or ""),
-                        hub_url=str(cfg.get("hub_evidence_url") or ""),
-                        logger=self.logger,
-                    )
-            except Exception:
-                pass
+        cfg = self.config_store.load() if self.config_store else {}
+        if is_alarm and cfg.get("hub_evidence_backup"):
+            upload_evidence_to_hub_async(
+                event=event,
+                hwid=get_hardware_id(),
+                store_name=str(cfg.get("store_name") or "Magaza 1"),
+                license_key=str(cfg.get("license_key") or ""),
+                hub_url=str(cfg.get("hub_evidence_url") or ""),
+                keep_hours=float(cfg.get("retention_hours", 48) or 48),
+                logger=self.logger,
+            )
+
+    def _tell_hub(self, action: str, alert_id: str) -> Optional[bool]:
+        """See `tell_hub_about_evidence`. A shop without a licence key never had a copy there."""
+        cfg = self.config_store.load() if self.config_store else {}
+        key = str(cfg.get("license_key") or "")
+        if not key:
+            return False
+        return tell_hub_about_evidence(
+            action, alert_id, hwid=get_hardware_id(), license_key=key, hub_url=str(cfg.get("hub_evidence_url") or "")
+        )
+
+    def on_verdict(self, alert_id: str, status: str) -> None:
+        """Staff judged an alert: the copy at the server is kept as evidence or goes at once."""
+        if self.config_store is not None and self.config_store.load().get("hub_evidence_backup"):
+            action = "keep" if status in ("caught", "keep_evidence") else "delete"
+            threading.Thread(target=self._tell_hub, args=(action, alert_id), daemon=True, name="hub-evidence").start()
+
+    def on_alerts_gone(self, alert_ids: List[str], by_hand: bool) -> None:
+        """Pictures of alerts were deleted here: the phones' list on the internet forgets them as well."""
+        if self.firebase_bridge is not None and self.firebase_bridge.configured:
+            self.firebase_bridge.forget_alerts_async(get_hardware_id(), alert_ids)
+
+    def delete_alert(self, alert_id: str) -> Optional[Dict[str, Any]]:
+        """Everything about one alert, here and at the server. None: unknown. OSError: a file is in use.
+
+        `server_copy`: "deleted", "none", or "unreachable" (then it goes by itself, the server keeps nothing over 30 days).
+        """
+        if self.detector is None or not self.detector.delete_alert(alert_id):
+            return None
+        gone = self._tell_hub("delete", alert_id)
+        if self.loop_ref is not None:
+            asyncio.run_coroutine_threadsafe(self.broadcast_all({"type": "alert_deleted", "id": alert_id}), self.loop_ref)
+        return {"server_copy": "unreachable" if gone is None else ("deleted" if gone else "none")}
 
     def broadcast_devices_sync(self) -> None:
         if self.loop_ref is None or self.device_mgr is None:

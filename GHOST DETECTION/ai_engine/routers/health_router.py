@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import threading
@@ -10,7 +11,10 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from camera_trial import ANSWER_SEC, ENOUGH, TRIES
+from clip_ai import WAIT_SEC as CLIP_WAIT_SEC
 from health_monitor import build_service_health, run_step_by_step_diagnostics
 from server_state import state
 from system_setup import profile_hardware
@@ -66,7 +70,6 @@ async def api_diagnostics():
         config=cfg,
         data_root=state.data_dirs.get("root", os.getcwd()),
         tunnel_status=state.tunnel_mgr.status() if state.tunnel_mgr else {},
-        firebase_status=state.firebase_bridge.status() if state.firebase_bridge else {},
         port=state.active_port,
     )
 
@@ -131,7 +134,7 @@ async def api_ops_status():
 async def api_ops_cleanup_now(request: Request):
     if state.ops_scheduler is None:
         return {"ok": False}
-    res = state.ops_scheduler.run_kvkk_cleanup()
+    res = await asyncio.to_thread(state.ops_scheduler.run_kvkk_cleanup)
     state.audit(request, "ops.kvkk_cleanup", summary=f"KVKK temizligi: {res.get('deleted_files', 0)} dosya")
     return {"ok": True, **res}
 
@@ -140,21 +143,20 @@ async def api_ops_cleanup_now(request: Request):
 async def api_ops_heartbeat_now():
     if state.ops_scheduler is None:
         return {"ok": False}
-    return {"ok": True, **state.ops_scheduler.send_heartbeat()}
+    return {"ok": True, **await asyncio.to_thread(state.ops_scheduler.send_heartbeat)}
 
 
 @router.post("/api/ops/check-update")
 async def api_ops_check_update():
     if state.ops_scheduler is None:
         return {"ok": False}
-    return state.ops_scheduler.check_silent_update()
+    return await asyncio.to_thread(state.ops_scheduler.check_silent_update)
 
 
 @router.get("/api/pilot/preflight")
 @router.post("/api/pilot/preflight")
 async def api_pilot_preflight(check_network: bool = True):
     """1-click 5-second pilot store site readiness audit (cameras, AI speed, VLM Hub, Telegram roles, KVKK)."""
-    import asyncio
     from pilot_store_features import run_pilot_preflight_diagnostics
 
     cfg = state.config_store.load() if state.config_store else {}
@@ -164,6 +166,39 @@ async def api_pilot_preflight(check_network: bool = True):
         config=cfg,
         check_network=bool(check_network),
     )
+
+
+class CameraTrialPayload(BaseModel):
+    camera_name: str
+    caught: int = Field(ge=0, le=TRIES)
+
+
+@router.get("/api/camera-trial")
+async def api_camera_trials():
+    det = state.detector
+    return {
+        "now": time.time(),
+        "tries": TRIES,
+        "wait": ANSWER_SEC + (CLIP_WAIT_SEC if det is not None and det.clip_checks.open else 0.0),
+        "results": det.camera_trials.results() if det is not None else {},
+    }
+
+
+@router.get("/api/camera-trial/noticed")
+async def api_camera_trial_noticed(camera: str, since: float):
+    """What the staff has been told about this camera since then, as (when it happened, level)."""
+    det = state.detector
+    return {"now": time.time(), "noticed": det.camera_trials.since(camera, since) if det is not None else []}
+
+
+@router.post("/api/camera-trial")
+async def api_camera_trial_save(payload: CameraTrialPayload, request: Request):
+    det = state.detector
+    if det is None or payload.camera_name not in det.get_camera_names():
+        return JSONResponse({"ok": False, "error": "Deneme kaydedilemedi."}, status_code=400)
+    det.camera_trials.save(payload.camera_name, payload.caught)
+    state.audit(request, "camera.trial", summary=f"Kamera denemesi {payload.camera_name}: {payload.caught}/{TRIES}")
+    return {"ok": True, "enough": payload.caught >= ENOUGH}
 
 
 # With this exit code the Windows service (service_host.cpp) stops too; after any other end it starts the engine again.

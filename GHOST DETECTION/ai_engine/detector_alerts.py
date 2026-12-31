@@ -8,14 +8,15 @@ operator feedback, and Telegram/email dispatch live in one focused module.
 from __future__ import annotations
 
 import base64
+import sqlite3
 import sys
 import threading
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -23,15 +24,18 @@ import numpy as np
 from alert_decision import (
     CAMERA_ALERT_MERGE_SEC,
     INSERT_TRIGGER,
+    OWN_ITEM_DISTRUST_SEC,
     PERSIST_COOLDOWN_SEC,
     REARM_GAP_SEC,
     CameraPacer,
     DecisionInputs,
     alert_level,
     format_episode_reason,
+    harmless,
     level_after_verdicts,
     sustained_evidence,
 )
+from alert_store import MEDIA_KEYS
 from app_storage import (
     send_email_alert_async,
     send_telegram_alert_async,
@@ -47,16 +51,16 @@ from detector_models import PersonTrackState
 from evidence_pipeline import (
     blur_faces_for_kvkk,
     build_signal_timeline,
-    create_kvkk_blurred_video,
     estimate_head_box_pixels,
-    extract_face_crop_safe,
+    heads_in,
+    heads_of_everybody,
 )
 from incident_manager import compute_torso_signature
 from last_look import Held
-from ops_runtime import RamVideoRingBuffer
+from overlay_renderer import readable
 from smart_analytics import FALL_ALERT_MESSAGE, compute_focus_point, highlight_body_evidence
 from telegram_bot import build_alert_inline_keyboard
-from vlm_verifier import QuestionBudget
+from vlm_verifier import IncidentQuestions, People, Question, QuestionBudget, apply_vlm_verdict, eats_or_drinks
 
 TRACE_WAIT_SEC = 5.0
 CAMERA_QUIET_SEC = 6.0
@@ -65,9 +69,40 @@ CAMERA_QUIET_SEC = 6.0
 # A hand that goes into a pocket right now is a new moment and does not wait.
 VLM_CLEARED_WAIT_SEC = 8.0
 VLM_CLEARED_WAIT_STRONG_SEC = 4.0  # ... and evidence that lasts long enough for a phone alarm waits only this long
+VLM_ANSWER_SEC = 18.0  # an alert waits this long for the cloud AI
+CUE_WAIT_SEC = 3.0  # a mere cue waits: often the rules raise an alert about the same movement, and then only that one asks
+CUE_HELD_SEC = 8.0  # ... which may itself wait until the hands or its clip have been looked at
+TEAM_CUE = 4  # `Cue.prio` of two people who seem to work together, the weakest
 ALERT_SHOWN_SEC = 4.0
+FROM_SHELF_SEC = 120.0  # what they eat or drink so soon after a hand of theirs was in a drawn shelf is the shop's
+EATING_NOTE_SEC = 600.0  # one note is enough for a meal
+EATING_MESSAGE = "Magazada bir sey yiyor ya da iciyor. Parasi odendi mi bakin."
 CONFIRMED_NOTE = " Yapay zeka 10 saniyelik klibi izledi ve dogruladi."
 HAND_SKIPS = {"own": "kendi esyasi yerine konmus", "empty": "eller bos", "held": "esya elde kalmis"}
+
+
+@dataclass(eq=False)
+class Cue:
+    """Something the rules cannot judge alone. The cloud AI is asked about it when its turn has come (`_settle_cues`)."""
+
+    camera: str
+    persons: Tuple[PersonTrackState, ...]
+    people: People  # their numbers and boxes
+    at: float  # by the time of the pictures
+    prio: int  # 0: the strongest
+    ask: Callable[[Question], None]
+    since: float  # it has been waiting since then
+    held: Optional[Held] = None  # the note it becomes when nobody answers
+    new_act: bool = False  # by somebody who was reported before: a question about the first act says nothing about it
+    urgent: bool = False
+    failed: bool = False  # there was no answer
+
+    def about(self, person: PersonTrackState) -> bool:
+        return any(p is person for p in self.persons)
+
+
+def _from_shelf(person: PersonTrackState, now: float) -> bool:
+    return 0.0 <= now - person.in_shelf_ts <= FROM_SHELF_SEC
 
 
 def _trace_wait_sec() -> float:
@@ -147,7 +182,7 @@ class DetectorAlertDispatchMixin:
         if frame is None:
             frame = np.full((540, 960, 3), (24, 30, 44), dtype=np.uint8)
             cv2.rectangle(frame, (310, 60), (650, 500), (0, 0, 255), 3)
-            cv2.putText(frame, "TEST SUPHELI GORUNTUSU", (315, 280), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
+            cv2.putText(frame, "DENEME UYARISI", (385, 280), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
             bbox = (310, 60, 650, 500)
         else:
             h, w = frame.shape[:2]
@@ -188,6 +223,7 @@ class DetectorAlertDispatchMixin:
             if not look:
                 self._waiting.remove(state)
         self._settle_checks()
+        self._settle_cues(now)
 
     def _settle(self, state: PersonTrackState, now: float) -> None:
         look = state.last_look
@@ -217,14 +253,14 @@ class DetectorAlertDispatchMixin:
     def finish_recording(self, now: float) -> None:
         """A recording has ended: alerts that still wait are settled as if everybody had left the picture."""
         for _ in range(40):
-            if not self._waiting:
+            if not self._waiting and not self._cues:
                 break
             now += 0.5
             self._settle_waiting(now, self._active_camera_name)
 
     def _settle_idle(self) -> None:
         """No new picture right now. An answer may have come all the same, or whoever caused an alert has left."""
-        if not self._waiting and not self.clip_checks.waiting:
+        if not self._waiting and not self.clip_checks.waiting and not self._cues:
             return
         try:
             self._settle_waiting(time.time())
@@ -245,7 +281,7 @@ class DetectorAlertDispatchMixin:
             return
         held.alert = self._keep_picture(alert)
         before = alert.get("before") or camera.snapshot_ring_buffer_before(at, BEFORE_SEC)
-        if not checks.add(Check(state, held, camera, at, before)):
+        if not checks.add(Check(state, held, camera, at, before, kept=alert.get("after") or [])):
             self._report(state, held, now)
         elif held.trigger == INSERT_TRIGGER:
             state.insertion.consume()
@@ -277,7 +313,7 @@ class DetectorAlertDispatchMixin:
                 held.alert.update(at=check.at, before=check.before, after=check.after, check=check)
                 self._report(state, held, check.at)  # by the time it happened: the answers may come close together
                 state.alert_shown_until = clock + ALERT_SHOWN_SEC
-                self._focus_until[state.track_id] = clock + 5.0
+                self._focus_until[held.alert["camera_name"], state.track_id] = clock + 5.0
 
     def _report(self, state: PersonTrackState, held: Held, now: float) -> None:
         """Tell the staff, unless it belongs to an alert they already have."""
@@ -324,7 +360,7 @@ class DetectorAlertDispatchMixin:
         # Only paint the live box RED here when Cloud VLM is OFF; when VLM is ON, _raise_alert() turns it red ONLY after confirmation!
         if not bool(getattr(self.config, "vlm_check_enabled", False)):
             state.alert_shown_until = now + ALERT_SHOWN_SEC
-        self._focus_until[state.track_id] = now + 5.0
+        self._focus_until[held.alert["camera_name"], state.track_id] = now + 5.0
         if level == "alarm":
             state.last_alarm_time = now
         if level is not None:
@@ -342,84 +378,32 @@ class DetectorAlertDispatchMixin:
                 last_tids[cam] = int(state.track_id)
             self._raise_alert(state, held.inp, trigger, paced, level=level, **alert)
 
-    def _extract_face_crop(self, body_crop: np.ndarray) -> np.ndarray:
-        return extract_face_crop_safe(
-            body_crop,
-            infer_pose_fn=self._infer_pose,
-            kp_ok_fn=self._kp_ok,
-            yunet=self._yunet,
-            face_cascade=self.face_cascade,
-        )
+    def _tracks_of(self, camera_name: str) -> Tuple[Dict[int, PersonTrackState], Dict[int, PersonTrackState]]:
+        """The people in front of a camera and those who have just left. `self.tracks` is of the camera analysed right now,
+        which is another one by the time an alert that waited goes out."""
+        slot = next((s for s in getattr(self, "slots", ()) if s.name == camera_name), None)
+        if slot is not None:
+            return slot.tracks, slot.lost_tracks
+        return getattr(self, "tracks", {}), getattr(self, "_lost_tracks", {})
 
-    def _record_30s_clip_worker(self, event: Dict[str, Any], pre_frames: List[np.ndarray], out_path: Path) -> None:
-        self._active_recordings += 1
-        self.stats["recording_clips"] = self._active_recordings
-        try:
-            fps = max(5, self.config.clip_fps)
-            post_frames: List[np.ndarray] = []
-            post_count = self.config.clip_post_seconds * fps
-            interval = 1.0 / float(fps)
-            for _ in range(post_count):
-                if not self.running:
-                    break
-                t_start = time.time()
-                f = self.camera.read() if self.camera and self.camera.connected else None
-                if f is not None:
-                    h, w = f.shape[:2]
-                    if w > 640:
-                        f = cv2.resize(f, (640, int(h * (640.0 / w))))
-                    post_frames.append(f)
-                elapsed = time.time() - t_start
-                if elapsed < interval:
-                    time.sleep(interval - elapsed)
-
-            all_frames = pre_frames + post_frames
-            if not all_frames:
-                event["video_status"] = "failed"
-                return
-
-            fh, fw = all_frames[0].shape[:2]
-            writer, used_codec = RamVideoRingBuffer._open_writer(out_path, fw, fh, float(fps))
-            if writer is None:
-                event["video_status"] = "failed"
-                return
-            for fr in all_frames:
-                if fr.shape[1] != fw or fr.shape[0] != fh:
-                    fr = cv2.resize(fr, (fw, fh))
-                cv2.putText(fr, f"GHOST DETECTION | {event['timestamp']} | {event['camera_name']}", (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
-                writer.write(fr)
-            writer.release()
-            event["video_status"] = "ready"
-            event["video_codec"] = used_codec
-            event["video_duration_sec"] = round(len(all_frames) / float(fps), 1)
-        except Exception:
-            event["video_status"] = "failed"
-        finally:
-            if self.alert_store is not None:
-                try:
-                    self.alert_store.update_video(
-                        str(event.get("id", "")),
-                        str(event.get("video_status", "failed")),
-                        float(event.get("video_duration_sec", 0.0)),
-                    )
-                except Exception as exc:
-                    self._logger.warning("Video durumu veritabanina yazilamadi: %s", exc)
-            self._active_recordings = max(0, self._active_recordings - 1)
-            self.stats["recording_clips"] = self._active_recordings
+    def _people_paths(self, camera_name: str) -> Dict[int, List[Tuple[float, Tuple[float, float, float, float]]]]:
+        """When and where everybody has been in front of a camera lately, by track id."""
+        here, left = self._tracks_of(camera_name)
+        people = [*list(left.items()), *list(here.items())]
+        return {int(tid): list(st.path) for tid, st in people if getattr(st, "path", None)}
 
     def record_alert_feedback(self, alert_id: str, verdict: str, false_alarm_reason: str = "") -> Optional[Dict[str, Any]]:
         v_low = str(verdict or "").strip().lower()
-        store_verdict = "confirmed" if v_low == "keep_evidence" else verdict
         matched: Optional[Dict[str, Any]] = None
         for item in self.alerts_history:
             if str(item.get("id", "")) == str(alert_id):
                 matched = item
                 break
-        result = self.alert_store.record_feedback(alert_id, store_verdict) if self.alert_store is not None else None
+        result = self.alert_store.record_feedback(alert_id, verdict) if self.alert_store is not None else None
         if result is None and matched is not None and self.alert_store is not None:
             try:
                 self.alert_store.save_alert(matched)
-                result = self.alert_store.record_feedback(alert_id, store_verdict)
+                result = self.alert_store.record_feedback(alert_id, verdict)
             except OSError:
                 result = None
         new_status = "keep_evidence" if v_low == "keep_evidence" else (
@@ -429,8 +413,9 @@ class DetectorAlertDispatchMixin:
             matched["status"] = new_status
             if false_alarm_reason:
                 matched["false_alarm_reason"] = false_alarm_reason
-            if v_low in ("confirmed", "caught", "hirsizlik", "keep_evidence"):
-                matched["keep_evidence"] = True
+            matched["keep_evidence"] = v_low == "keep_evidence" or (new_status == "caught" and bool(matched.get("keep_evidence")))
+            if new_status == "false_alarm":
+                self._forget_clothes(matched)
         # Update Incident Case + structured false-alarm reason metadata
         try:
             self.incidents.record_feedback_meta(alert_id, verdict, reason=false_alarm_reason)
@@ -446,10 +431,11 @@ class DetectorAlertDispatchMixin:
                 self.stats["calibration"] = cal_sum
             except Exception as exc:
                 self._logger.warning("Magaza kalibrasyonu guncellenemedi: %s", exc)
-            try:
-                self.active_learner.record_operator_label(matched, verdict, false_alarm_reason=false_alarm_reason)
-            except Exception as exc:
-                self._logger.warning("Aktif ogrenme etiketi kaydedilemedi (%s): %s", alert_id, exc)
+            if self.config.active_learning_enabled:
+                try:
+                    self.active_learner.record_operator_label(matched, verdict, false_alarm_reason=false_alarm_reason)
+                except Exception as exc:
+                    self._logger.warning("Aktif ogrenme etiketi kaydedilemedi (%s): %s", alert_id, exc)
             vlm_ctx = getattr(self, "vlm_context", None)
             if vlm_ctx is not None:
                 try:
@@ -459,7 +445,61 @@ class DetectorAlertDispatchMixin:
                     self._logger.warning("Magaza VLM hafizasi guncellenemedi (%s): %s", alert_id, exc)
         out = dict(result or {"id": alert_id, "status": new_status})
         out["learned"] = self._learned_note(alert_id, v_low, matched, is_theft_event)
+        told = getattr(self, "on_verdict", None)
+        if told is not None:
+            told(str(alert_id), new_status)
         return out
+
+    def _forget_clothes(self, alert: Dict[str, Any]) -> None:
+        """The alert was wrong, or its record is gone: nobody is looked for by the clothes of that person any more."""
+        for memory, whom in (
+            (getattr(self, "repeat_clothing", None), (str(alert.get("id", "")),)),
+            (getattr(self, "cross_camera", None), (str(alert.get("camera_name", "")), int(alert.get("track_id") or 0))),
+        ):
+            if memory is not None:
+                memory.forget(*whom)
+
+    def clean_records(self) -> Dict[str, Any]:
+        """Deletes what has been kept long enough, wherever this engine has it (the rule is in alert_store.py)."""
+        if self.alert_store is None:
+            return {"removed_files": 0, "freed_mb": 0.0, "expired": [], "forgotten": []}
+        try:
+            done = self.alert_store.cleanup()
+            gone = set(done["expired"]) | set(done["forgotten"])
+            for item in [a for a in self.alerts_history if str(a.get("id", "")) in gone]:
+                item.update({key: "" for key in MEDIA_KEYS}, suspect_image_base64="", video_status="expired")
+                if str(item.get("id", "")) in done["forgotten"]:
+                    self.alerts_history.remove(item)
+            self.incidents.forget_all_but(self.alert_store.ids())
+        except (OSError, sqlite3.Error) as exc:
+            self._logger.warning("Eski kayitlar silinemedi: %s", exc)
+            return {"removed_files": 0, "freed_mb": 0.0, "expired": [], "forgotten": []}
+        if done["removed_files"]:
+            self._logger.info("Suresi dolan %d kayit dosyasi silindi (%.1f MB).", done["removed_files"], done["freed_mb"])
+        told = getattr(self, "on_alerts_gone", None)
+        if gone and told is not None:
+            told(sorted(gone), False)
+        return done
+
+    def delete_alert(self, alert_id: str) -> bool:
+        """Everything recorded of an alert goes now: pictures, video, copies, the row and its place in a case.
+
+        Raises OSError when a file cannot be deleted, a video that is being watched for example."""
+        aid = str(alert_id)
+        row = self.alert_store.delete_alert(aid) if self.alert_store is not None else None
+        shown = [a for a in self.alerts_history if str(a.get("id", "")) == aid]
+        if row is None and not shown:
+            return False
+        self._deleted_alerts.append(aid)  # its clip may still be being recorded
+        for item in shown:
+            self.alerts_history.remove(item)
+            self._forget_clothes(item)
+        self.stats["total_alerts"] = len(self.alerts_history)
+        self.incidents.forget([aid])
+        told = getattr(self, "on_alerts_gone", None)
+        if told is not None:
+            told([aid], True)
+        return True
 
     def _learned_note(self, alert_id: str, verdict: str, alert: Optional[Dict[str, Any]], is_theft: bool) -> Dict[str, Any]:
         """What the verdict changed, in words for the person who gave it."""
@@ -513,7 +553,8 @@ class DetectorAlertDispatchMixin:
             )
 
     def _goes_to_telegram(self, level: str, event_type: str) -> bool:
-        """Every confirmed alarm goes to Telegram Patron + Cashier/Security recipients (and yellow suspects if enabled)."""
+        """Every confirmed alarm goes to Telegram Patron + Cashier/Security recipients, what is not certain to the owner alone
+        (`send_telegram_alert_async`), and only with `notify_suspects`."""
         from pilot_store_features import resolve_telegram_recipients
 
         if time.time() < self._telegram_muted_until:
@@ -523,7 +564,7 @@ class DetectorAlertDispatchMixin:
             resolve_telegram_recipients(
                 self.config.telegram_chat_id,
                 getattr(self.config, "telegram_staff_chat_ids", ""),
-                role="alarm",
+                role="alarm" if level == "alarm" else "note",
             )
             or str(self.config.telegram_chat_id or "").strip()
         )
@@ -588,14 +629,27 @@ class DetectorAlertDispatchMixin:
         """
         tube, spare = alert.pop("tube"), alert.pop("spare")
         vlm_tube = alert.pop("vlm_tube", None) or tube
+        unanswered = alert.pop("unanswered", False)
         if self._profile_key == "eco":
             self._emit_alert(**alert)  # no video model, nothing to compare movements with
             return
         cam, camera, memory = alert["camera_name"], alert["camera"], self.calibrator.memory
         reserved = self._camera_alert_times.get(cam)
-        use_cloud_vlm = bool(getattr(self.config, "vlm_check_enabled", False)) and trigger != "exit_without_checkout"
-        if use_cloud_vlm and not self._may_ask(QuestionBudget.ALARM if alert["level"] == "alarm" else QuestionBudget.NOTE):
-            use_cloud_vlm = False  # the engine's own level stands: an alarm rings, a note stays a note
+        use_cloud_vlm = bool(getattr(self.config, "vlm_check_enabled", False)) and trigger != "exit_without_checkout" and not unanswered
+        # One incident, one question: was the cloud AI asked about this person a moment ago?
+        kind = QuestionBudget.ALARM if alert["level"] == "alarm" else QuestionBudget.NOTE
+        people: People = ()
+        earlier: Optional[Question] = None
+        asked: List[Question] = []  # the last one is the one this alert goes by
+        if use_cloud_vlm:
+            people = ((int(state.track_id), alert["bbox"]),)
+            earlier = self.questions.about(cam, people, inp.now, IncidentQuestions.KNOWN_SEC)
+            if earlier is not None and not self.questions.take(earlier) and earlier.answer_for(inp.now) is None:
+                earlier = None  # it was about something else
+            if earlier is not None and earlier.rang or earlier is None and not self._may_ask(kind):
+                use_cloud_vlm = False  # called a thief a moment ago, or no answer to be had: the engine's own level stands
+            else:
+                asked.append(earlier or self.questions.ask(cam, people, inp.now, Question.ALERT))
         waits = memory.counts(cam)[0] > 0 or use_cloud_vlm
         if waits:
             alert = self._keep_picture(alert)
@@ -612,6 +666,12 @@ class DetectorAlertDispatchMixin:
             meant 23 phone alarms instead of 6."""
             return float(alert.get("confidence") or 0.0) >= 0.75 and int(alert.get("episode_num") or 1) >= 2
 
+        def _by_cloud(vlm_res: Dict[str, Any], level: str, reason: str) -> Tuple[Optional[str], str]:
+            new, why = apply_vlm_verdict(vlm_res, level, trigger, reason, _from_shelf(state, inp.now))
+            if new == "alarm" and asked and asked[-1].theft and not self.questions.rings(asked[-1]) and level != "alarm":
+                return level, reason  # another alert of the same incident has rung already
+            return new, why
+
         def _go_on(vec: Optional[np.ndarray] = None, answered: bool = False, vlm_res: Optional[Dict[str, Any]] = None) -> None:
             if answered and limit_ref:
                 try:
@@ -625,8 +685,7 @@ class DetectorAlertDispatchMixin:
                     if memory.counts(cam)[0] > 0 and vec is not None:
                         level = level_after_verdicts(inp, trigger, level, memory.shift(cam, vec))
                     if level is not None and use_cloud_vlm and vlm_res is not None:
-                        from vlm_verifier import apply_vlm_verdict
-                        level, new_reason = apply_vlm_verdict(vlm_res, level, trigger, str(alert.get("reason", "")))
+                        level, new_reason = _by_cloud(vlm_res, level, str(alert.get("reason", "")))
                         alert["reason"] = new_reason
                         if vlm_res.get("available"):
                             cf = alert.get("calib_features")
@@ -689,13 +748,10 @@ class DetectorAlertDispatchMixin:
                         and vlm_res.get("available")
                         and str(emitted_ref[0].get("level", "")) == "suspect"
                     ):
-                        from vlm_verifier import apply_vlm_verdict
-                        up_lvl, up_reason = apply_vlm_verdict(
-                            vlm_res, "suspect", trigger, str(emitted_ref[0].get("reason", ""))
-                        )
+                        up_lvl, up_reason = _by_cloud(vlm_res, "suspect", str(emitted_ref[0].get("reason", "")))
                         if up_lvl == "alarm":
                             emitted_ref[0]["level"] = "alarm"
-                            emitted_ref[0]["reason"] = up_reason
+                            emitted_ref[0]["reason"] = readable(up_reason)
                             late_upgrade_ev = dict(emitted_ref[0])
                 if answered and sent[0]:
                     try:
@@ -710,7 +766,7 @@ class DetectorAlertDispatchMixin:
                         pass
                 if self._goes_to_telegram("alarm", str(late_upgrade_ev.get("event_type", "theft"))):
                     vp_str = str(late_upgrade_ev.get("video_path") or "")
-                    vp_path = Path(vp_str) if vp_str and Path(vp_str).is_file() else None
+                    vp_path = Path(vp_str) if self.config.telegram_video and vp_str and Path(vp_str).is_file() else None
                     send_telegram_alert_async(
                         self.config.telegram_bot_token,
                         self.config.telegram_chat_id,
@@ -732,31 +788,40 @@ class DetectorAlertDispatchMixin:
             except Exception as exc:
                 self._logger.warning("Hareket izi alinamadi: %s", exc)
             if use_cloud_vlm:
-                try:
-                    eff_vlm_tube, post_added = collect_post_trigger_frames(
-                        vlm_tube,
-                        lambda: list(state.vlm_tube),
-                        float(inp.now),
-                        wait_sec=POST_TRIGGER_WAIT_SEC if self._async_temporal else 0.0,
-                        is_running=lambda: bool(getattr(self, "running", True)),
-                    )
-                    vlm_res = self.vlm_verifier.verify(
-                        eff_vlm_tube,
-                        trigger=trigger,
-                        camera_name=cam,
-                        blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
-                        escalate_borderline=True,
-                        distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.34),
-                        store_context=self._store_vlm_context(cam),
-                        has_post_trigger=(post_added > 0),
-                    )
-                except Exception as exc:
-                    self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
+                question = asked[0]
+                if question is earlier:
+                    question.done.wait(VLM_ANSWER_SEC)
+                    vlm_res = question.answer_for(inp.now)
+                    if vlm_res is None and self._may_ask(kind):
+                        question = self.questions.ask(cam, people, inp.now, Question.ALERT)
+                        asked.append(question)
+                if question is not earlier:
+                    try:
+                        eff_vlm_tube, post_added = collect_post_trigger_frames(
+                            vlm_tube,
+                            lambda: list(state.vlm_tube),
+                            float(inp.now),
+                            wait_sec=POST_TRIGGER_WAIT_SEC if self._async_temporal else 0.0,
+                            is_running=lambda: bool(getattr(self, "running", True)),
+                        )
+                        vlm_res = self.vlm_verifier.verify(
+                            eff_vlm_tube,
+                            trigger=trigger,
+                            camera_name=cam,
+                            blur_faces=True,
+                            escalate_borderline=True,
+                            distant_cctv=bool(float(getattr(inp, "height_frac", 1.0)) < 0.34),
+                            store_context=self._store_vlm_context(cam),
+                            has_post_trigger=(post_added > 0),
+                        )
+                    except Exception as exc:
+                        self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
+                    self.questions.answered(question, vlm_res)
             _go_on(vec, True, vlm_res)
 
         if waits:
             base_trace_wait = _trace_wait_sec()
-            wait_limit = max(base_trace_wait, 18.0) if use_cloud_vlm else base_trace_wait
+            wait_limit = max(base_trace_wait, VLM_ANSWER_SEC) if use_cloud_vlm else base_trace_wait
             self._alarm_wait_until = time.time() + wait_limit
             limit = threading.Timer(wait_limit, _go_on)
             limit.daemon = True
@@ -774,8 +839,62 @@ class DetectorAlertDispatchMixin:
             _ask()
 
     def _may_ask(self, kind: int) -> bool:
-        budget = getattr(getattr(self, "vlm_verifier", None), "budget", None)
+        verifier = getattr(self, "vlm_verifier", None)
+        if getattr(verifier, "resting", False):
+            return False  # the quota is used up or the line is down: whatever is certain goes out at once
+        budget = getattr(verifier, "budget", None)
         return budget is None or budget.take(kind)
+
+    def _alert_pending(self, person: PersonTrackState) -> bool:
+        """An alert about them is ready, and their hands or its clip are still being looked at."""
+        return bool(person.last_look) or any(c.person is person and not c.sure_only for c in self.clip_checks.waiting)
+
+    def _settle_cues(self, now: float) -> None:
+        """The cloud AI is asked about the cues whose turn has come, unless the rules have raised an alert meanwhile: then
+        that one asks. What nobody could answer is not simply forgotten (`_unanswered`)."""
+        for cue in list(self._cues):
+            waited = now - cue.since
+            told = max(max(p.last_alert_time, p.last_alarm_time, p.persistent.last_fired) for p in cue.persons)
+            wait = CUE_HELD_SEC if any(self._alert_pending(p) for p in cue.persons) else 0.0 if cue.urgent else CUE_WAIT_SEC
+            if told < cue.at and not cue.failed and -1.0 <= waited < wait:
+                continue
+            self._cues.remove(cue)
+            if told >= cue.at:
+                continue
+            if cue.failed:
+                self._unanswered(cue, now)
+            elif cue.new_act or not self.questions.quiet(cue.camera, cue.people, cue.at, cue.prio):
+                p0 = cue.persons[0]
+                p0_reported = 0.0 <= cue.at - p0.acts.last <= OWN_ITEM_DISTRUST_SEC
+                if not p0_reported and getattr(p0, "own_shield", None) is not None and p0.own_shield.is_vetoed(cue.at):
+                    continue
+                if cue.at < p0.own_shown_until:
+                    cue.held = None  # they have just put back their own item: without an answer nobody is told
+                if self._may_ask((QuestionBudget.STRONG, QuestionBudget.MEDIUM, QuestionBudget.WEAK)[min(cue.prio, 2)]):
+                    cue.ask(self.questions.ask(cue.camera, cue.people, cue.at, cue.prio))
+                else:
+                    self._unanswered(cue, now)
+
+    def _no_answer(self, cue: Cue, question: Question) -> None:
+        """For the threads that ask."""
+        if not self.questions.answered(question, None):  # else an alert waits for it and asks itself now
+            cue.failed = True
+            self._cues.append(cue)  # `_settle_cues` goes on with it
+
+    def _unanswered(self, cue: Cue, now: float) -> None:
+        """No answer (quota, network). A strong cue becomes a note, unless the hands show that nothing was taken."""
+        self.stats["vlm_unanswered"] = int(self.stats.get("vlm_unanswered", 0)) + 1
+        person, held = cue.persons[0], cue.held
+        said = person.hands.say(cue.at) if held is not None and self.hand_states.works else ""
+        if (
+            held is None
+            or said in ("held", "wait", "out")
+            or harmless(held.inp, said)
+            or not cue.new_act and 0.0 <= cue.at - person.persistent.last_fired < PERSIST_COOLDOWN_SEC
+        ):
+            self._logger.info("Kontrol cevapsiz kaldi, uyari yok (%s, kisi %s)", cue.camera, person.track_id)
+            return
+        self._examine(person, held, now)
 
     def _maybe_cloud_vlm_rescue(
         self,
@@ -796,17 +915,24 @@ class DetectorAlertDispatchMixin:
         min_gap_sec: float = 5.0,
         extra_baseline_frame: Optional[Any] = None,
         cue_summary: str = "",
+        inp: Optional[DecisionInputs] = None,
     ) -> None:
         """Silently asks Cloud VLM (2-stage Gemini with Pro reasoning) about mid-confidence local cues.
+
+        Not at once: one incident is to cost one question (`_settle_cues`). `inp`: what the rules saw at this moment.
 
         Uses the lossless prioritized `ConcurrentVLMDispatcher` (6 parallel workers + 16-slot queue
         keyed by `(camera, track_id, episode_num)`) so simultaneous thieves and back-to-back episodes
         after hand reset are NEVER dropped and NEVER contaminated with Episode #1's stale frames.
         """
         tid = int(state.track_id)
+        reported_lately_v = 0.0 <= now - state.acts.last <= OWN_ITEM_DISTRUST_SEC
+        if not reported_lately_v and getattr(state, "own_shield", None) is not None and state.own_shield.is_vetoed(now):
+            return
         if now < state.last_vlm_rescue_ts:
             state.last_vlm_rescue_ts = -1e9
-        if now - state.last_vlm_rescue_ts < float(min_gap_sec):
+        rival = next((c for c in self._cues if c.about(state) and not c.failed), None)
+        if rival is None and now - state.last_vlm_rescue_ts < float(min_gap_sec):
             return
         ep_gap = min(REARM_GAP_SEC, float(min_gap_sec))
         ep_ready = state.episode.can_fire_next(now, min_gap_sec=ep_gap)
@@ -825,7 +951,7 @@ class DetectorAlertDispatchMixin:
             return
 
         next_ep_idx = int(state.episode.episode_num) + 1
-        job_key = (str(camera_name), tid, next_ep_idx)
+        job_key = (str(camera_name), tid, next_ep_idx, round(float(now), 2))
         if trigger_kind in (
             "shelf_sweep",
             "object_tracked_conceal",
@@ -852,8 +978,9 @@ class DetectorAlertDispatchMixin:
         else:
             prio = 3
 
-        if not self._may_ask((QuestionBudget.STRONG, QuestionBudget.MEDIUM)[prio] if prio < 2 else QuestionBudget.WEAK):
-            state.last_vlm_rescue_ts = now  # do not try again at every picture
+        people = ((tid, tuple(int(v) for v in bbox)),)
+        new_act = state.episode.is_consecutive_episode(now, min_gap_sec=ep_gap)
+        if rival is not None and rival.prio <= prio or not new_act and self.questions.quiet(camera_name, people, now, prio):
             return
         crop_frames = list(state.crop_tube)
         spare_emb = state.last_emb_512
@@ -863,29 +990,27 @@ class DetectorAlertDispatchMixin:
         co_present_copy = sorted(
             t for t in getattr(self, "_frame_co_present", {}).get(camera_name, set()) if int(t) != tid
         )
-        at_ts = time.time()
+        now_wall = time.time()
+        c_ts = float(getattr(state, "last_conceal_wall_ts", 0.0) or 0.0)
+        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 7.0) else now_wall
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
         memory = self.calibrator.memory
+        base_msg = f"{custom_prefix} {ALERT_MESSAGE}".strip() if custom_prefix else ALERT_MESSAGE
+        urgent = trigger_kind == "grab_and_run"
 
-        def _worker() -> None:
+        def _worker(question: Question) -> None:
             with self._vlm_rescue_lock:
                 self._vlm_rescue_inflight.add(tid)
                 self._camera_vlm_rescue_ts[camera_name] = now
             try:
-                # Booster #1: Wait up to 1.3s in live async mode to append 2-3 post-concealment outcome frames
-                # (Grab-and-run sprints exit view quickly -> fast-track 0.25s post-trigger wait!)
-                if not self._async_temporal or trigger_kind == "departure_final_check":
-                    wait_post = 0.0
-                elif trigger_kind == "grab_and_run":
-                    wait_post = 0.25
-                else:
-                    wait_post = POST_TRIGGER_WAIT_SEC
+                after = cam_ref.snapshot_ring_buffer_after(at_ts) if cam_ref is not None else None  # soon forgotten
+                # Booster #1: append 2-3 post-concealment outcome frames (they have come in while the cue waited)
                 eff_frames, post_added = collect_post_trigger_frames(
                     vlm_frames,
                     lambda: list(state.vlm_tube),
                     float(now),
-                    wait_sec=wait_post,
+                    wait_sec=0.25 if urgent and self._async_temporal else 0.0,
                     is_running=lambda: bool(getattr(self, "running", True)),
                 )
                 # Upgrade #3: On low-res RTSP Sub-Stream cameras, grab 1 crisp 1080p/4K Main-Stream HD keyframe on demand
@@ -905,10 +1030,10 @@ class DetectorAlertDispatchMixin:
                         bbox[3] / float(fh_f),
                     )
                     hd_pair = ms_grab.grab_hd_person_and_context(
-                        cam_src, nb, blur_face=bool(getattr(self.config, "kvkk_blur_faces", True))
+                        cam_src, nb, blur_face=True, prepare=getattr(cam_ref, "prepare_frame", None)
                     )
                     if hd_pair is not None:
-                        eff_frames.append((float(now) + 0.15, hd_pair[0], None, hd_pair[1], None))
+                        eff_frames.append((float(now) + 0.15, hd_pair[0], None, hd_pair[1], None, ()))  # the heads are hidden already
 
                 store_ctx_full = self._store_vlm_context(camera_name)
                 if cue_summary:
@@ -917,7 +1042,7 @@ class DetectorAlertDispatchMixin:
                     eff_frames,
                     trigger=trigger_kind,
                     camera_name=camera_name,
-                    blur_faces=bool(getattr(self.config, "kvkk_blur_faces", True)),
+                    blur_faces=True,
                     escalate_borderline=escalate_borderline,
                     distant_cctv=distant_cctv,
                     store_context=store_ctx_full,
@@ -950,7 +1075,18 @@ class DetectorAlertDispatchMixin:
                     item_seen or "-",
                     hand_after or "-",
                 )
-                if res.get("available") and verdict == "theft" and not cot_veto and conf >= min_vlm_conf:
+                if not res.get("available"):
+                    if cue.held is not None:
+                        cue.held.alert["after"] = after
+                    self._no_answer(cue, question)
+                    return
+                if self.questions.answered(question, res):
+                    return  # the rules have raised an alert meanwhile, and it goes by this answer
+                if verdict == "theft" and not cot_veto and conf >= min_vlm_conf:
+                    eats = eats_or_drinks(res, trigger_kind)
+                    level = "suspect" if eats and not _from_shelf(state, now) else "alarm"
+                    if level != "alarm" and 0.0 <= now - state.eating_noted_ts < EATING_NOTE_SEC:
+                        return
                     vec: Optional[np.ndarray] = None
                     try:
                         vec = self._movement_trace(crop_frames, spare_emb)
@@ -960,23 +1096,30 @@ class DetectorAlertDispatchMixin:
                         self.stats["learned_skips"] = int(self.stats.get("learned_skips", 0)) + 1
                         self._logger.info("Uyari gonderilmedi (verdict_memory/vlm_candidate): %s", camera_name)
                         return
+                    if level == "alarm" and not self.questions.rings(question):
+                        return
                     feats = dict(calib_features)
                     feats["vlm_verdict"] = verdict
                     feats["vlm_conf"] = conf
-                    ep_num = state.episode.record_alert(now)
-                    base_msg = f"{custom_prefix} {ALERT_MESSAGE}".strip() if custom_prefix else ALERT_MESSAGE
-                    msg = f"{base_msg} [AI Dogrulama: {reason_tr}]" if reason_tr else base_msg
-                    msg = format_episode_reason(msg, ep_num)
-                    state.last_alert_time = now
-                    state.last_alarm_time = now
-                    state.acts.reported(now)
-                    state.alert_shown_until = time.time() + ALERT_SHOWN_SEC
-                    self._focus_until[tid] = now + 5.0
-                    self._camera_last_alert_tid[camera_name] = tid
-                    CameraPacer(
-                        times=self._camera_alert_times,
-                        recent_alarms=self._camera_recent_alarms,
-                    ).record_external_alarm(camera_name, now, track_id=tid, bbox=bbox)
+                    msg = EATING_MESSAGE if eats else base_msg
+                    if reason_tr:
+                        msg += f" [AI Dogrulama: {reason_tr}]"
+                    if level == "alarm":
+                        ep_num = state.episode.record_alert(now)
+                        msg = format_episode_reason(msg, ep_num)
+                        state.last_alert_time = now
+                        state.last_alarm_time = now
+                        state.acts.reported(now)
+                        state.alert_shown_until = time.time() + ALERT_SHOWN_SEC
+                        self._focus_until[camera_name, tid] = now + 5.0
+                        self._camera_last_alert_tid[camera_name] = tid
+                        CameraPacer(
+                            times=self._camera_alert_times,
+                            recent_alarms=self._camera_recent_alarms,
+                        ).record_external_alarm(camera_name, now, track_id=tid, bbox=bbox)
+                    else:  # nothing was hidden: it holds back no alert about them
+                        ep_num = max(1, int(state.episode.episode_num))
+                        state.eating_noted_ts = now
                     ev = self._emit_alert(
                         frame=frame_copy,
                         bbox=bbox,
@@ -987,11 +1130,12 @@ class DetectorAlertDispatchMixin:
                         confs=confs_copy,
                         bag_box=bag_box,
                         calib_features=feats,
-                        level="alarm",
+                        level=level,
                         camera_name=camera_name,
                         camera=cam_ref,
                         at=at_ts,
                         before=before,
+                        after=after,
                         episode_num=ep_num,
                         co_present_tids=co_present_copy,
                     )
@@ -1003,59 +1147,86 @@ class DetectorAlertDispatchMixin:
                             self._logger.warning("VLM aday hareket izi kaydedilemedi: %s", exc)
             except Exception as exc:
                 self._logger.warning("Bulut VLM aday dogrulama hatasi: %s", exc)
+                if not question.done.is_set():
+                    self._no_answer(cue, question)
             finally:
                 with self._vlm_rescue_lock:
                     self._vlm_rescue_inflight.discard(tid)
 
-        dispatcher = getattr(self, "_vlm_dispatcher", None)
-        if dispatcher is not None:
-            submitted = dispatcher.submit(job_key, _worker, priority=prio, async_mode=bool(self._async_temporal))
-            if submitted:
-                state.last_vlm_rescue_ts = now
+        def _send(question: Question) -> None:
+            dispatcher = getattr(self, "_vlm_dispatcher", None)
+            if dispatcher is not None:
+                if not dispatcher.submit(job_key, lambda: _worker(question), priority=prio, async_mode=bool(self._async_temporal)):
+                    self._no_answer(cue, question)
                 self.stats["vlm_queue"] = dispatcher.stats()
-        else:
-            state.last_vlm_rescue_ts = now
-            if self._async_temporal:
-                threading.Thread(target=_worker, name=f"vlm-rescue-{tid}", daemon=True).start()
+            elif self._async_temporal:
+                threading.Thread(target=_worker, args=(question,), name=f"vlm-rescue-{tid}", daemon=True).start()
             else:
-                _worker()
+                _worker(question)
+
+        cue = Cue(
+            camera_name, (state,), people, now, prio, _send, now if rival is None else rival.since, new_act=new_act, urgent=urgent
+        )
+        # Without an answer only the strong cues become a note. A back that is turned was none of the thefts on the labelled clips
+        if prio == 0 and trigger_kind != "back_turn_conceal" and inp is not None:
+            cue.held = Held(now, trigger_kind, trigger_kind, inp, False, {
+                "frame": frame_copy, "bbox": bbox, "kps": kps_copy, "confs": confs_copy, "bag_box": bag_box, "at": at_ts,
+                "tube": crop_frames, "vlm_tube": vlm_frames, "spare": spare_emb, "before": before, "unanswered": True,
+                "confidence": max(0.60, min(0.75, max(inp.s_peak, inp.t_shop, inp.mm_p or 0.0))),
+                "reason": base_msg.replace("KRITIK: ", ""), "track_id": tid, "calib_features": dict(calib_features),
+                "camera_name": camera_name, "camera": cam_ref, "co_present_tids": co_present_copy,
+            })
+            self.hand_states.ask(state.hands, now, wait=not self._async_temporal)
+        if rival is not None:
+            self._cues.remove(rival)
+        self._cues.append(cue)
+        state.last_vlm_rescue_ts = now
 
     def _verify_team_event(self, tev: Any, frame: np.ndarray, camera_name: str, now: float) -> None:
-        """Silently verifies a 2-person coordinated handoff or shielding event via Cloud VLM."""
-        key = (str(camera_name), int(tev.tids[0]), int(tev.tids[1]), str(tev.kind))
-        with self._vlm_rescue_lock:
-            if key in self._team_vlm_inflight or len(self._team_vlm_inflight) >= 3:
-                return
-            if not self._may_ask(QuestionBudget.WEAK):
-                return
-            self._team_vlm_inflight.add(key)
+        """Silently verifies a 2-person coordinated handoff or shielding event via Cloud VLM.
 
+        The weakest cue: only asked about when nothing else has been asked, or waits, about either of the two."""
+        persons = tuple(self.tracks[t] for t in tev.tids if t in self.tracks)
+        people = tuple((int(p.track_id), p.last_bbox) for p in persons)
+        if (
+            len(persons) < 2
+            or any(self._alert_pending(p) or any(c.about(p) for c in self._cues) for p in persons)
+            or self.questions.quiet(camera_name, people, now, TEAM_CUE)
+        ):
+            return
         frame_copy = frame.copy()
-        at_ts = time.time()
+        now_wall = time.time()
+        c_ts = max((float(getattr(p, "last_conceal_wall_ts", 0.0) or 0.0) for p in persons), default=0.0)
+        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 7.0) else now_wall
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
 
-        def _worker() -> None:
+        def _worker(question: Question) -> None:
             try:
-                # Joint frames already had EVERY person's head locally blurred via blur_multi_heads()
+                after = cam_ref.snapshot_ring_buffer_after(at_ts) if cam_ref is not None else None
                 res = self.vlm_verifier.verify(
                     tev.frames,
                     trigger=tev.kind,
                     camera_name=camera_name,
-                    blur_faces=False,
+                    blur_faces=True,
                     hand_zoom=False,
                     escalate_borderline=True,
                 )
+                if not res.get("available"):
+                    self._no_answer(cue, question)
+                    return
+                if self.questions.answered(question, res):
+                    return
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)
                 reason_tr = str(res.get("reason_tr") or "").strip()
-                if res.get("available") and verdict == "theft" and conf >= 0.72:
-                    label = "EKIP PASLASMA HIRSIZLIGI" if tev.kind == "team_handoff" else "PERDELEME / GOZCU HIRSIZLIGI"
+                if verdict == "theft" and conf >= 0.72 and not eats_or_drinks(res) and self.questions.rings(question):
+                    label = "EKIP PASLASMA SUPHESI" if tev.kind == "team_handoff" else "PERDELEME / GOZCU SUPHESI"
                     msg = f"KRITIK: {label} (ID:{tev.tids[0]} & ID:{tev.tids[1]})!"
                     if reason_tr:
                         msg += f" [AI Dogrulama: {reason_tr}]"
                     for t_id in tev.tids:
-                        self._focus_until[int(t_id)] = now + 8.0
+                        self._focus_until[camera_name, int(t_id)] = now + 8.0
                     self._emit_alert(
                         frame=frame_copy,
                         bbox=tev.union_bbox,
@@ -1073,17 +1244,21 @@ class DetectorAlertDispatchMixin:
                         camera=cam_ref,
                         at=at_ts,
                         before=before,
+                        after=after,
                     )
             except Exception as exc:
                 self._logger.warning("Ekip VLM dogrulama hatasi: %s", exc)
-            finally:
-                with self._vlm_rescue_lock:
-                    self._team_vlm_inflight.discard(key)
+                if not question.done.is_set():
+                    self._no_answer(cue, question)
 
-        if self._async_temporal:
-            threading.Thread(target=_worker, name=f"vlm-team-{tev.tids[0]}-{tev.tids[1]}", daemon=True).start()
-        else:
-            _worker()
+        def _send(question: Question) -> None:
+            if self._async_temporal:
+                threading.Thread(target=_worker, args=(question,), name=f"vlm-team-{tev.tids[0]}-{tev.tids[1]}", daemon=True).start()
+            else:
+                _worker(question)
+
+        cue = Cue(camera_name, persons, people, now, TEAM_CUE, _send, now)
+        self._cues.append(cue)
 
     def _emit_alert(
         self,
@@ -1111,7 +1286,10 @@ class DetectorAlertDispatchMixin:
         that waited; by default the camera analysed now. `check`: the AI has watched its clip."""
         cam_ref = camera or self.camera
         cam_emit_name = camera_name or self._active_camera_name or self.config.camera_name
+        alert_id = str(uuid.uuid4())[:8]
         alert_ts = at or time.time()
+        if event_type == "theft":
+            self.camera_trials.noticed(cam_emit_name, alert_ts, level)
         cam_sched = getattr(self, "cam_scheduler", None)
         if cam_sched is not None:
             cam_sched.boost_camera(cam_emit_name, alert_ts)
@@ -1120,21 +1298,21 @@ class DetectorAlertDispatchMixin:
             if active_th is not None:
                 reason = active_th.decorate_reason(cam_emit_name, track_id, level, reason, alert_ts)
             cc_tr = getattr(self, "cross_camera", None)
-            tracks_d = getattr(self, "tracks", None)
-            if cc_tr is not None and isinstance(tracks_d, dict):
-                st_ref = tracks_d.get(int(track_id))
+            if cc_tr is not None:
+                st_ref = self._tracks_of(cam_emit_name)[0].get(int(track_id))
                 if st_ref is not None and st_ref.torso_hist is not None:
                     cc_tr.register_suspect(cam_emit_name, int(track_id), st_ref.torso_hist, alert_ts)
             rc_mem = getattr(self, "repeat_clothing", None)
             if rc_mem is not None:
                 try:
-                    rc_res = rc_mem.check_and_record(frame, bbox, cam_emit_name, alert_ts)
+                    rc_res = rc_mem.check_and_record(frame, bbox, cam_emit_name, alert_ts, alert_id)
                     if rc_res.get("matched"):
-                        reason += f" [Aynı gün tekrar #{rc_res['repeat_count']} — önceki: {rc_res['last_camera']}]"
+                        reason += f" [Bugün benzer giyinmiş biri için de uyarı geldi: {rc_res['last_camera']}]"
                 except Exception:
                     pass
         if check is not None and check.verdict == CONFIRMED:
             reason += CONFIRMED_NOTE
+        reason = readable(reason)
         h, w = frame.shape[:2]
         x1, y1, x2, y2 = bbox
         pad_x, pad_y = int((x2 - x1) * 0.22), int((y2 - y1) * 0.14)
@@ -1144,16 +1322,11 @@ class DetectorAlertDispatchMixin:
         if body_crop.size == 0:
             body_crop = frame
             cx1, cy1 = 0, 0
-        # KVKK: face close-up crop is OFF by default; only extract & save when explicitly enabled
-        save_face = bool(self.config.save_face_crops)
-        face_crop = self._extract_face_crop(body_crop) if save_face else None
 
-        alert_id = str(uuid.uuid4())[:8]
-        alert_ts = at or time.time()
         ts = datetime.fromtimestamp(alert_ts)
         ts_str = ts.strftime("%Y%m%d_%H%M%S")
         body_file = self.alerts_path / f"body_{ts_str}_{alert_id}.jpg"
-        face_file = (self.alerts_path / f"face_{ts_str}_{alert_id}.jpg") if save_face else None
+
         full_file = self.alerts_path / f"frame_{ts_str}_{alert_id}.jpg"
         clip_file = self.alerts_path / f"clip_{ts_str}_{alert_id}.mp4"
 
@@ -1162,30 +1335,32 @@ class DetectorAlertDispatchMixin:
         else:
             body_copy = body_crop.copy()
         kvkk_blur = bool(getattr(self.config, "kvkk_blur_faces", True))
-        if kvkk_blur:
-            body_copy = blur_faces_for_kvkk(body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs)
-        tg_body_file = body_file
-        tg_body_copy = body_copy
+        paths_then = self._people_paths(cam_emit_name) if kvkk_blur else {}
+        if kvkk_blur:  # the heads of all people in view, not only of the one the alert is about
+            heads = heads_of_everybody(frame, list(paths_then.values()), alert_ts)
+            bh, bw = body_copy.shape[:2]
+            body_copy = blur_faces_for_kvkk(
+                body_copy, bbox=bbox, crop_origin=(cx1, cy1), kps=kps, confs=confs,
+                head_boxes=heads_in(heads, (cx1, cy1, cx1 + bw, cy1 + bh), (bh, bw)),
+            )
         head_px = estimate_head_box_pixels(bbox, (h, w), crop_origin=(0, 0), kps=kps, confs=confs) if kvkk_blur else None
         head_norm: Optional[Tuple[float, float, float, float]] = (
             (head_px[0] / float(w), head_px[1] / float(h), head_px[2] / float(w), head_px[3] / float(h))
             if (head_px is not None and w > 1 and h > 1)
             else None
         )
-        face_copy = face_crop.copy() if face_crop is not None else None
+
         frame_copy = (
-            blur_faces_for_kvkk(frame, bbox=bbox, crop_origin=(0, 0), kps=kps, confs=confs)
+            blur_faces_for_kvkk(frame, bbox=bbox, crop_origin=(0, 0), kps=kps, confs=confs, head_boxes=heads)
             if kvkk_blur
             else frame.copy()
         )
-        # Snapshot every active person's timestamped trajectory so ClipRecorderQueue tracks & blurs EVERY moving head!
-        tracks_snap = getattr(self, "tracks", None)
-        person_paths_snap: List[List[Tuple[float, Tuple[float, float, float, float]]]] = []
-        if kvkk_blur and isinstance(tracks_snap, dict):
-            for st_p in tracks_snap.values():
-                p_list = getattr(st_p, "path", None)
-                if p_list:
-                    person_paths_snap.append(list(p_list))
+
+        def _everybodys_paths() -> List[List[Tuple[float, Tuple[float, float, float, float]]]]:
+            """From the first second of the clip to the last: a path is too short to hold both ends at the end."""
+            now_paths = self._people_paths(cam_emit_name)
+            joined = [path + [p for p in now_paths.pop(tid, ()) if p[0] > path[-1][0]] for tid, path in paths_then.items()]
+            return joined + list(now_paths.values())
 
         _, crop_buf = cv2.imencode(".jpg", body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         event = {
@@ -1197,7 +1372,7 @@ class DetectorAlertDispatchMixin:
             "reason": reason,
             "suspect_image_base64": base64.b64encode(crop_buf.tobytes()).decode("ascii"),
             "suspect_image_path": str(body_file.resolve()),
-            "face_image_path": str(face_file.resolve()) if face_file is not None else "",
+            "face_image_path": "",
             "full_frame_path": str(full_file.resolve()),
             "video_path": str(clip_file.resolve()),
             "video_status": "recording",
@@ -1242,21 +1417,17 @@ class DetectorAlertDispatchMixin:
         def _persist_evidence() -> None:
             try:
                 cv2.imwrite(str(body_file), body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                if kvkk_blur and tg_body_file != body_file:
-                    cv2.imwrite(str(tg_body_file), tg_body_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-                if face_file is not None and face_copy is not None:
-                    cv2.imwrite(str(face_file), face_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
                 cv2.imwrite(str(full_file), frame_copy, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
             except Exception as exc:
                 self._logger.warning("Kanit goruntusu kaydedilemedi: %s", exc)
             if self.alert_store is not None:
                 try:
                     self.alert_store.save_alert(event)
-                    if len(self.alerts_history) % 10 == 0:
-                        self.alert_store.cleanup()
                 except Exception as exc:
                     self._logger.warning("Alarm DB kaydi basarisiz: %s", exc)
-            # Optional SMTP E-Mail notification: body JPEG ONLY (KVKK face-blurred when enabled!)
+                self._saved_alerts = getattr(self, "_saved_alerts", 0) + 1
+                if self._saved_alerts % 10 == 0:
+                    self.clean_records()  # many alerts in a short time: the disk limit
             if level == "alarm" and self.config.email_sender and self.config.email_password and self.config.email_receiver:
                 send_email_alert_async(
                     self.config.email_sender,
@@ -1265,7 +1436,6 @@ class DetectorAlertDispatchMixin:
                     self.config.smtp_server,
                     int(self.config.smtp_port or 587),
                     event,
-                    body_image_path=tg_body_file if tg_body_file.is_file() else body_file,
                     logger=self._logger,
                 )
 
@@ -1273,11 +1443,17 @@ class DetectorAlertDispatchMixin:
 
         if level == "alarm":
             self._last_alarm[event["camera_name"]] = (track_id, alert_ts)
-        pre_pairs = before or (
-            cam_ref.snapshot_ring_buffer_before(alert_ts, float(self.config.clip_pre_seconds))
+        pre_sec_cfg = float(self.config.clip_pre_seconds)
+        ring_pre = (
+            cam_ref.snapshot_ring_buffer_before(alert_ts, pre_sec_cfg)
             if cam_ref is not None
-            else [(alert_ts, frame_copy)]
+            else []
         )
+        # Prefer whichever pre-window has fuller, fresher coverage around the exact theft anchor `alert_ts`
+        if before and ring_pre:
+            pre_pairs = ring_pre if (len(ring_pre) >= len(before) and ring_pre[0][0] <= before[0][0] + 0.5) else before
+        else:
+            pre_pairs = before or ring_pre or [(alert_ts, frame_copy)]
         if not pre_pairs:
             h0, w0 = frame_copy.shape[:2]
             small_ref = cv2.resize(frame_copy, (640, max(2, int(h0 * (640.0 / w0))))) if w0 > 640 else frame_copy
@@ -1285,9 +1461,20 @@ class DetectorAlertDispatchMixin:
 
         def _since(ts: float) -> List[Tuple[float, np.ndarray]]:
             later = cam_ref.snapshot_ring_buffer_after(ts) if cam_ref is not None else []
-            return [*after, *(p for p in later if p[0] > after[-1][0])] if after else later
+            if not after:
+                return later
+            if not later:
+                return list(after)
+            # Merge earlier `after` snapshot + live ring-buffer frames cleanly sorted with zero middle gap
+            merged = list(after)
+            last_a_ts = float(merged[-1][0])
+            merged.extend(p for p in later if float(p[0]) > last_a_ts + 1e-4)
+            return merged
 
         def _update_db(ev_done: Dict[str, Any]) -> None:
+            if alert_id in getattr(self, "_deleted_alerts", ()):  # somebody deleted it while it was being recorded
+                clip_file.unlink(missing_ok=True)
+                return
             if self.alert_store is not None:
                 try:
                     self.alert_store.update_video(
@@ -1329,6 +1516,9 @@ class DetectorAlertDispatchMixin:
                 if clip is not None:
                     clip.unlink(missing_ok=True)
                 return
+            if clip is not None and not self.config.telegram_video:  # the owner wants no picture to leave the shop
+                clip.unlink(missing_ok=True)
+                clip = None
             send_telegram_alert_async(
                 self.config.telegram_bot_token,
                 self.config.telegram_chat_id,
@@ -1363,7 +1553,7 @@ class DetectorAlertDispatchMixin:
             on_quick=_send_telegram if to_telegram else None,
             kvkk_blur=kvkk_blur,
             head_norm=head_norm,
-            person_paths=person_paths_snap or None,
+            person_paths=_everybodys_paths,
         )
         self.stats["recording_clips"] = self.clip_queue.active_count
         self.stats["clip_queue_pending"] = self.clip_queue.pending_count

@@ -155,6 +155,26 @@ class EnterpriseScaleTests(unittest.TestCase):
         self.assertEqual(env0["GHOST_SHARD_CAMERA_NAME"], "Reyon 1")
         self.assertEqual(len(env0["GHOST_SHARD_EXTRA_CAMERAS"].splitlines()), 19)
 
+        # The program itself takes over all twenty (the first one was written into a setting that nobody reads)
+        start = (
+            "import asyncio, sys; sys.path.insert(0, '.'); import server\n"
+            "async def start():\n"
+            "    async with server.lifespan(server.app):\n"
+            "        print(*(source for source, _ in server.state.detector.config.camera_entries()), sep='\\n')\n"
+            "asyncio.run(start())"
+        )
+        worker = subprocess.run(
+            [sys.executable, "-c", start],
+            cwd=str(ENGINE_DIR),
+            env={**env0, "GHOST_NO_AUTOSTART": "1", "PYTHONIOENCODING": "utf-8"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=True,
+        )
+        self.assertEqual([line for line in worker.stdout.splitlines() if line.startswith("rtsp")], [source for source, _ in cams[:20]])
+
         # CLI --dry-run outputs valid JSON plan
         proc = subprocess.run(
             [sys.executable, str(ENGINE_DIR / "fleet_worker.py"), "--cameras-file", str(cam_file), "--shard-size", "20", "--dry-run"],

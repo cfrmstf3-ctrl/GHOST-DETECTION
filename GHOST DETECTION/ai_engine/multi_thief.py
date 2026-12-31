@@ -2,7 +2,7 @@
 
 Modular, pure NumPy/OpenCV, 100% KVKK-safe (zero face recognition) engine covering:
   1. Parallel Multi-Thief Tracking (`ActiveThiefTracker`): independent per-person alert tracking
-     and simultaneous multi-suspect alert tagging ("AYNI ANDA 2 FARKLI SUPHELI").
+     and simultaneous multi-suspect alert tagging ("AYNI ANDA 2 KISI ICIN UYARI").
   2. Coordinated Team Handoff (`TeamBehaviorDetector` -> `team_handoff`): detects Person A
      picking from a shelf and passing/dropping the item to Person B's hand/bag/body.
   3. Lookout / Shielding (`TeamBehaviorDetector` -> `team_shielding`): detects two overlapping
@@ -28,11 +28,12 @@ from typing import Any, Callable, Deque, Dict, Hashable, List, Optional, Sequenc
 import cv2
 import numpy as np
 
+from evidence_pipeline import heads_in
+
 KP_L_WRIST = 9
 KP_R_WRIST = 10
 
 BBox = Tuple[int, int, int, int]
-RelRect = Tuple[float, float, float, float]
 
 
 def _box_iou_or_cover(a: BBox, b: BBox) -> Tuple[float, float]:
@@ -69,34 +70,6 @@ def _valid_wrists(kps: Optional[np.ndarray], confs: Optional[np.ndarray], min_co
     return out
 
 
-def blur_multi_heads(joint_crop: np.ndarray, person_rel_boxes: Sequence[RelRect]) -> np.ndarray:
-    """KVKK local blur applied to the top 28% head band of EVERY person inside a joint team crop."""
-    if joint_crop is None or joint_crop.size == 0:
-        return joint_crop
-    out = joint_crop.copy()
-    ch, cw = out.shape[:2]
-    if not person_rel_boxes:
-        head_h = max(8, int(ch * 0.28))
-        k = max(11, (min(head_h, cw) // 3) | 1)
-        out[:head_h, :] = cv2.GaussianBlur(out[:head_h, :], (k, k), 0)
-        return out
-    for rx1, ry1, rx2, ry2 in person_rel_boxes:
-        px1 = max(0, int(rx1 * cw))
-        py1 = max(0, int(ry1 * ch))
-        px2 = min(cw, int(rx2 * cw))
-        py2 = min(ch, int(ry2 * ch))
-        ph = max(0, py2 - py1)
-        pw = max(0, px2 - px1)
-        if ph < 12 or pw < 10:
-            continue
-        hh = max(8, int(ph * 0.30))
-        roi = out[py1:min(ch, py1 + hh), px1:px2]
-        if roi.size > 0:
-            k = max(11, (min(roi.shape[0], roi.shape[1]) // 3) | 1)
-            out[py1:min(ch, py1 + hh), px1:px2] = cv2.GaussianBlur(roi, (k, k), 0)
-    return out
-
-
 @dataclass
 class FramePersonSnapshot:
     tid: int
@@ -115,6 +88,7 @@ class FramePersonSnapshot:
     covered: float
     shelf_reach_conceal: bool
     torso_hist: Optional[np.ndarray] = None
+    first_seen: float = float("-inf")
 
 
 @dataclass
@@ -122,7 +96,7 @@ class TeamEvent:
     kind: str  # "team_handoff" | "team_shielding"
     tids: Tuple[int, int]
     union_bbox: BBox
-    frames: List[Tuple[float, np.ndarray, Optional[RelRect]]]
+    frames: List[Any]  # `vlm_verifier.FrameItem`
     detail_tr: str
 
 
@@ -177,7 +151,7 @@ class ActiveThiefTracker:
         ids = self.record(camera_name, track_id, level, now)
         if len(ids) >= 2 and "[AYNI ANDA" not in reason:
             id_str = ", ".join(f"ID:{i}" for i in ids[:4])
-            return f"[AYNI ANDA {len(ids)} SUPHELI: {id_str}] {reason}"
+            return f"[AYNI ANDA {len(ids)} KISI ICIN UYARI: {id_str}] {reason}"
         return reason
 
     def clear(self) -> None:
@@ -256,13 +230,17 @@ class ShelfSweepTracker:
             self._last_fired.clear()
 
 
+SAME_BODY_COVER = 0.75  # so much of one box lies in the other: an arm or a bag taken for a second person, or a passer-by
+PAIR_SEEN_SEC = 2.0  # both have been in view for so long: a "second person" that shows up for a moment is none
+
+
 class TeamBehaviorDetector:
     """Detects coordinated 2-person handoffs (pass-offs) and camera shielding near shelves."""
 
     def __init__(self, cooldown_sec: float = 12.0) -> None:
         self.cooldown_sec = float(cooldown_sec)
-        # (cam, tid_lo, tid_hi) -> deque of (ts, blurred_512_crop, None)
-        self._pair_tubes: Dict[Tuple[str, int, int], Deque[Tuple[float, np.ndarray, Optional[RelRect]]]] = {}
+        # (cam, tid_lo, tid_hi) -> deque of pictures of both, as `vlm_verifier.FrameItem`
+        self._pair_tubes: Dict[Tuple[str, int, int], Deque[Any]] = {}
         self._pair_last_sample: Dict[Tuple[str, int, int], float] = {}
         self._overlap_since: Dict[Tuple[str, int, int], float] = {}
         self._last_fired: Dict[Tuple[str, int, int, str], float] = {}
@@ -275,6 +253,7 @@ class TeamBehaviorDetector:
         now: float,
         hi_frame: np.ndarray,
         work_shape: Tuple[int, int],
+        heads: Sequence[BBox],
     ) -> None:
         last_s = self._pair_last_sample.get(key, -1e9)
         if now < last_s:
@@ -297,19 +276,10 @@ class TeamBehaviorDetector:
         if max(ch, cw) > 512:
             sc = 512.0 / float(max(ch, cw))
             crop = cv2.resize(crop, (max(24, int(cw * sc)), max(24, int(ch * sc))), interpolation=cv2.INTER_AREA)
-        # Relative boxes of BOTH persons inside union crop so BOTH heads are KVKK-blurred locally
-        uw, uh = float(max(1, ub[2] - ub[0])), float(max(1, ub[3] - ub[1]))
-        rel_boxes: List[RelRect] = []
-        for p in (a, b):
-            rel_boxes.append((
-                max(0.0, (p.bbox[0] - ub[0]) / uw),
-                max(0.0, (p.bbox[1] - ub[1]) / uh),
-                min(1.0, (p.bbox[2] - ub[0]) / uw),
-                min(1.0, (p.bbox[3] - ub[1]) / uh),
-            ))
-        safe_crop = blur_multi_heads(crop, rel_boxes)
+        else:
+            crop = crop.copy()
         tube = self._pair_tubes.setdefault(key, collections.deque(maxlen=12))
-        tube.append((float(now), safe_crop, None))
+        tube.append((float(now), crop, None, None, None, heads_in(heads, (hx1, hy1, hx2, hy2), crop.shape[:2])))
         self._pair_last_sample[key] = now
 
     def update(
@@ -319,7 +289,9 @@ class TeamBehaviorDetector:
         now: float,
         hi_frame: Optional[np.ndarray],
         work_shape: Tuple[int, int],
+        heads: Sequence[BBox],
     ) -> List[TeamEvent]:
+        """`heads`: of everybody in `hi_frame`, to be hidden in the pictures of the event."""
         if len(people) < 2 or hi_frame is None or hi_frame.size == 0:
             return []
         fh, fw = work_shape
@@ -349,12 +321,15 @@ class TeamBehaviorDetector:
                     continue
 
                 _, cover = _box_iou_or_cover(a.bbox, b.bbox)
+                if cover >= SAME_BODY_COVER:
+                    continue
+                both_seen = now - max(a.first_seen, b.first_seen) >= PAIR_SEEN_SEC
                 near_any_shelf = a.near_shelf or b.near_shelf
                 recent_reach_a = (0.0 <= (now - a.shelf_reach_ts) <= 6.5)
                 recent_reach_b = (0.0 <= (now - b.shelf_reach_ts) <= 6.5)
 
                 if near_any_shelf and (cover >= 0.15 or recent_reach_a or recent_reach_b or dist_c <= max_w * 1.45):
-                    self._capture_joint_frame(pkey, lo, hi, now, hi_frame, work_shape)
+                    self._capture_joint_frame(pkey, lo, hi, now, hi_frame, work_shape, heads)
 
                 # --- Feature #2: Coordinated Handoff (Person A reached shelf -> passes item to Person B) ---
                 handoff_hit = False
@@ -393,7 +368,7 @@ class TeamBehaviorDetector:
                                 break
 
                 tube = self._pair_tubes.get(pkey)
-                if handoff_hit and tube is not None and len(tube) >= 4:
+                if handoff_hit and both_seen and tube is not None and len(tube) >= 4:
                     fkey = (pkey[0], pkey[1], pkey[2], "team_handoff")
                     last_f = self._last_fired.get(fkey, -1e9)
                     if now < last_f:
@@ -420,7 +395,7 @@ class TeamBehaviorDetector:
                         or a.shelf_reach_conceal or b.shelf_reach_conceal
                         or max(a.s_score, b.s_score) >= 0.38
                     )
-                    if (now - since) >= 1.5 and any_cue and tube is not None and len(tube) >= 4:
+                    if (now - since) >= 1.5 and any_cue and both_seen and tube is not None and len(tube) >= 4:
                         fkey = (pkey[0], pkey[1], pkey[2], "team_shielding")
                         last_f = self._last_fired.get(fkey, -1e9)
                         if now < last_f:
@@ -448,13 +423,6 @@ class TeamBehaviorDetector:
                 self._pair_last_sample.pop(pk, None)
 
         return events
-
-    def reset_track(self, camera_name: str, tid: int) -> None:
-        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
-        key = (str(camera_name), int(tid))
-        with self._lock:
-            self._cycles.pop(key, None)
-            self._last_fired.pop(key, None)
 
     def clear(self) -> None:
         self._pair_tubes.clear()
@@ -511,6 +479,10 @@ class CrossCameraTracker:
             if len(self._suspects) > 24:
                 self._suspects = self._suspects[-24:]
 
+    def forget(self, camera_name: str, track_id: int) -> None:
+        with self._lock:
+            self._suspects = [s for s in self._suspects if (s["cam"], s["tid"]) != (str(camera_name), int(track_id))]
+
     def mark_cashier_visit(self, camera_name: str, track_id: int) -> None:
         with self._lock:
             self._paid.add((str(camera_name), int(track_id)))
@@ -564,13 +536,6 @@ class CrossCameraTracker:
                 elapsed_sec=round(max(0.0, now - float(src["ts"])), 1),
             )
 
-    def reset_track(self, camera_name: str, tid: int) -> None:
-        """Allow a fresh shelf-sweep alert on Episode #2+ after the shopper's hands reset."""
-        key = (str(camera_name), int(tid))
-        with self._lock:
-            self._cycles.pop(key, None)
-            self._last_fired.pop(key, None)
-
     def clear(self) -> None:
         with self._lock:
             self._suspects.clear()
@@ -611,7 +576,7 @@ def draw_multi_focus_hud(
     # Prominent top-right multi-thief counter banner whenever >= 2 distinct suspects are active simultaneously
     active_ids = sorted(set(int(i) for i in simultaneous_ids) | ({int(t) for t, _, tg in focus_items if "ODAK" in tg or "ACIL" in tg} if len(focus_items) >= 2 else set()))
     if len(active_ids) >= 2:
-        txt = f"AYNI ANDA {len(active_ids)} AKTIF SUPHELI ({', '.join(f'ID:{i}' for i in active_ids[:4])})"
+        txt = f"AYNI ANDA {len(active_ids)} KISI ICIN UYARI ({', '.join(f'ID:{i}' for i in active_ids[:4])})"
         font = cv2.FONT_HERSHEY_SIMPLEX
         scale = 0.56 if fw >= 700 else 0.44
         (tw, th), _ = cv2.getTextSize(txt, font, scale, 2)

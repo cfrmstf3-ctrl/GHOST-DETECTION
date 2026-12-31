@@ -3,7 +3,7 @@
   Ghost Detection Pro — Windows Authenticode Code Signing Pipeline (v2.3.0)
 .DESCRIPTION
   Signs all shipped Windows binaries (core_engine.exe, updater_service.exe,
-  GhostDetection.exe, ghost_native_core.dll) and dist\GhostDetection_Setup.exe
+  ghost_native_core.dll) and dist\GhostDetection_Setup.exe
   using SHA-256 Authenticode + multi-server RFC 3161 timestamping.
 
   Supported Modes:
@@ -70,7 +70,6 @@ if ($SingleTarget) {
     $InnerTargets = @(
         (Join-Path $ProjectRoot "ghost_detection_cpp\build\core_engine.exe"),
         (Join-Path $ProjectRoot "ghost_detection_cpp\build\updater_service.exe"),
-        (Join-Path $ProjectRoot "ghost_detection_cpp\build\GhostDetection.exe"),
         (Join-Path $ProjectRoot "ai_engine\ghost_native_core.dll")
     )
     $SetupCandidates = @(

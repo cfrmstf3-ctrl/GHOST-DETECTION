@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import hub_link
 from enterprise_scale import plan_camera_shards
 from version import APP_VERSION
 
@@ -224,7 +225,7 @@ class FleetWorkerOrchestrator:
                 headers={"Content-Type": "application/json", "User-Agent": f"GhostDetection-Fleet/{APP_VERSION}"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5.0):
+            with hub_link.urlopen(req, timeout=5.0):
                 pass
         except Exception:
             pass

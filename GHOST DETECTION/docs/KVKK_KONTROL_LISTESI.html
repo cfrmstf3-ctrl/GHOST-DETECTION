@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KVKK Kontrol Listesi</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 24px; line-height: 1.5; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #fff; padding: 34px 42px; border-radius: 12px; box-shadow: 0 10px 35px rgba(15,23,42,0.08); }
+    .toolbar { max-width: 794px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: #334155; }
+    .toolbar p { flex: 1 1 320px; margin: 0; font-size: 13px; }
+    .toolbar a { color: #3730a3; font-weight: 600; }
+    .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+    .btn { padding: 10px 18px; border-radius: 8px; border: 0; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+    h1 { font-size: 21px; margin: 10px 0 8px; }
+    h2 { font-size: 14.5px; margin: 15px 0 5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; break-after: avoid; }
+    p, li, td, th { font-size: 13.3px; }
+    p { margin: 0 0 6px; }
+    ul, ol { margin: 4px 0 8px 20px; padding: 0; }
+    li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #f1f5f9; }
+    [data-f] { display: inline-block; min-width: 24px; border-bottom: 1px dashed #64748b; padding: 0 4px; font-weight: 600; color: #1d4ed8; }
+    [data-c] { font-weight: 600; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #475569; }
+    [hidden] { display: none !important; }
+    @media print {
+      body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+      [data-f] { color: #0f172a; border-bottom-color: transparent; }
+    }
+    .do { list-style: none; margin-left: 0; }
+    .do li { display: flex; gap: 9px; align-items: flex-start; margin-bottom: 6px; }
+    .do input { margin: 3px 0 0; width: 16px; height: 16px; flex: none; }
+    .sheet a { color: #3730a3; font-weight: 600; }
+    .note { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <p>Mağaza için adım adım liste. Hazır belgelerin hepsi buradan açılır.</p>
+    
+    <button class="btn" onclick="window.print()">Yazdır / PDF kaydet</button>
+  </div>
+  <article class="sheet">
+    <span class="badge">6698 SAYILI KANUN (KVKK)</span>
+    <h1>KVKK Kontrol Listesi</h1>
+    <p>Kamera görüntüsü kişisel veridir ve ondan mağaza sorumludur. Program işin teknik kısmını yapar; aşağıdakileri siz yaparsınız. Listeyi kurulumda bir kez, sonra yılda bir gözden geçirin. İşaretler bu tarayıcıda saklanır.</p>
+
+    <h2>1. Belgeleri hazırlayın</h2>
+    <ul class="do">
+      <li><input type="checkbox" data-mark="levha" id="levha" /><label for="levha"><a href="KAMERA_LEVHASI.html">Kamera levhası</a>: yazdırın, her girişe asın.</label></li>
+      <li><input type="checkbox" data-mark="musteri" id="musteri" /><label for="musteri"><a href="KVKK_AYDINLATMA_METNI.html">Müşteri aydınlatma metni</a>: doldurun, kasaya veya girişe asın.</label></li>
+      <li><input type="checkbox" data-mark="calisan" id="calisan" /><label for="calisan"><a href="KVKK_CALISAN_AYDINLATMA.html">Çalışan aydınlatma metni</a>: her çalışana verin, aldığına dair imza alın.</label></li>
+      <li><input type="checkbox" data-mark="rehber" id="rehber" /><label for="rehber"><a href="PERSONEL_MUDAHALE_REHBERI.html">Personel rehberi</a>: uyarılara bakan herkesle birlikte okuyun.</label></li>
+      <li><input type="checkbox" data-mark="sozlesme" id="sozlesme" /><label for="sozlesme"><a href="VERI_ISLEYEN_SOZLESMESI.html">Satıcıyla veri işleme sözleşmesi</a>: iki taraf da imzalasın.</label></li>
+    </ul>
+
+    <h2>2. Kameraları denetleyin</h2>
+    <ul class="do">
+      <li><input type="checkbox" data-mark="yasak" id="yasak" /><label for="yasak">Hiçbir kamera tuvaleti, soyunma kabinini, mescidi veya personelin dinlenme yerini görmüyor.</label></li>
+      <li><input type="checkbox" data-mark="sokak" id="sokak" /><label for="sokak">Kameralar yalnız güvenlik için gereken yeri görüyor. Sokak, komşu iş yeri veya kasadaki PIN tuşları görünüyorsa kamerayı çevirin ya da <em>Canlı izleme → Görüntü ve bölge ayarları → Bölge çiz → Gizlilik maskesi</em> ile kapatın.</label></li>
+      <li><input type="checkbox" data-mark="ses" id="ses" /><label for="ses">Kameralarda ve kayıt cihazında ses kaydı kapalı.</label></li>
+      <li><input type="checkbox" data-mark="cihaz" id="cihaz" /><label for="cihaz">Kayıt cihazı görüntüyü gerektiği kadar saklıyor ve eskisini kendiliğinden siliyor. Süreyi aydınlatma metnine yazdınız.</label></li>
+      <li><input type="checkbox" data-mark="mesai" id="mesai" /><label for="mesai">Görüntüler mesai takibi veya çalışanların performansı için kullanılmıyor.</label></li>
+    </ul>
+
+    <h2>3. Programın ayarlarına karar verin (Ayarlar → Gizlilik)</h2>
+    <ul class="do">
+      <li><input type="checkbox" data-mark="sifre" id="sifre" /><label for="sifre"><em>Panel açılırken şifre sor</em> açık. Yönetici şifresini yalnız yetkili kişi biliyor.</label></li>
+      <li><input type="checkbox" data-mark="yuz" id="yuz" /><label for="yuz"><em>Kayıtlarda yüzleri kapat</em> açık.</label></li>
+      <li><input type="checkbox" data-mark="sure" id="sure" /><label for="sure">Silinme sürelerini gerektiğinden uzun seçmediniz.</label></li>
+      <li><input type="checkbox" data-mark="disari" id="disari" /><label for="disari">Görüntünün mağazadan çıkıp çıkmayacağına karar verdiniz: Telegram'a video, internetteki yapay zekâya sorma, satıcının sunucusunda kopya.</label></li>
+    </ul>
+    <p class="note"><strong>En sade yol:</strong> bu üçü kapalıyken program hiçbir kamera görüntüsünü mağazadan çıkarmaz. Uyarılar panelde ve kasa ekranında görünür. İnternetteki yapay zekâ kapalıyken program daha az şeyi fark eder.</p>
+
+    <h2>4. Yurt dışına aktarım</h2>
+    <p>Telegram'ın ve Google'ın bilgisayarları yurt dışındadır. Düzenli aktarım için KVKK madde 9'a göre uygun bir güvence gerekir; en sık kullanılanı standart sözleşmedir ve imzalandıktan sonra 5 iş günü içinde Kurum'a bildirilir. Düzenli aktarımda kişilerden rıza almak bunun yerine geçmez. Program paneli internete açmaz; siz kendi Cloudflare tünelinizle açtıysanız oradan bakılan görüntüler de yurt dışından geçer, aydınlatma metinlerine yazın.</p>
+    <ul class="do">
+      <li><input type="checkbox" data-mark="aktarim" id="aktarim" /><label for="aktarim">Bu seçeneklerden birini açtıysanız dayanağını avukatınızla belirlediniz. Emin olana kadar kapalı tutun. Telegram için: <em>Telegram'a video gitsin</em> kapalıyken mesajda görüntü yoktur; kameranın adı, saat ve uyarının nedeni gider.</label></li>
+    </ul>
+
+    <h2>5. VERBİS kaydı</h2>
+    <p>Yıllık çalışan sayısı 50'den az <strong>ve</strong> yıllık mali bilanço toplamı 100 milyon TL'den az olan mağazalar, ana işi özel nitelikli veri işlemek değilse, kayıttan muaftır. Bilanço esasına göre defter tutmayan işletmede (işletme hesabı) yalnız çalışan sayısına bakılır (Kurul kararı 2025/2393). Sınırlar değişebilir.</p>
+    <ul class="do">
+      <li><input type="checkbox" data-mark="verbis" id="verbis" /><label for="verbis">Muaf olup olmadığınızı mali müşavirinize sordunuz; değilseniz <a href="https://verbis.kvkk.gov.tr" target="_blank" rel="noopener">verbis.kvkk.gov.tr</a> adresinden kaydoldunuz.</label></li>
+    </ul>
+
+    <h2>6. Her gün uyulacak kurallar</h2>
+    <ul>
+      <li><strong>Kararı insan verir.</strong> Videoyu izlemeden kimseyi durdurmayın, kimseyi suçlamayın.</li>
+      <li><strong>Görüntüyü yaymayın.</strong> WhatsApp grubu, sosyal medya, "hırsız panosu" ve başka mağazalar olmaz. Kişisel veriyi hukuka aykırı olarak vermek veya yaymak suçtur (Türk Ceza Kanunu madde 136).</li>
+      <li><strong>Polis, savcılık veya mahkeme isterse</strong> yazılı istek üzerine olay dosyasını (<em>Olaylar → Ayrıntılar ve tutanak</em>) verin; neyi, kime, ne zaman verdiğinizi not edin. <em>Kanıtı sakla</em> düğmesi görüntüyü iş bitene kadar tutar; bitince silin.</li>
+    </ul>
+
+    <h2>7. Bir kişi kendi görüntüsünü sorarsa</h2>
+    <p>Yazılı başvuruyu alın ve en geç 30 gün içinde ücretsiz yanıtlayın. Silinmesi gerekiyorsa <em>Olaylar → Kaydı sil</em> bu bilgisayardaki kaydı ve satıcının sunucusundaki kopyayı siler. Telegram'daki mesajı ve kayıt cihazındaki görüntüyü ayrıca silin. Görüntüde başkaları da varsa onları göstermeden yanıt verin.</p>
+
+    <h2>8. Görüntüler yanlış ele geçerse</h2>
+    <p>Bilgisayar çalınırsa, şifre ele geçerse veya bir video yanlış kişiye giderse: öğrendiğiniz andan başlayarak <strong>en geç 72 saat içinde</strong> Kurul'a bildirin (<a href="https://ihlalbildirim.kvkk.gov.tr" target="_blank" rel="noopener">ihlalbildirim.kvkk.gov.tr</a>), etkilenen kişilere haber verin, programın satıcısını arayın ve olayı yazılı kaydedin.</p>
+
+    <div class="foot">
+      Bu liste genel bilgidir, hukuki danışmanlık değildir; belgeleri kullanmadan önce bir avukata okutun.<br />
+      Kaynaklar (Kişisel Verileri Koruma Kurumu): <a href="https://www.kvkk.gov.tr/Icerik/8770/is-yerlerinde-guvenlik-kamerasi-sistemi-kullaniminda-dikkat-edilecek-hususlara-dair-kamuoyu-duyurusu" target="_blank" rel="noopener">iş yerlerinde güvenlik kamerası duyurusu</a>,
+      <a href="https://www.kvkk.gov.tr/Icerik/8388/KAMUOYU-DUYURUSU" target="_blank" rel="noopener">VERBİS istisnası duyurusu</a>,
+      <a href="https://www.kvkk.gov.tr/Icerik/5362/Veri-Ihlali-Bildirimi" target="_blank" rel="noopener">veri ihlali bildirimi kararı</a>.
+    </div>
+  </article>
+  <script>
+    // Fields of the same name are filled together in all documents. What is written stays in this browser.
+    const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    const memory = (key, value) => {
+      try { if (value !== undefined) localStorage.setItem('belge_' + key, value); return localStorage.getItem('belge_' + key); } catch { return null; }
+    };
+    each('[data-f]', el => {
+      const name = el.dataset.f;
+      el.contentEditable = 'true';
+      el.textContent = memory(name) || el.textContent;
+      el.addEventListener('focus', () => { if (el.textContent.startsWith('[')) getSelection().selectAllChildren(el); });
+      el.addEventListener('input', () => {
+        memory(name, el.textContent);
+        each(`[data-f="${name}"]`, other => { if (other !== el) other.textContent = el.textContent; });
+      });
+    });
+    const choose = (name, on) => {
+      each(`[data-opt="${name}"]`, box => { box.checked = on; });
+      each(`[data-if="${name}"]`, el => { el.hidden = !on; });
+      const abroad = [...document.querySelectorAll('[data-opt="telegram"], [data-opt="gemini"]')].some(box => box.checked);
+      each('[data-if="yurtdisi"]', el => { el.hidden = !abroad; });
+    };
+    each('[data-opt]', box => { box.onchange = () => choose(box.dataset.opt, box.checked); });
+    each('[data-mark]', box => { box.checked = memory(box.dataset.mark) === '1'; box.onchange = () => memory(box.dataset.mark, box.checked ? '1' : '0'); });
+    // Opened from the program: what the shop has really switched on, and how long it really keeps the records.
+    if (location.protocol !== 'file:') fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+      if (!cfg || !cfg.retention_hours) return;
+      const days = n => n % 365 === 0 ? `${n / 365} yıl` : `${n} gün`;
+      each('[data-c="uyari"]', el => { el.textContent = days(Math.round(cfg.retention_hours / 24)); });
+      each('[data-c="dogru"]', el => { el.textContent = days(Math.round(cfg.confirmed_retention_days)); });
+      choose('telegram', !!(cfg.telegram_configured && cfg.telegram_video));
+      choose('gemini', !!cfg.vlm_check_enabled);
+      choose('kopya', !!cfg.hub_evidence_backup);
+      choose('egitim', !!cfg.active_learning_enabled);
+    }).catch(() => {});
+  </script>
+</body>
+</html>

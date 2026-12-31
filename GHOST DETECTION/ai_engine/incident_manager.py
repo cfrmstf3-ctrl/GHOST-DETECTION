@@ -1,8 +1,8 @@
-"""Incident Case Grouping (KVKK-Compliant HSV Appearance + Track Session), Team Claiming,
-Structured False-Alarm Reasons & Police/Tutanak ZIP Export for Ghost Detection Pro.
+"""Incident cases (alerts about the same visit of a person), who looks after them, why an alert was wrong, and the report
+with its files as one ZIP.
 
-Zero face recognition — cross-camera repeat-person grouping uses ONLY coarse torso
-clothing HSV color histograms + short session time window (<= 25 min).
+No face recognition: alerts are grouped by the colours of the clothes, within one visit (25 minutes). Those colours are
+never written to the disk and are forgotten when the visit is over.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import zipfile
 
 import cv2
@@ -28,6 +28,28 @@ FALSE_ALARM_REASONS: Tuple[str, ...] = (
     "Alışveriş sepetine/poşetine koydu",
     "Personel / kasiyer hareketi",
     "Diğer",
+)
+
+VERDICT_TR: Dict[str, str] = {
+    "caught": "Personel doğruladı",
+    "confirmed": "Personel doğruladı",
+    "keep_evidence": "Personel doğruladı, kanıt saklanıyor",
+    "false_alarm": "Yanlış uyarı",
+    "pending": "Henüz incelenmedi",
+    "open": "Henüz incelenmedi",
+}
+
+# Under every report. It is written by the shop about somebody who has not been judged by anyone.
+REPORT_NOTE = (
+    "Bu belge mağazanın kendi iç kaydıdır, resmî belge değildir. Program yalnızca hareketi değerlendirir: kimseyi yüzünden "
+    "tanımaz, kişinin kim olduğunu veya suç işleyip işlemediğini söylemez. Kararı mağaza yetkilisi görüntüyü izleyerek "
+    "verir; suç olup olmadığına yalnızca yetkili makamlar karar verir. Görüntülerde başlar kapatılmış olabilir, özgün "
+    "görüntü kamera kayıt cihazındadır (NVR). Bu dosya kişisel veri içerir: yalnızca olayla ilgilenen yetkili kişilere ve "
+    "makamlara verin; asmayın, internette veya mesaj gruplarında paylaşmayın."
+)
+HASH_NOTE = (
+    "Bu özetler, dosyaların bu belge hazırlandıktan sonra değişip değişmediğini gösterir. Kaydın belgeden önceki hâlini "
+    "tek başına kanıtlamaz."
 )
 
 
@@ -74,6 +96,8 @@ class IncidentCaseManager:
         self.session_window_sec = float(session_window_sec)  # 25 minutes
         self._lock = threading.Lock()
         self._state = self._load()
+        if [1 for c in self._state["cases"].values() if c.pop("torso_sig", None)]:  # older versions wrote them down
+            self._save()
 
     def _load(self) -> Dict[str, Any]:
         default = {"cases": {}, "alert_meta": {}, "seq": 0}
@@ -92,7 +116,8 @@ class IncidentCaseManager:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
+        cases = {cid: {k: v for k, v in c.items() if k != "torso_sig"} for cid, c in self._state["cases"].items()}
+        tmp.write_text(json.dumps({**self._state, "cases": cases}, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
     def assign_case(
@@ -123,6 +148,7 @@ class IncidentCaseManager:
             best_sim = 0.0
             for cid, c in self._state["cases"].items():
                 if (now - float(c.get("last_ts", 0.0))) > self.session_window_sec:
+                    c.pop("torso_sig", None)
                     continue
                 c_cam = str(c.get("last_camera", ""))
                 c_tid = int(c.get("last_track_id", -1))
@@ -163,7 +189,6 @@ class IncidentCaseManager:
                     "claimed_by": "",
                     "claimed_at": "",
                     "status": "open",
-                    "keep_evidence": False,
                 }
             else:
                 c = self._state["cases"][matched_case_id]
@@ -197,7 +222,6 @@ class IncidentCaseManager:
                 "claimed_by": self._state["cases"][matched_case_id].get("claimed_by", ""),
                 "claimed_at": self._state["cases"][matched_case_id].get("claimed_at", ""),
                 "false_alarm_reason": "",
-                "keep_evidence": bool(self._state["cases"][matched_case_id].get("keep_evidence", False)),
                 "created_ts": now,
             }
             self._save()
@@ -207,7 +231,7 @@ class IncidentCaseManager:
         event["case_episode_index"] = int(event["case_alert_count"])
         event["claimed_by"] = self._state["alert_meta"][aid]["claimed_by"]
         event["claimed_at"] = self._state["alert_meta"][aid]["claimed_at"]
-        event["keep_evidence"] = self._state["alert_meta"][aid]["keep_evidence"]
+        event["keep_evidence"] = False
         event["false_alarm_reason"] = ""
         return matched_case_id
 
@@ -223,8 +247,34 @@ class IncidentCaseManager:
                 event["claimed_by"] = meta.get("claimed_by", "")
                 event["claimed_at"] = meta.get("claimed_at", "")
                 event["false_alarm_reason"] = meta.get("false_alarm_reason", "")
-                event["keep_evidence"] = bool(meta.get("keep_evidence", False))
         return event
+
+    def forget(self, alert_ids: Iterable[str]) -> None:
+        """Nothing about these alerts is left here; a case all of whose alerts are gone goes as well."""
+        gone = {str(aid) for aid in alert_ids}
+        with self._lock:
+            touched = False
+            for aid in gone:
+                touched = self._state["alert_meta"].pop(aid, None) is not None or touched
+            for cid, c in list(self._state["cases"].items()):
+                left = [aid for aid in c.get("alert_ids", []) if aid not in gone]
+                if len(left) != len(c.get("alert_ids", [])):
+                    touched, c["alert_ids"] = True, left
+                    if not left:
+                        self._state["cases"].pop(cid)
+            if touched:
+                self._save()
+
+    def forget_all_but(self, known_ids: Iterable[str], now: Optional[float] = None) -> None:
+        """`known_ids`: the alerts there still are. One of the last hour may not have been written down yet."""
+        known, now = {str(aid) for aid in known_ids}, time.time() if now is None else float(now)
+        with self._lock:
+            for c in self._state["cases"].values():
+                if now - float(c.get("last_ts", 0.0)) > self.session_window_sec:
+                    c.pop("torso_sig", None)
+            old = [aid for aid, m in self._state["alert_meta"].items() if now - float(m.get("created_ts") or 0.0) > 3600.0]
+            old += [aid for c in self._state["cases"].values() if now - float(c.get("last_ts", 0.0)) > 3600.0 for aid in c.get("alert_ids", [])]
+        self.forget(aid for aid in old if aid not in known)
 
     def claim_alert(self, alert_id: str, staff_name: str) -> Dict[str, Any]:
         """Team coordination: first guard taps 'Ben Ilgileniyorum' -> syncs to all staff devices."""
@@ -234,7 +284,7 @@ class IncidentCaseManager:
         with self._lock:
             meta = self._state["alert_meta"].setdefault(
                 aid,
-                {"case_id": "", "claimed_by": "", "claimed_at": "", "false_alarm_reason": "", "keep_evidence": False, "created_ts": time.time()},
+                {"case_id": "", "claimed_by": "", "claimed_at": "", "false_alarm_reason": "", "created_ts": time.time()},
             )
             meta["claimed_by"] = who
             meta["claimed_at"] = ts_str
@@ -256,32 +306,25 @@ class IncidentCaseManager:
         with self._lock:
             meta = self._state["alert_meta"].setdefault(
                 aid,
-                {"case_id": "", "claimed_by": "", "claimed_at": "", "false_alarm_reason": "", "keep_evidence": False, "created_ts": time.time()},
+                {"case_id": "", "claimed_by": "", "claimed_at": "", "false_alarm_reason": "", "created_ts": time.time()},
             )
             if v in ("confirmed", "caught", "hirsizlik", "keep_evidence"):
-                meta["keep_evidence"] = True
                 meta["false_alarm_reason"] = ""
             elif v == "false_alarm":
                 meta["false_alarm_reason"] = str(reason or "").strip()[:120]
             cid = meta.get("case_id", "")
             if cid and cid in self._state["cases"]:
                 c = self._state["cases"][cid]
-                if v in ("confirmed", "caught", "hirsizlik"):
+                if v in ("confirmed", "caught", "hirsizlik", "keep_evidence"):
                     c["status"] = "confirmed"
-                    c["keep_evidence"] = True
-                elif v == "keep_evidence":
-                    c["keep_evidence"] = True
                 elif v == "false_alarm" and c.get("status") == "open":
                     c["status"] = "false_alarm"
             self._save()
             return dict(meta)
 
-    def is_protected(self, alert_id: str, status: str = "") -> bool:
-        if str(status or "").lower() in ("caught", "confirmed", "keep_evidence"):
-            return True
+    def alert_ids(self, case_id: str) -> List[str]:
         with self._lock:
-            meta = self._state["alert_meta"].get(str(alert_id), {})
-            return bool(meta.get("keep_evidence", False))
+            return list((self._state["cases"].get(str(case_id)) or {}).get("alert_ids", []))
 
     def list_cases(self, alerts_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         by_id = {str(a.get("id", "")): a for a in alerts_history}
@@ -301,7 +344,7 @@ class IncidentCaseManager:
                     "claimed_by": c.get("claimed_by", ""),
                     "claimed_at": c.get("claimed_at", ""),
                     "status": c.get("status", "open"),
-                    "keep_evidence": bool(c.get("keep_evidence", False)),
+                    "keep_evidence": any(bool(a.get("keep_evidence")) for a in ev_list),
                     "alerts": ev_list,
                 }
             )
@@ -333,7 +376,7 @@ class IncidentCaseManager:
             ev_rows_html.append(
                 f"<tr><td>{idx}</td><td><code>{esc(aid)}</code></td><td>{esc(str(al.get('timestamp', '')))}</td>"
                 f"<td>{esc(str(al.get('camera_name', '')))}</td><td>%{esc(str(al.get('confidence', 0)))}</td>"
-                f"<td>{esc(str(al.get('status', 'pending')))}</td><td>{esc(str(al.get('reason', '')))}</td></tr>"
+                f"<td>{esc(VERDICT_TR.get(str(al.get('status', 'pending')), str(al.get('status', ''))))}</td><td>{esc(str(al.get('reason', '')))}</td></tr>"
             )
             p_img = Path(str(al.get("suspect_image_path", "") or ""))
             if p_img.is_file():
@@ -355,7 +398,7 @@ class IncidentCaseManager:
 <html lang="tr">
 <head>
   <meta charset="utf-8">
-  <title>Ghost Detection Pro — Resmi Vaka Tutanağı ({esc(title_id)})</title>
+  <title>Ghost Detection Pro — Olay Tutanağı ({esc(title_id)})</title>
   <style>
     body {{ font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 960px; margin: 24px auto; padding: 0 18px; line-height: 1.45; }}
     .hdr {{ display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:12px; margin-bottom:16px; }}
@@ -374,7 +417,7 @@ class IncidentCaseManager:
 <body>
   <div class="hdr">
     <div>
-      <h1>GHOST DETECTION PRO — RESMİ VAKA KANIT TUTANAĞI</h1>
+      <h1>GHOST DETECTION PRO — OLAY TUTANAĞI</h1>
       <div style="font-size:12.5px;color:#475569">Vaka / Olay No: <b>{esc(title_id)}</b> &nbsp;|&nbsp; Oluşturma: {esc(generated_utc)}</div>
     </div>
     <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:#0f172a;color:#fff;border:0;border-radius:6px;cursor:pointer;font-weight:bold">Yazdır / PDF Kaydet</button>
@@ -382,7 +425,7 @@ class IncidentCaseManager:
 
   <div class="meta">
     <div><b>Mağaza Adı:</b> {esc(store_name)}</div>
-    <div><b>Vaka Durumu:</b> {esc(status_str)}</div>
+    <div><b>Vaka Durumu:</b> {esc(VERDICT_TR.get(status_str, status_str))}</div>
     <div><b>İlk Hareket:</b> {esc(created_str)}</div>
     <div><b>Son Hareket:</b> {esc(last_str)}</div>
     <div><b>İlgili Kameralar:</b> {esc(', '.join(cameras) or '—')}</div>
@@ -391,24 +434,21 @@ class IncidentCaseManager:
 
   <h2>1. Olay Kronolojisi</h2>
   <table>
-    <thead><tr><th>#</th><th>Olay ID</th><th>Tarih / Saat</th><th>Kamera</th><th>AI Güven</th><th>Durum</th><th>Tespit Açıklaması</th></tr></thead>
+    <thead><tr><th>#</th><th>Olay ID</th><th>Tarih / Saat</th><th>Kamera</th><th>Programın puanı</th><th>Personelin kararı</th><th>Uyarının nedeni</th></tr></thead>
     <tbody>{''.join(ev_rows_html)}</tbody>
   </table>
 
-  <h2>2. Olay Anı Kanıt Görüntüleri</h2>
+  <h2>2. Olay Anının Görüntüleri</h2>
   <div>{''.join(thumbs_html) or '<p style="font-size:12.5px;color:#64748b">Görüntü dosyası ZIP içerisinde yer almaktadır.</p>'}</div>
 
-  <h2>3. Kriptografik Kanıt Bütünlüğü (SHA-256)</h2>
+  <h2>3. Dosya Özetleri (SHA-256)</h2>
   <table>
-    <thead><tr><th>ZIP İçi Dosya Adı</th><th>Boyut</th><th>SHA-256 Özet (Değiştirilmezlik İmzası)</th></tr></thead>
+    <thead><tr><th>ZIP İçi Dosya Adı</th><th>Boyut</th><th>SHA-256 özeti</th></tr></thead>
     <tbody>{sha_html or '<tr><td colspan="3">Medya dosyası bulunamadı.</td></tr>'}</tbody>
   </table>
+  <p style="font-size:12px;color:#475569">{esc(HASH_NOTE)}</p>
 
-  <div class="note">
-    <b>Yasal Bilgilendirme (KVKK &amp; Delil Bütünlüğü):</b> Ghost Detection Pro yarı otomatik bir perakende kayıp önleme uyarı aracıdır.
-    Bu tutanakla birlikte teslim edilen MP4 ve JPEG kayıtları mağaza bilgisayarında yerel olarak üretilmiştir; dosyaların orijinalliği yukarıdaki
-    SHA-256 özet değerleriyle doğrulanabilir. Hukuki değerlendirme yetkili kolluk ve adli mercilere aittir.
-  </div>
+  <div class="note"><b>Önemli:</b> {esc(REPORT_NOTE)}</div>
 
   <div class="sigs">
     <div class="sig-box"><b>Mağaza Yetkilisi</b><br>Ad Soyad / İmza / Kaşe</div>
@@ -431,15 +471,15 @@ class IncidentCaseManager:
     ) -> bytes:
         buf = io.BytesIO()
         lines = [
-            f"GHOST DETECTION PRO — VAKA KANIT DOSYASI ({title_id})",
+            f"GHOST DETECTION PRO — OLAY DOSYASI ({title_id})",
             f"Magaza: {store_name}",
             f"Olusturma: {created_str}  |  Son Hareket: {last_str}",
             f"Kameralar: {', '.join(cameras)}",
             f"Ilgilenen Personel: {claimed_by or 'Belirtilmedi'}",
-            f"Vaka Durumu: {status_str}",
+            f"Vaka Durumu: {VERDICT_TR.get(status_str, status_str)}",
             f"Toplam Olay Sayisi: {len(events)}",
             "-" * 64,
-            "NOT: Ghost Detection Pro yari otomatik bir uyari aracidir; hukuki degerlendirme yetkili mercilere aittir.",
+            f"ÖNEMLİ: {REPORT_NOTE}",
             "-" * 64,
         ]
         sha_rows: List[Tuple[str, str, int]] = []
@@ -448,7 +488,7 @@ class IncidentCaseManager:
                 aid = str(al.get("id", ""))
                 lines.append(
                     f"[{idx}] ID={aid} | {al.get('timestamp', '')} | {al.get('camera_name', '')} | "
-                    f"Guven=%{al.get('confidence', 0)} | Durum={al.get('status', '')} | {al.get('reason', '')}"
+                    f"Puan=%{al.get('confidence', 0)} | {VERDICT_TR.get(str(al.get('status', '')), str(al.get('status', '')))} | {al.get('reason', '')}"
                 )
                 for key, arcname in (
                     ("suspect_image_path", f"{idx:02d}_odak_foto_{aid}.jpg"),
@@ -461,8 +501,8 @@ class IncidentCaseManager:
                         zf.writestr(arcname, raw_bytes)
                         sha_rows.append((arcname, self._sha256_bytes(raw_bytes), len(raw_bytes)))
             sha_txt = "\n".join(f"{h}  {fn} ({sz} bytes)" for fn, h, sz in sha_rows) or "# Medya bulunamadi"
-            zf.writestr("SHA256_BUTUNLUK_IMZALARI.txt", (sha_txt + "\n").encode("utf-8"))
-            zf.writestr("vaka_tutanagi.txt", "\n".join(lines).encode("utf-8"))
+            zf.writestr("SHA256_OZETLERI.txt", (sha_txt + "\n").encode("utf-8"))
+            zf.writestr("olay_tutanagi.txt", "\n".join(lines).encode("utf-8"))
             html_doc = self._build_printable_tutanak_html(
                 title_id=title_id,
                 store_name=store_name,
@@ -474,7 +514,7 @@ class IncidentCaseManager:
                 events=events,
                 sha_rows=sha_rows,
             )
-            zf.writestr("RESMI_VAKA_TUTANAGI.html", html_doc.encode("utf-8"))
+            zf.writestr("OLAY_TUTANAGI.html", html_doc.encode("utf-8"))
         return buf.getvalue()
 
     def build_case_zip(self, case_id: str, alerts_history: List[Dict[str, Any]], store_name: str = "Mağaza") -> Optional[bytes]:
@@ -500,7 +540,7 @@ class IncidentCaseManager:
         )
 
     def build_alert_zip(self, alert_id: str, alerts_history: List[Dict[str, Any]], store_name: str = "Mağaza") -> Optional[bytes]:
-        """Build a 1-click official evidence ZIP for a single alert (or its parent case if grouped)."""
+        """The report and the files of a single alert (or of the case it belongs to) as one ZIP."""
         al = next((a for a in alerts_history if str(a.get("id", "")) == str(alert_id)), None)
         if al is None:
             return None
