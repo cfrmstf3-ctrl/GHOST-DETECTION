@@ -726,7 +726,7 @@ class HubDatabase:
                 for r in auto_rows:
                     by_license[str(r["license_id"]).upper()] = per_auto
             else:
-                per_auto = max(1, g_lim // max(1, len(active_rows))) if active_rows else g_lim
+                per_auto = remaining if active_rows else g_lim
         else:
             per_auto = 0
             for r in active_rows:
