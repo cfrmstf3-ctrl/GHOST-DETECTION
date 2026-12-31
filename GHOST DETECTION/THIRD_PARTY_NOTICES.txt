@@ -1,4 +1,4 @@
-Ghost Detection Pro v2.5.0 - Third-Party Licenses & Notices
+Ghost Detection Pro v2.7.0 - Third-Party Licenses & Notices
 ============================================================
 
 This product contains the third-party components listed below. Each of them stays under its own license; the
@@ -13,9 +13,9 @@ Origin:  https://github.com/ultralytics/ultralytics (GNU Affero General Public L
          Ultralytics Enterprise License). No Enterprise License has been obtained for this version.
 Text:    https://www.gnu.org/licenses/agpl-3.0.html
 Files:   made or derived with Ultralytics YOLO, in ai_engine\
-         yolo26n.onnx, yolo26n-pose_openvino_model, yolov8n.onnx, yolov8n_openvino_model,
+         yolo26n.onnx, yolo26n-pose_openvino_model, yolo26n-pose_int8_openvino_model, yolov8n.onnx, yolov8n_openvino_model,
          yolov8n-pose.onnx, yolov8n-pose_openvino_model, yolov8n-seg_openvino_model   (published weights)
-         shoplifting_model.onnx, shoplifting_model_openvino_model   (own training, starting from YOLO26n)
+         shoplifting_model.onnx, shoplifting_model_openvino_model, shoplifting_model_int8_openvino_model   (own training, starting from YOLO26n)
          hand_look.onnx   (own network behind the first layers of YOLOv8n-pose)
 Source:  https://github.com/ultralytics/ultralytics
 The Python package "ultralytics" itself is not part of this product; the networks run with OpenVINO and
@@ -55,7 +55,7 @@ Apache-2.0 or BSD:  cryptography, packaging
 BSD-3-Clause: click, cloudpickle, idna, joblib, numpy, protobuf, psutil, pycparser,
               python-dotenv, scikit-learn, scipy, starlette, threadpoolctl, uvicorn, websockets
 MIT:          annotated-doc, annotated-types, anyio, charset-normalizer, fastapi, h11, httptools, narwhals,
-              onnxruntime, pydantic, pydantic_core, PyYAML, typing-inspection, urllib3, watchfiles
+              onnxruntime, pip, pydantic, pydantic_core, PyYAML, typing-inspection, urllib3, watchfiles
 MIT-0:        cffi
 MPL-2.0:      certifi (unchanged; source: https://github.com/certifi/python-certifi)
 PSF-2.0:      typing_extensions
