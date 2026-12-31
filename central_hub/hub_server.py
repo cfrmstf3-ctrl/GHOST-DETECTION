@@ -510,6 +510,21 @@ class HubContext:
             self._burst[key] = cnt
             return cnt <= limit_per_min
 
+    def vlm_pool_status(self) -> Dict[str, Any]:
+        """Read global Gemini daily pool & fair-share auto-split config from settings/env."""
+        raw_lim = self.db.get_setting("gemini_global_daily_limit") or os.environ.get("GEMINI_GLOBAL_DAILY_LIMIT", "0")
+        try:
+            g_lim = max(0, int(str(raw_lim).strip() or "0"))
+        except ValueError:
+            g_lim = 0
+        raw_split = self.db.get_setting("gemini_auto_split")
+        if raw_split == "":
+            raw_split = os.environ.get("GEMINI_AUTO_SPLIT", "1" if g_lim > 0 else "0")
+        auto_split = str(raw_split).strip().lower() in ("1", "true", "yes", "on")
+        raw_pins = self.db.get_setting("gemini_pinned_licenses") or os.environ.get("GEMINI_PINNED_LICENSES", "")
+        pinned = [p.strip().upper() for p in re.split(r"[,;\s]+", raw_pins) if p.strip()]
+        return self.db.vlm_pool_allocation(global_limit=g_lim, auto_split=auto_split, pinned_ids=pinned)
+
     def authorize_vlm(self, headers: Dict[str, str], body: Dict[str, Any]) -> Dict[str, Any]:
         lic_key = str(body.get("license_key") or headers.get("x-ghost-license-key") or "").strip()
         lic_id = str(body.get("license_id") or headers.get("x-ghost-license") or "").strip().upper()
@@ -519,6 +534,18 @@ class HubContext:
         paid_def = max(10, int(os.environ.get("VLM_DAILY_QUOTA_PAID", "250")))
         trial_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_TRIAL", "120")))
         free_def = max(5, int(os.environ.get("VLM_DAILY_QUOTA_FREE_TRIAL", "120")))
+        pool = self.vlm_pool_status()
+        pool_on = bool(pool["enabled"])
+        g_lim = int(pool["global_limit"]) if pool_on else 0
+
+        def _eff_limit(rec_obj: Optional[Dict[str, Any]], fallback_lim: int) -> int:
+            if not pool_on:
+                return int(rec_obj["daily_vlm_limit"]) if rec_obj is not None else fallback_lim
+            if rec_obj is not None:
+                lid_k = str(rec_obj["license_id"]).upper()
+                if lid_k in pool["by_license"]:
+                    return int(pool["by_license"][lid_k])
+            return min(fallback_lim, int(pool["per_auto_license"])) if pool["per_auto_license"] > 0 else 0
 
         if lic_key:
             ver = verify_signed_license_key(lic_key, hwid)
@@ -531,12 +558,12 @@ class HubContext:
             if rec is not None:
                 if rec["status"] != "active":
                     return {"ok": False, "status": 403, "error": f"license_{rec['status']}", "reason": rec.get("revoke_reason") or "Lisans askiya alindi/iptal edildi."}
-                limit = int(rec["daily_vlm_limit"])
+                limit = _eff_limit(rec, paid_def if ver["is_paid"] else trial_def)
                 store_name = str(rec.get("store_name") or "")
             else:
-                limit = paid_def if ver["is_paid"] else trial_def
+                limit = _eff_limit(None, paid_def if ver["is_paid"] else trial_def)
                 store_name = ""
-            return {"ok": True, "subject": f"LIC:{vid}", "tier": ver["tier"], "daily_limit": limit, "store_name": store_name}
+            return {"ok": True, "subject": f"LIC:{vid}", "tier": ver["tier"], "daily_limit": limit, "global_limit": g_lim, "store_name": store_name}
 
         if lic_id:
             rec = self.db.get_license(license_id=lic_id)
@@ -548,8 +575,9 @@ class HubContext:
             if rec is not None:
                 if rec["status"] != "active":
                     return {"ok": False, "status": 403, "error": f"license_{rec['status']}", "reason": rec.get("revoke_reason") or "HWID askiya alindi/iptal edildi."}
-                return {"ok": True, "subject": f"HWID:{hwid}", "tier": rec["tier"], "daily_limit": int(rec["daily_vlm_limit"]), "store_name": str(rec.get("store_name") or "")}
-            return {"ok": True, "subject": f"HWID:{hwid}", "tier": "TRIAL_HWID", "daily_limit": free_def, "store_name": ""}
+                limit = _eff_limit(rec, free_def)
+                return {"ok": True, "subject": f"HWID:{hwid}", "tier": rec["tier"], "daily_limit": limit, "global_limit": g_lim, "store_name": str(rec.get("store_name") or "")}
+            return {"ok": True, "subject": f"HWID:{hwid}", "tier": "TRIAL_HWID", "daily_limit": _eff_limit(None, free_def), "global_limit": g_lim, "store_name": ""}
 
         return {"ok": False, "status": 401, "error": "license_required"}
 
@@ -776,6 +804,16 @@ def make_handler(ctx: HubContext):
                 max_gb = float(ctx.db.get_setting("evidence_max_gb") or os.environ.get("HUB_EVIDENCE_MAX_GB", "40"))
                 stores_list = ctx.db.list_stores(offline_sec=offline_s)
                 lics_list = ctx.db.list_licenses()
+                vlm_pool = ctx.vlm_pool_status()
+                pinned_set = set(vlm_pool.get("pinned_ids") or [])
+                for lic_item in lics_list:
+                    lid_k = str(lic_item.get("license_id") or "").upper()
+                    if vlm_pool["enabled"] and lid_k in vlm_pool["by_license"]:
+                        lic_item["effective_vlm_limit"] = int(vlm_pool["by_license"][lid_k])
+                        lic_item["quota_mode"] = "pinned" if lid_k in pinned_set else "auto"
+                    else:
+                        lic_item["effective_vlm_limit"] = int(lic_item.get("daily_vlm_limit") or 0)
+                        lic_item["quota_mode"] = "fixed"
                 ota_raw = ctx.db.get_setting("ota_manifest_json")
                 ota_info = None
                 if ota_raw:
@@ -790,6 +828,7 @@ def make_handler(ctx: HubContext):
                     "fleet_pilot": ctx.db.fleet_pilot_summary(stores_list, offline_sec=offline_s),
                     "licenses": lics_list,
                     "vlm": ctx.db.vlm_summary_today(),
+                    "vlm_pool": vlm_pool,
                     "vlm_7d": ctx.db.vlm_history_7d(),
                     "evidence": ctx.db.list_evidence(120),
                     "evidence_storage": {**ctx.db.evidence_storage_stats(), "max_gb": max_gb},
@@ -1034,6 +1073,7 @@ def make_handler(ctx: HubContext):
                     int(auth["daily_limit"]),
                     tier=str(auth["tier"]),
                     store_name=str(auth.get("store_name") or ""),
+                    global_limit=int(auth.get("global_limit") or 0),
                 )
                 day = utc_day_key()
                 if not allowed:
@@ -1415,8 +1455,17 @@ def make_handler(ctx: HubContext):
                     ctx.db.set_setting("offline_sec", str(max(60, min(3600, int(body["offline_sec"] or 180)))))
                 if "evidence_max_gb" in body:
                     ctx.db.set_setting("evidence_max_gb", str(max(1, min(50, int(body["evidence_max_gb"] or 40)))))
+                if "gemini_global_daily_limit" in body:
+                    ctx.db.set_setting("gemini_global_daily_limit", str(max(0, min(500000, int(body["gemini_global_daily_limit"] or 0)))))
+                if "gemini_auto_split" in body:
+                    ctx.db.set_setting("gemini_auto_split", "1" if bool(body["gemini_auto_split"]) else "0")
+                if "gemini_pinned_licenses" in body:
+                    pins = ",".join(
+                        sorted({p.strip().upper() for p in re.split(r"[,;\s]+", str(body["gemini_pinned_licenses"] or "")) if p.strip()})
+                    )
+                    ctx.db.set_setting("gemini_pinned_licenses", pins)
                 ctx.db.add_audit("admin", "settings_update", "hub", "updated settings")
-                self._send_json(200, {"ok": True})
+                self._send_json(200, {"ok": True, "vlm_pool": ctx.vlm_pool_status()})
                 return
 
             if path == "/admin/api/telegram/test":

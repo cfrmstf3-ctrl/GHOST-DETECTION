@@ -312,6 +312,28 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
   <!-- TAB 4: 7-DAY ANALYTICS & COST -->
   <div id="tab-vlm" class="panel">
     <div class="card">
+      <h2>
+        <span>⚖️ Global Gemini Havuzu &amp; Aktif Lisanslara Otomatik Bölüştürme</span>
+        <span id="poolBadge" class="pill pill-cyan">Yükleniyor...</span>
+      </h2>
+      <p style="color:var(--muted);font-size:0.82rem;margin-bottom:12px;">
+        Gemini API toplam günlük hakkını buraya gir; Hub bu havuzu <b>aktif lisans sayısına otomatik böler</b>. Yeni lisans açıldığında veya iptal edildiğinde tüm mağazaların günlük payı anında yeniden hesaplanır ve toplam kullanım asla havuzu aşmaz.
+      </p>
+      <div class="form-grid">
+        <div><label>Toplam Günlük Gemini Limiti (RPD)</label><input id="pGlobalLim" type="number" value="1500" min="0" max="500000" /></div>
+        <div><label>Otomatik Bölüştürme</label>
+          <select id="pAutoSplit">
+            <option value="1">Açık (Aktif lisanslara eşit böl)</option>
+            <option value="0">Kapalı (Her lisans kendi sabit kotasını kullanır)</option>
+          </select>
+        </div>
+        <div><label>Sabit Limitli Özel Lisans ID'leri (virgülle)</label><input id="pPinned" placeholder="Örn: DEV-LOCAL-PC" /></div>
+      </div>
+      <div id="poolStatsBox" class="metric-box" style="margin:10px 0 12px;font-size:0.82rem;color:var(--muted);">Havuz durumu yükleniyor...</div>
+      <button class="btn btn-primary" onclick="saveVlmPool()">💾 Havuz &amp; Bölüştürmeyi Kaydet</button>
+      <div id="poolMsg" class="msg"></div>
+    </div>
+    <div class="card">
       <h2><span>Son 7 Günlük Gemini VLM Çağrı, Hırsızlık Onayı &amp; Maliyet Grafiği</span><span id="vlm7Summary" style="font-size:0.82rem;color:var(--cyan);"></span></h2>
       <div id="vlmChart" class="chart-wrap"></div>
     </div>
@@ -706,7 +728,9 @@ function renderLicenses() {
   });
   const body = document.getElementById('licTbody');
   body.innerHTML = lics.length ? lics.map(l => {
-    const pct = l.daily_vlm_limit > 0 ? Math.min(100, Math.round(100 * (l.vlm_used_today || 0) / l.daily_vlm_limit)) : 100;
+    const effLim = (l.effective_vlm_limit !== undefined && l.effective_vlm_limit !== null) ? Number(l.effective_vlm_limit) : Number(l.daily_vlm_limit || 0);
+    const pct = effLim > 0 ? Math.min(100, Math.round(100 * (l.vlm_used_today || 0) / effLim)) : 100;
+    const qTag = l.quota_mode === 'auto' ? ' <span class="pill pill-cyan" style="font-size:0.65rem;">Oto</span>' : (l.quota_mode === 'pinned' ? ' <span class="pill pill-ok" style="font-size:0.65rem;">Sabit</span>' : '');
     const stCls = l.status === 'active' ? 'pill-ok' : l.status === 'suspended' ? 'pill-warn' : 'pill-off';
     const stTxt = l.status === 'active' ? 'Aktif' : l.status === 'suspended' ? 'Askıda' : 'İptal';
     const dl = daysUntilYmd(l.expires_ymd);
@@ -723,7 +747,7 @@ function renderLicenses() {
       <td><span class="pill ${stCls}">${stTxt}</span>${l.revoke_reason ? `<div style="font-size:0.71rem;color:#fca5a5;">${esc(l.revoke_reason)}</div>` : ''}</td>
       <td class="mono">${esc(fmtYmd(l.expires_ymd))}${expWarn}</td>
       <td>${tgCell}</td>
-      <td><span class="bar-bg"><span class="bar-fill ${pct>=85?'high':''}" style="width:${pct}%"></span></span><span class="mono">${l.vlm_used_today||0}/${l.daily_vlm_limit}</span></td>
+      <td><span class="bar-bg"><span class="bar-fill ${pct>=85?'high':''}" style="width:${pct}%"></span></span><span class="mono">${l.vlm_used_today||0}/${effLim}</span>${qTag}</td>
       <td><div class="actions">
         <button class="btn btn-sm btn-cyan" onclick="openQrModal(${js(l.license_id)})">📱 QR</button>
         ${l.license_key ? `<button class="btn btn-sm" onclick="copyStr(${js(l.license_key)},'Anahtar kopyalandı')">📋</button>` : ''}
@@ -870,6 +894,23 @@ async function refreshAll(manual = false) {
     renderLicenses();
     renderEvidence();
     renderChart(data.vlm_7d || []);
+    const vp = data.vlm_pool || {};
+    const pBadge = document.getElementById('poolBadge');
+    const pBox = document.getElementById('poolStatsBox');
+    if (pBadge && pBox) {
+      if (document.activeElement?.id !== 'pGlobalLim') document.getElementById('pGlobalLim').value = vp.global_limit || 0;
+      if (document.activeElement?.id !== 'pAutoSplit') document.getElementById('pAutoSplit').value = vp.enabled ? '1' : '0';
+      if (document.activeElement?.id !== 'pPinned') document.getElementById('pPinned').value = (vp.pinned_ids || []).join(', ');
+      if (vp.enabled) {
+        pBadge.className = 'pill pill-ok';
+        pBadge.textContent = `AKTİF • ${vp.used_today || 0}/${vp.global_limit}`;
+        pBox.innerHTML = `<b>Toplam Havuz:</b> ${vp.global_limit} çağrı/gün • <b>Bugün Kullanılan:</b> ${vp.used_today || 0} • <b>Aktif Lisans:</b> ${vp.active_licenses || 0} (Sabit: ${vp.pinned_count || 0} / ${vp.pinned_total || 0} hak, Otomatik: ${vp.auto_licenses || 0}) • <b>Otomatik Lisans Başı Pay:</b> <span style="color:#6ee7b7;font-weight:700;">${vp.per_auto_license || 0} çağrı/gün</span>`;
+      } else {
+        pBadge.className = 'pill pill-warn';
+        pBadge.textContent = 'Sabit Kota Modu';
+        pBox.innerHTML = `Otomatik bölüştürme kapalı — her lisans kendi tanımlı kotasını kullanır. Açmak için toplam günlük limiti girip <b>Açık</b> seçin.`;
+      }
+    }
     if (STATE.pilotStoreId && document.getElementById('pilotModal').classList.contains('open')) {
       renderPilotModalBody(STATE.pilotStoreId);
     }
@@ -1065,6 +1106,28 @@ async function editQuota(licId, current) {
   await api('/admin/api/license/quota', { method: 'POST', body: JSON.stringify({ license_id: licId, daily_vlm_limit: n }) });
   toast(`✓ Kota güncellendi: ${n}`);
   refreshAll();
+}
+async function saveVlmPool() {
+  const msg = document.getElementById('poolMsg');
+  msg.className = 'msg';
+  const payload = {
+    gemini_global_daily_limit: Number(document.getElementById('pGlobalLim').value || 0),
+    gemini_auto_split: document.getElementById('pAutoSplit').value === '1',
+    gemini_pinned_licenses: document.getElementById('pPinned').value.trim(),
+  };
+  const { ok, data } = await api('/admin/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+  if (ok && data.ok) {
+    msg.className = 'msg ok';
+    const vp = data.vlm_pool || {};
+    msg.textContent = vp.enabled
+      ? `✓ Kaydedildi! Havuz ${vp.global_limit}/gün • Aktif otomatik lisans başı pay: ${vp.per_auto_license}/gün`
+      : '✓ Kaydedildi! Sabit kota moduna geçildi.';
+    toast('✓ Gemini havuz bölüştürme güncellendi');
+    refreshAll();
+  } else {
+    msg.className = 'msg err';
+    msg.textContent = data.error || 'Kaydedilemedi.';
+  }
 }
 async function deleteStore(sid) {
   if (!confirm(`${sid} ve sunucudaki bütün yedekleri kalıcı olarak silinsin mi?`)) return;

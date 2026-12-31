@@ -673,6 +673,77 @@ class HubDatabase:
 
     # ---------- Persistent Daily VLM Quota (Feature #3) ----------
 
+    def vlm_pool_allocation(
+        self,
+        *,
+        global_limit: int = 0,
+        auto_split: bool = False,
+        pinned_ids: Optional[Sequence[str]] = None,
+        day_utc: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Compute live fair-share Gemini daily quota across all active licenses.
+
+        Pinned licenses (e.g. a dedicated dev/owner PC) keep their explicit `daily_vlm_limit`
+        (capped at `global_limit`); the remaining pool splits evenly across all other active
+        non-expired licenses so total fleet allocation never exceeds the Gemini daily limit.
+        """
+        day = day_utc or utc_day_key()
+        today_ymd = day.replace("-", "")
+        g_lim = max(0, int(global_limit or 0))
+        pinned_set = {str(x).strip().upper() for x in (pinned_ids or ()) if str(x).strip()}
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT license_id, hwid, status, expires_ymd, daily_vlm_limit FROM licenses WHERE status = 'active'"
+            ).fetchall()
+            used_row = conn.execute(
+                "SELECT COALESCE(SUM(calls_used), 0) AS tot FROM vlm_usage WHERE day_utc = ?",
+                (day,),
+            ).fetchone()
+        used_today = int(used_row["tot"]) if used_row else 0
+        active_rows = [
+            dict(r)
+            for r in rows
+            if not str(r["expires_ymd"] or "").strip() or str(r["expires_ymd"]).strip() >= today_ymd
+        ]
+        enabled = bool(auto_split and g_lim > 0)
+        by_license: Dict[str, int] = {}
+        pinned_total = 0
+        pinned_count = 0
+        auto_rows: List[Dict[str, Any]] = []
+        if enabled:
+            for r in active_rows:
+                lid = str(r["license_id"]).upper()
+                if lid in pinned_set and int(r["daily_vlm_limit"] or 0) > 0:
+                    lim_p = min(g_lim - pinned_total, max(1, int(r["daily_vlm_limit"])))
+                    by_license[lid] = max(0, lim_p)
+                    pinned_total += max(0, lim_p)
+                    pinned_count += 1
+                else:
+                    auto_rows.append(r)
+            remaining = max(0, g_lim - pinned_total)
+            if auto_rows:
+                per_auto = max(1, remaining // len(auto_rows)) if remaining > 0 else 0
+                for r in auto_rows:
+                    by_license[str(r["license_id"]).upper()] = per_auto
+            else:
+                per_auto = max(1, g_lim // max(1, len(active_rows))) if active_rows else g_lim
+        else:
+            per_auto = 0
+            for r in active_rows:
+                by_license[str(r["license_id"]).upper()] = max(0, int(r["daily_vlm_limit"] or 0))
+        return {
+            "enabled": enabled,
+            "global_limit": g_lim,
+            "used_today": used_today,
+            "active_licenses": len(active_rows),
+            "pinned_count": pinned_count,
+            "pinned_ids": sorted(pinned_set),
+            "pinned_total": pinned_total,
+            "auto_licenses": len(auto_rows),
+            "per_auto_license": per_auto,
+            "by_license": by_license,
+        }
+
     def consume_vlm_quota(
         self,
         subject: str,
@@ -681,11 +752,13 @@ class HubDatabase:
         tier: str = "",
         store_name: str = "",
         day_utc: Optional[str] = None,
+        global_limit: int = 0,
     ) -> Tuple[bool, int, int]:
         """Atomically check & increment persistent daily VLM counter. Returns (allowed, used, limit)."""
         day = day_utc or utc_day_key()
         subj = str(subject).strip().upper()[:80]
         lim = max(0, int(daily_limit))
+        g_lim = max(0, int(global_limit or 0))
         now = time.time()
         with self._lock, self._connect() as conn:
             row = conn.execute(
@@ -695,6 +768,13 @@ class HubDatabase:
             cur_used = int(row["calls_used"]) if row else 0
             if cur_used >= lim:
                 return False, cur_used, lim
+            if g_lim > 0:
+                tot_row = conn.execute(
+                    "SELECT COALESCE(SUM(calls_used), 0) AS tot FROM vlm_usage WHERE day_utc = ?",
+                    (day,),
+                ).fetchone()
+                if int(tot_row["tot"] if tot_row else 0) >= g_lim:
+                    return False, cur_used, lim
             new_used = cur_used + 1
             conn.execute(
                 """

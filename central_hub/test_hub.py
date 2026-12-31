@@ -166,6 +166,66 @@ class CentralHubTests(HubTestCase):
         self.assertEqual(c5, 200)
         self.assertTrue(d5["available"])
 
+    def test_dynamic_gemini_pool_auto_split_and_pinned_override(self) -> None:
+        """Global Gemini daily pool auto-splits across active licenses while honoring pinned overrides."""
+        for lid, hwid, lim in (("DEVPC", "DEVHWID0001", 40), ("MKT1", "MKTHWID0001", 250), ("MKT2", "MKTHWID0002", 250)):
+            code, _ = self._req("/admin/api/license/create", "POST", {
+                "store_name": lid,
+                "license_key_or_id": lid,
+                "hwid": hwid,
+                "tier": "PRO",
+                "daily_vlm_limit": lim,
+            }, headers=ADMIN)
+            self.assertEqual(code, 200)
+
+        code, res = self._req("/admin/api/settings", "POST", {
+            "gemini_global_daily_limit": 100,
+            "gemini_auto_split": True,
+            "gemini_pinned_licenses": "DEVPC",
+        }, headers=ADMIN)
+        self.assertEqual(code, 200)
+        pool = res["vlm_pool"]
+        self.assertTrue(pool["enabled"])
+        self.assertEqual(pool["by_license"]["DEVPC"], 40)
+        self.assertEqual(pool["by_license"]["MKT1"], 30)
+        self.assertEqual(pool["by_license"]["MKT2"], 30)
+
+        vhdr = {"User-Agent": "GhostDetectionPro-VLM/2.4"}
+        c1, d1 = self._req("/api/vlm/verify", "POST", {"hwid": "MKTHWID0001", "frames_b64": ["B" * 250]}, headers=vhdr)
+        self.assertEqual(c1, 200)
+        self.assertEqual(d1["quota"]["limit"], 30)
+        c2, d2 = self._req("/api/vlm/verify", "POST", {"hwid": "DEVHWID0001", "frames_b64": ["B" * 250]}, headers=vhdr)
+        self.assertEqual(c2, 200)
+        self.assertEqual(d2["quota"]["limit"], 40)
+
+        # Adding 3rd active market automatically drops each market's share from 30 -> 20!
+        self._req("/admin/api/license/create", "POST", {
+            "store_name": "MKT3",
+            "license_key_or_id": "MKT3",
+            "hwid": "MKTHWID0003",
+            "tier": "PRO",
+            "daily_vlm_limit": 250,
+        }, headers=ADMIN)
+        c3, d3 = self._req("/api/vlm/verify", "POST", {"hwid": "MKTHWID0003", "frames_b64": ["B" * 250]}, headers=vhdr)
+        self.assertEqual(c3, 200)
+        self.assertEqual(d3["quota"]["limit"], 20)
+
+        # Suspending MKT3 automatically raises remaining active markets back to 30!
+        self._req("/admin/api/license/status", "POST", {"license_id": "MKT3", "status": "suspended"}, headers=ADMIN)
+        c4, d4 = self._req("/api/vlm/verify", "POST", {"hwid": "MKTHWID0002", "frames_b64": ["B" * 250]}, headers=vhdr)
+        self.assertEqual(c4, 200)
+        self.assertEqual(d4["quota"]["limit"], 30)
+
+        # Global hard cap stops calls once fleet total hits global_limit (4 calls already used today!)
+        self._req("/admin/api/settings", "POST", {
+            "gemini_global_daily_limit": 4,
+            "gemini_auto_split": True,
+            "gemini_pinned_licenses": "",
+        }, headers=ADMIN)
+        c5, d5 = self._req("/api/vlm/verify", "POST", {"hwid": "DEVHWID0001", "frames_b64": ["B" * 250]}, headers=vhdr)
+        self.assertEqual(c5, 429)
+        self.assertEqual(d5["error"], "daily_quota_exceeded")
+
     def test_backup_remote_commands_and_bruteforce_lock(self) -> None:
         code, d = self._back_up(self._licence())
         self.assertEqual((code, d["clip_id"]), (200, "ev_test_01"))
