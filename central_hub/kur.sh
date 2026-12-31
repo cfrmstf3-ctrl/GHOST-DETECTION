@@ -15,7 +15,7 @@ BIRIMLER=${GHOST_BIRIMLER:-/etc/systemd/system}
 BELLEK=${GHOST_BELLEK:-/run}   # diske yazilmaz
 ADRES=${1:-}
 AYAR=ghost-hub-ayar            # hub_server.SETTINGS_NAME
-DOSYALAR="hub_server.py hub_db.py hub_tls.py hub_ui.py hub_vault.py license_crypto.py backup_hub.py enable_domain_tls.sh kur.sh ayar.sh"
+DOSYALAR="hub_server.py hub_db.py db_backend.py migrate_sqlite_to_pg.py hub_tls.py hub_ui.py hub_vault.py license_crypto.py backup_hub.py enable_domain_tls.sh kur.sh ayar.sh"
 
 yaz() { printf '%s\n' "$*"; }
 dur() { yaz "OLMADI: $*"; exit 1; }

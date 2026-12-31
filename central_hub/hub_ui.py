@@ -844,9 +844,14 @@ async function refreshAll(manual = false) {
     document.getElementById('evQuotaLbl').textContent = `${evSt.total_mb || 0} MB / ${evSt.max_gb || 40} GB`;
 
     const sys = data.system || {};
+    const db = data.db || {};
+    const dbLbl = db.engine === 'postgresql'
+      ? `🐘 PostgreSQL ${db.version || '17'} (Havuz: ${db.pool_in_use || 0}/${db.pool_max || 24}, ${db.db_size_mb || 0} MB)`
+      : `SQLite WAL (${db.db_size_mb || 0} MB)`;
     document.getElementById('kVds').textContent = `RAM %${sys.ram_pct ?? '—'}`;
-    document.getElementById('kVdsSub').textContent = `Boş Disk: ${sys.disk_free_gb ?? '—'} GB • Load: ${sys.load_1m ?? '—'}`;
+    document.getElementById('kVdsSub').textContent = `Boş Disk: ${sys.disk_free_gb ?? '—'} GB • ${db.engine === 'postgresql' ? 'PG17 MVCC' : 'SQLite WAL'} • Load: ${sys.load_1m ?? '—'}`;
     document.getElementById('sysBanner').textContent =
+      `DB: ${dbLbl} • ` +
       `VLM: ${data.vlm_ready ? 'AKTİF (' + data.vlm_model + ')' : 'Pasif'} • ` +
       `Telegram: ${data.telegram_bot_username ? '@' + data.telegram_bot_username : (data.telegram_ready ? 'AKTİF' : 'Ayarlanmadı')} • ` +
       `İmzalayıcı: ${data.can_issue_keys ? 'Ed25519 HAZIR' : 'Kayıt Modu'}`;

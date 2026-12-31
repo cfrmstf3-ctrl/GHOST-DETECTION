@@ -226,6 +226,24 @@ class CentralHubTests(HubTestCase):
         self.assertEqual(c5, 429)
         self.assertEqual(d5["error"], "daily_quota_exceeded")
 
+    def test_db_backend_placeholder_translation_and_stats(self) -> None:
+        from backup_hub import run_encrypted_backup
+        from db_backend import is_postgres_url, mask_database_url, translate_qmarks_to_pg
+
+        self.assertEqual(
+            translate_qmarks_to_pg("SELECT * FROM t WHERE a = ? AND b = 'what? 100%' AND c LIKE ?"),
+            "SELECT * FROM t WHERE a = %s AND b = 'what? 100%%' AND c LIKE %s",
+        )
+        self.assertTrue(is_postgres_url("postgresql://u:p@localhost:5432/ghosthub"))
+        self.assertFalse(is_postgres_url(""))
+        self.assertEqual(mask_database_url("postgresql://ghosthub:SUPERSECRET@127.0.0.1:5432/ghosthub"), "postgresql://ghosthub@127.0.0.1:5432/ghosthub")
+
+        st = self.db.db_stats()
+        self.assertEqual(st["engine"], "sqlite")
+        self.assertIn("rows", st)
+        bk = run_encrypted_backup(db_path=self.db.db_path, backup_dir=self.tmp / "bks", vault=self.vault)
+        self.assertTrue(bk["ok"] and bk["verified"] and bk["engine"] == "sqlite")
+
     def test_backup_remote_commands_and_bruteforce_lock(self) -> None:
         code, d = self._back_up(self._licence())
         self.assertEqual((code, d["clip_id"]), (200, "ev_test_01"))
@@ -571,6 +589,82 @@ class HubProgramTests(unittest.TestCase):
             contexts.append(tls.context())
             self.assertIs(tls.context(), contexts[-1])  # unchanged: not read again
         self.assertEqual(len({id(c) for c in (own, *contexts)}), 3)
+
+
+@unittest.skipUnless(os.environ.get("TEST_POSTGRES_URL", "").strip(), "TEST_POSTGRES_URL not set")
+class PostgresEnterpriseTests(unittest.TestCase):
+    """Full MVCC concurrency, advisory-lock quota, zero-loss migration & pg_dump tests against real PostgreSQL."""
+
+    def setUp(self) -> None:
+        self.pg_url = os.environ["TEST_POSTGRES_URL"].strip()
+        self.tmp = Path(tempfile.mkdtemp(prefix="ghost_pg_test_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.vault = Vault("33" * 32)
+        self.db = HubDatabase(self.tmp / "unused.db", self.vault, database_url=self.pg_url)
+        with self.db._connect() as conn:
+            for tbl in ("store_commands", "audit_log", "evidence_clips", "vlm_usage", "licenses", "stores", "hub_settings"):
+                conn.execute(f"TRUNCATE TABLE {tbl} RESTART IDENTITY CASCADE")
+        self.db.set_setting("vault", "ok")
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_postgres_mvcc_parallel_quota_skip_locked_migration_and_backup(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from backup_hub import run_encrypted_backup
+        from migrate_sqlite_to_pg import migrate_sqlite_to_postgres
+
+        self.assertTrue(self.db.is_postgres)
+        self.assertEqual(self.db.db_stats()["engine"], "postgresql")
+
+        # 1) 16-thread parallel MVCC + advisory lock atomic global Gemini quota (exact limit=10 -> ZERO overspend!)
+        self.db.upsert_license(license_id="PG-LIC-1", hwid="PGHWID001", store_name="Atasehir Subesi", daily_vlm_limit=50)
+        self.db.upsert_license(license_id="PG-LIC-2", hwid="PGHWID002", store_name="Besiktas Subesi", daily_vlm_limit=50)
+
+        def _hit(i: int) -> bool:
+            subj = "LIC:PG-LIC-1" if i % 2 == 0 else "LIC:PG-LIC-2"
+            ok, _, _ = self.db.consume_vlm_quota(subj, 50, tier="PRO", store_name="Sub", global_limit=10)
+            return ok
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(_hit, range(24)))
+        self.assertEqual(sum(results), 10, "Advisory lock must enforce exact global_limit=10 under 16 concurrent threads!")
+
+        # 2) Concurrent pop_pending_commands with FOR UPDATE SKIP LOCKED -> ZERO double delivery!
+        for i in range(6):
+            self.db.enqueue_command("PGHWID001", "set_sensitivity", {"v": i})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            batches = list(pool.map(lambda _: self.db.pop_pending_commands("PGHWID001"), range(8)))
+        delivered_ids = [c["id"] for b in batches for c in b]
+        self.assertEqual(len(delivered_ids), 6)
+        self.assertEqual(len(set(delivered_ids)), 6, "SKIP LOCKED must guarantee zero duplicate command delivery!")
+
+        # 3) Zero-loss SQLite -> PostgreSQL migration + AES-256-GCM cryptographic verification
+        sq_path = self.tmp / "legacy.db"
+        sq_db = HubDatabase(sq_path, self.vault, database_url="")
+        sq_db.upsert_license(license_id="MIG-01", hwid="MIGHW01", store_name="Sifreli Market", email="patron@market.tr", daily_vlm_limit=300)
+        sq_db.record_heartbeat({"hwid": "MIGHW01", "store_name": "Sifreli Market", "license_id": "MIG-01", "cameras_total": 8, "cameras_online": 8})
+        sq_db.set_setting("gemini_global_daily_limit", "1500")
+        sq_db.add_audit("admin", "migrate_test", "MIG-01", "gizli detay")
+        sq_db.close()
+
+        mig = migrate_sqlite_to_postgres(sq_path, self.pg_url, self.vault, verify=True)
+        self.assertTrue(mig["ok"] and mig["verified"])
+        lic_pg = self.db.get_license(license_id="MIG-01")
+        self.assertIsNotNone(lic_pg)
+        self.assertEqual(lic_pg["store_name"], "Sifreli Market")
+        self.assertEqual(lic_pg["email"], "patron@market.tr")
+        self.assertEqual(self.db.get_setting("gemini_global_daily_limit"), "1500")
+
+        # 4) Hot encrypted pg_dump + pg_restore round-trip integrity verification
+        if shutil.which("pg_dump") and shutil.which("pg_restore"):
+            bk = run_encrypted_backup(
+                db_path=self.tmp / "unused.db",
+                backup_dir=self.tmp / "pg_bks",
+                vault=self.vault,
+                database_url=self.pg_url,
+            )
+            self.assertTrue(bk["ok"] and bk["verified"] and bk["engine"] == "postgresql")
 
 
 if __name__ == "__main__":

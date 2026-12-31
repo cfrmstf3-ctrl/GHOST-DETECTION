@@ -84,3 +84,49 @@ jobs:
             echo "| **Ghost Central Hub (Şifreleme, TLS & Dinamik Gemini Havuzu)** | ✅ GEÇTİ | \`${HUB_LINE}\` |"
             echo "| **Web Panel JS & Kurulum + Ödeme Akışı** | ✅ GEÇTİ | \`node --check\` + \`test_kur.py\` + \`odeme.test.js\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  postgres-hub:
+    name: PostgreSQL MVCC & Göç Testi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ghosthub
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ghosthub_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ghosthub -d ghosthub_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PostgreSQL sürücüsü ve pg_dump kurulumu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client-16
+          pip install "psycopg[binary]" cryptography
+
+      - name: PostgreSQL MVCC, Atomik Kota, Göç ve Şifreli pg_dump Testi
+        working-directory: central_hub
+        env:
+          TEST_POSTGRES_URL: postgresql://ghosthub:postgres@127.0.0.1:5432/ghosthub_test
+        run: |
+          python -m unittest test_hub.PostgresEnterpriseTests -v
+          {
+            echo "## 🐘 PostgreSQL Kurumsal Depolama Doğrulaması"
+            echo ""
+            echo "- ✅ **16-Thread Paralel MVCC & Advisory Lock Atomik VLM Kotası:** %0 taşma"
+            echo "- ✅ **\`FOR UPDATE SKIP LOCKED\` Uzaktan Komut Teslimi:** %0 çift teslimat"
+            echo "- ✅ **SQLite → PostgreSQL Sıfır-Kayıp Göç & AES-256-GCM Kriptografik Doğrulama:** GEÇTİ"
+            echo "- ✅ **Sıcak Şifreli \`pg_dump\` + \`pg_restore\` Bütünlük Doğrulaması:** GEÇTİ"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backup_hub import DEFAULT_BACKUP_DIR, read_last_backup_status, run_encrypted_backup
+from db_backend import mask_database_url
 from hub_db import KEEP_CLIPS_DAYS, HubDatabase, utc_day_key
 from hub_tls import BrowserTLS, open_tls
 from hub_ui import ADMIN_DASHBOARD_HTML
@@ -743,7 +744,7 @@ def make_handler(ctx: HubContext):
                 self._send_json(200, {
                     "ok": True,
                     "service": "ghost-central-hub",
-                    "version": "2.1.0",
+                    "version": "2.2.0",
                     "tls": None if ctx.tls_proof is None else {"proof": ctx.tls_proof},
                     "vlm_ready": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
                     "uptime_sec": round(time.time() - ctx.started_at, 1),
@@ -834,6 +835,7 @@ def make_handler(ctx: HubContext):
                     "evidence_storage": {**ctx.db.evidence_storage_stats(), "max_gb": max_gb},
                     "audit": ctx.db.list_audit(120),
                     "system": _system_metrics(),
+                    "db": ctx.db.db_stats(),
                     "ota": ota_info,
                     "backup": bk_status,
                     "public_domain": os.environ.get("HUB_PUBLIC_DOMAIN", "").strip(),
@@ -1410,8 +1412,13 @@ def make_handler(ctx: HubContext):
 
             if path == "/admin/api/backup/run":
                 try:
-                    info = run_encrypted_backup(db_path=ctx.db.db_path, backup_dir=ctx.backup_dir, vault=ctx.vault)
-                    ctx.db.add_audit("admin", "hub_backup", info["file"], f"{info['size_kb']} KB ({info['offsite']})")
+                    info = run_encrypted_backup(
+                        db_path=ctx.db.db_path,
+                        backup_dir=ctx.backup_dir,
+                        vault=ctx.vault,
+                        database_url=ctx.db.database_url,
+                    )
+                    ctx.db.add_audit("admin", "hub_backup", info["file"], f"{info['size_kb']} KB ({info.get('engine', 'sqlite')}, {info['offsite']})")
                     self._send_json(200, {"ok": True, "backup": info})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
@@ -1557,8 +1564,9 @@ def main() -> None:
     host = os.environ.get("HUB_HOST", "0.0.0.0").strip()
     port = int(os.environ.get("HUB_PORT", "80"))
     db_path = Path(os.environ.get("HUB_DB_PATH", str(base_dir / "data" / "hub.db")))
+    db_url = os.environ.get("HUB_DATABASE_URL", "").strip() or os.environ.get("DATABASE_URL", "").strip()
 
-    db = HubDatabase(db_path, Vault(_data_key(db_path)))
+    db = HubDatabase(db_path, Vault(_data_key(db_path)), database_url=db_url)
     ctx = HubContext(
         db,
         admin_password=os.environ.get("HUB_ADMIN_PASSWORD", "").strip(),
@@ -1581,7 +1589,8 @@ def main() -> None:
             threading.Thread(target=panel.serve_forever, name="hub-browser-port", daemon=True).start()
     except OSError as exc:
         print(f"{browser_port} numarali kapi acilamadi ({exc}); panel https://...:{port}/ adresinde", flush=True)
-    print(f"Ghost Central Hub v2.1 listening on {host}:{port} (https{vouched}; db={db_path}, backlog=128)", flush=True)
+    db_desc = f"{mask_database_url(db_url)} [pg-mvcc-pool]" if db.is_postgres else str(db_path)
+    print(f"Ghost Central Hub v2.2 listening on {host}:{port} (https{vouched}; db={db_desc}, backlog=128)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
