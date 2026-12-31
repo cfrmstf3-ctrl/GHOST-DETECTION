@@ -485,3 +485,52 @@ def test_gemini_own_item_suppresses_light_alert_and_arms_shield():
         if res["returned"]:
             returned_dis = True
     assert returned_dis and sh_dis.is_vetoed(904.5), "Phone gaze + tuck must NOT be wiped out by DISARDAN/GIZLI!"
+
+
+def test_repeated_own_item_then_immediate_theft_without_shelf_polygons_is_detected():
+    """Exact field scenario: shopper puts own item in/out TWICE, then 1s later reaches outward & steals (no shelf polygons!) -> MUST DETECT!"""
+    intake = BodyIntakeState()
+    shield = OwnItemShield()
+
+    # 1) Repeated own-item pocket -> chest -> belly cycle TWICE -> ZERO alert!
+    t = 1500.0
+    for _cycle in range(2):
+        for step in range(12):
+            t += 0.2
+            if step < 3:
+                rw, re = (262.0, 272.0), (288.0, 222.0)  # pocket_R
+            elif step < 7:
+                rw, re = (232.0, 152.0), (272.0, 198.0)  # chest viewing
+            else:
+                rw, re = (230.0, 240.0), (276.0, 232.0)  # belly return
+            kps, cf = _kps(r_wrist=rw, r_elbow=re)
+            out = intake.update(t, kps, cf, BBOX)
+            sh = shield.update(t, kps, cf, BBOX, intake_state=out["state"], intake_own_returned=bool(out.get("own_returned")))
+            assert not out["alert"], f"Own-item cycle must not alert at t={t:.1f}"
+    assert shield.is_vetoed(t), "Shield should be active right after own-item return"
+
+    # 2) IMMEDIATELY (next frame!) reaches outward to grab an item from desk/shelf (NO shelf_polys!) -> shield MUST disarm at once!
+    saw_disarm = False
+    saw_theft_alert = False
+    for step in range(16):
+        t += 0.2
+        if step < 6:
+            # Reaching far outward to desk/shelf on the right (x=355, outside 0.68*torso_w chest zone)
+            rw, re = (355.0, 190.0), (310.0, 190.0)
+        else:
+            # Rapidly tucking stolen item into right pants pocket / belly
+            rw, re = (262.0, 272.0), (288.0, 222.0)
+        kps, cf = _kps(r_wrist=rw, r_elbow=re)
+        out = intake.update(t, kps, cf, BBOX)
+        if out.get("needs_item_check"):
+            intake.mark_external_source(str(out.get("active_item_side") or "R"), t)
+            out["state"] = "DISARDAN"
+        sh = shield.update(t, kps, cf, BBOX, intake_state=out["state"], intake_own_returned=bool(out.get("own_returned")))
+        if sh["disarmed"]:
+            saw_disarm = True
+        if out["alert"] and not sh["active"]:
+            saw_theft_alert = True
+
+    assert saw_disarm, "Outward reach right after own-item return MUST immediately disarm OwnItemShield!"
+    assert not shield.is_vetoed(t), "Shield must NOT re-arm during immediate post-own-item theft!"
+    assert saw_theft_alert, "Immediate theft right after repeated own-item cycles MUST trigger alert!"

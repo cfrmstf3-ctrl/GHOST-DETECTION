@@ -249,7 +249,8 @@ def _is_hanging_idle_arm(
 
 
 OWN_SHIELD_WINDOW_SEC = 18.0
-OWN_SHIELD_RETURN_COOLOFF_SEC = 5.0
+OWN_SHIELD_RETURN_COOLOFF_SEC = 2.5
+OWN_SHIELD_MAX_HOLD_AFTER_RETURN_SEC = 4.2
 OWN_SHIELD_VISUAL_COS_THR = 0.78
 
 
@@ -341,7 +342,7 @@ def _in_chest_viewing_zone(
     wx, wy = wrist
     cx = geom.center_xy[0]
     return (
-        abs(wx - cx) <= 1.10 * geom.torso_w
+        abs(wx - cx) <= 0.68 * geom.torso_w
         and (geom.top_y - 0.42 * geom.torso_h) <= wy <= (geom.bot_y + 0.08 * geom.torso_h)
     )
 
@@ -365,6 +366,8 @@ class OwnItemShield:
     exit_ts: float = -1e9
     exit_zone: str = ""
     exit_side: str = ""
+    return_ts: float = -1e9
+    left_body_after_return: bool = False
     armed_until: float = -1e9
     suppress_until: float = -1e9
     reason: str = ""
@@ -385,6 +388,8 @@ class OwnItemShield:
         self.exit_ts = -1e9
         self.exit_zone = ""
         self.exit_side = ""
+        self.return_ts = -1e9
+        self.left_body_after_return = False
         self.armed_until = -1e9
         self.suppress_until = -1e9
         self.reason = ""
@@ -394,10 +399,12 @@ class OwnItemShield:
         self.own_item_hist = None
         self.visual_match_score = 0.0
 
-    def arm_from_vlm(self, now: float, duration_sec: float = 14.0) -> None:
-        """Arm own-item veto directly from a Cloud Gemini VLM `own_item` verdict."""
-        end_ts = float(now) + max(4.0, float(duration_sec))
+    def arm_from_vlm(self, now: float, duration_sec: float = 5.0) -> None:
+        """Arm short own-item veto directly from a Cloud Gemini VLM `own_item` verdict."""
+        end_ts = float(now) + max(2.0, float(duration_sec))
         self.cycle_state = "VUCUDA_DONDU"
+        self.return_ts = float(now)
+        self.left_body_after_return = False
         self.armed_until = max(self.armed_until, end_ts)
         self.suppress_until = max(self.suppress_until, end_ts)
         self.reason = "gemini_vlm_own_item"
@@ -475,9 +482,10 @@ class OwnItemShield:
         self.gaze_down_now = False
         self.visual_match_score = 0.0
 
+        was_vetoed = self.is_vetoed(now)
         if reported_lately:
             self.reset()
-            return self._status(now, active=False, returned=False)
+            return self._status(now, active=False, returned=False, disarmed=was_vetoed)
 
         if self.cycle_state in ("CEPTEN_CIKTI", "ELDE_BAKMA") and now > self.armed_until:
             self.cycle_state = "IDLE"
@@ -488,11 +496,19 @@ class OwnItemShield:
             self.cycle_state = "IDLE"
             self.exit_zone = ""
             self.exit_side = ""
+            self.return_ts = -1e9
+            self.left_body_after_return = False
             if self.reason == "gemini_vlm_own_item":
                 self.reason = ""
 
-        # Do NOT let local body_intake_rule's DISARDAN/GIZLI wipe out an already-armed own-item cycle
-        # or Gemini-confirmed own_item shield — genuine shelf reaches still disarm via `external_shelf_disarm` below!
+        # If own-item return already finished (VUCUDA_DONDU) and body_intake_rule detected a brand-new external grasp
+        # (DISARDAN), immediately disarm so a theft right after putting away one's own item is NEVER missed!
+        if intake_state == "DISARDAN" and self.cycle_state == "VUCUDA_DONDU":
+            self.reset()
+            return self._status(now, active=False, returned=False, disarmed=was_vetoed)
+
+        # Do NOT let local body_intake_rule's DISARDAN/GIZLI wipe out an already-armed active own-item cycle
+        # (phone-gaze / pocket-exit) — genuine shelf/outward reaches still disarm via `external_shelf_disarm` below!
         # Only immediately reject raw GIZLI when the shield is NOT yet active (never arm on an unshielded tuck).
         if intake_state == "GIZLI" and not self.is_vetoed(now):
             self.reset()
@@ -517,6 +533,8 @@ class OwnItemShield:
         returned_now = False
         if intake_own_returned:
             self.cycle_state = "VUCUDA_DONDU"
+            self.return_ts = now
+            self.left_body_after_return = False
             self.suppress_until = max(self.suppress_until, now + OWN_SHIELD_RETURN_COOLOFF_SEC)
             self.reason = "bidirectional_pocket_return"
             returned_now = True
@@ -537,6 +555,7 @@ class OwnItemShield:
         external_shelf_disarm = False
         dt_step = 0.0
 
+        any_outward_non_chest = False
         for side, hm, wpt, ept, spt in hand_specs:
             if wpt is None:
                 continue
@@ -570,19 +589,22 @@ class OwnItemShield:
                 any_rapid_plunge = True
                 self.theft_kinematics_flag = True
 
-            slow_shelf_grasp = in_shelf and speed_th < 0.80
-            slow_far_external = (
+            shelf_grasp = in_shelf and speed_th < 1.25
+            outward_outside_chest = (
                 (not has_shelf)
                 and (not zone)
                 and (not hanging_idle)
                 and (not _in_chest_viewing_zone(wpt, geom))
-                and d_min_th >= 0.30
-                and speed_th < 0.72
-                and self.cycle_state != "CEPTEN_CIKTI"
+                and d_min_th >= (0.22 if self.cycle_state == "VUCUDA_DONDU" else 0.28)
             )
-            if slow_shelf_grasp or slow_far_external:
+            if (not zone) and (not hanging_idle) and (not _in_chest_viewing_zone(wpt, geom)) and d_min_th >= 0.22:
+                any_outward_non_chest = True
+            if shelf_grasp or outward_outside_chest:
                 hm.outside_grasp_dwell += min(dt if dt > 0.0 else 0.12, 0.35)
-                if hm.outside_grasp_dwell >= (0.25 if slow_shelf_grasp else 0.35):
+                if self.cycle_state == "VUCUDA_DONDU" and outward_outside_chest:
+                    # Own item is already put away: ANY immediate outward reach to grab a new object disarms at once!
+                    external_shelf_disarm = True
+                elif hm.outside_grasp_dwell >= (0.20 if shelf_grasp else 0.22):
                     external_shelf_disarm = True
             else:
                 hm.outside_grasp_dwell = 0.0
@@ -597,6 +619,8 @@ class OwnItemShield:
                         and (now - hm.was_far_outside_ts) > 2.5
                     ):
                         self.cycle_state = "VUCUDA_DONDU"
+                        self.return_ts = now
+                        self.left_body_after_return = False
                         self.exit_ts = now if self.exit_ts < 0.0 else self.exit_ts
                         self.exit_zone = hm.prev_zone
                         self.exit_side = side
@@ -609,6 +633,8 @@ class OwnItemShield:
                         vis_sim = _hist_cosine(self.own_item_hist, cur_hist)
                         self.visual_match_score = max(self.visual_match_score, vis_sim)
                         self.cycle_state = "VUCUDA_DONDU"
+                        self.return_ts = now
+                        self.left_body_after_return = False
                         self.suppress_until = max(self.suppress_until, now + OWN_SHIELD_RETURN_COOLOFF_SEC)
                         self.reason = (
                             f"visual_match_return:{self.exit_zone or 'chest'}->{zone}"
@@ -648,8 +674,8 @@ class OwnItemShield:
             if (
                 zone
                 and self.own_item_hist is not None
-                and self.cycle_state in ("CEPTEN_CIKTI", "ELDE_BAKMA", "VUCUDA_DONDU")
-                and now <= max(self.armed_until, self.suppress_until)
+                and self.cycle_state in ("CEPTEN_CIKTI", "ELDE_BAKMA")
+                and now <= self.armed_until
             ):
                 cur_hist = _wrist_hsv_hist(frame, hpt, geom.torso_w)
                 vis_sim = _hist_cosine(self.own_item_hist, cur_hist)
@@ -659,7 +685,7 @@ class OwnItemShield:
 
         if external_shelf_disarm:
             self.reset()
-            return self._status(now, active=False, returned=False)
+            return self._status(now, active=False, returned=False, disarmed=was_vetoed)
 
         primary_hand_xy = chest_hands[0][1] if chest_hands else None
         gaze_down, sharp_yaw, _ = self._head_gaze_signals(kps, confs, geom, primary_hand_xy)
@@ -716,16 +742,31 @@ class OwnItemShield:
             decay = 2.0 * step_inc if (scanning_now or any_rapid_plunge) else 0.5 * step_inc
             self.viewing_sec = max(0.0, self.viewing_sec - decay)
 
-        if self.cycle_state == "VUCUDA_DONDU" and (self.left.prev_zone or self.right.prev_zone):
-            if now <= self.suppress_until:
-                self.suppress_until = max(self.suppress_until, now + 1.5)
+        # Mark left_body_after_return ONLY once BOTH hands exited personal zones AND reached outside the chest viewing area!
+        if self.cycle_state == "VUCUDA_DONDU" and not self.left.prev_zone and not self.right.prev_zone and any_outward_non_chest:
+            self.left_body_after_return = True
 
-        return self._status(now, active=self.is_vetoed(now), returned=returned_now)
+        # Strictly bounded in-pocket hold cover for the SAME unbroken return touch (NEVER extends after leaving body or past 4.2s!)
+        if (
+            self.cycle_state == "VUCUDA_DONDU"
+            and not self.left_body_after_return
+            and (self.left.prev_zone or self.right.prev_zone)
+            and self.return_ts > 0.0
+            and now <= self.suppress_until
+        ):
+            cap_until = self.return_ts + OWN_SHIELD_MAX_HOLD_AFTER_RETURN_SEC
+            if now + 1.3 <= cap_until:
+                self.suppress_until = max(self.suppress_until, min(cap_until, now + 1.3))
+            else:
+                self.suppress_until = max(self.suppress_until, cap_until)
 
-    def _status(self, now: float, *, active: bool, returned: bool) -> Dict[str, Any]:
+        return self._status(now, active=self.is_vetoed(now), returned=returned_now, disarmed=False)
+
+    def _status(self, now: float, *, active: bool, returned: bool, disarmed: bool = False) -> Dict[str, Any]:
         return {
             "active": bool(active),
             "returned": bool(returned),
+            "disarmed": bool(disarmed),
             "state": self.cycle_state,
             "reason": self.reason if active else "",
             "suppress_until": float(self.suppress_until),

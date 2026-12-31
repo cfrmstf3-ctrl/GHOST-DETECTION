@@ -507,23 +507,24 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     state.intake.mark_external_source("L", now)
                     state.intake.mark_external_source("R", now)
                 if out.get("own_returned") and not reported_lately:
-                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 5.0)
-                    state.own_shown_until = max(state.own_shown_until, now + 3.0)
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 2.5)
+                    state.own_shown_until = max(state.own_shown_until, now + 2.5)
                 elif out.get("state") == "KENDINDEN" and not reported_lately:
-                    state.own_shown_until = max(state.own_shown_until, now + 1.8)
+                    state.own_shown_until = max(state.own_shown_until, now + 1.5)
 
-                # Wire fridge / shelf grab promotion when hand began near waist/body before reaching out
+                # Wire fridge / shelf / far-external grab promotion when hand began near waist/body before reaching out
                 if out.get("needs_item_check"):
                     ic = out.get("item_crop_center")
                     hi_ic = (int(ic[0] * sx_hi), int(ic[1] * sy_hi)) if ic is not None else None
                     hi_bb = (int(x1 * sx_hi), int(y1 * sy_hi), int(x2 * sx_hi), int(y2 * sy_hi))
                     cand_it = self._run_candidate_crop_check(hi_frame, hi_ic, hi_bb, pose_hi)
+                    prev_s_now = float(state.yolo_shop_hist[-1]) if state.yolo_shop_hist else 0.0
                     if cand_it["phone"]:
                         state.intake.suppress_phone(now, duration=4.0)
                         state.phone_suppress_until = now + 4.0
                         out["alert"] = False
                         out["display_label"] = "Normal"
-                    elif cand_it["item_found"] or cand_it["bag_box"] is not None:
+                    elif cand_it["item_found"] or cand_it["bag_box"] is not None or (not shelf_polys and prev_s_now >= 0.42):
                         yolo_item_side = str(out.get("active_item_side") or "R")
                         if cand_it.get("item_box") is not None:
                             ix1, iy1, ix2, iy2 = cand_it["item_box"]
@@ -550,6 +551,9 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                             )
                         out["state"] = "DISARDAN"
                         out["display_label"] = "Elinde"
+                        state.own_shield.reset()
+                        state.own_return_suppress_until = -1e9
+                        state.own_shown_until = -1e9
 
                 if out["needs_bag_check"] and now > state.phone_suppress_until:
                     state.intake.candidate_checked = True
@@ -622,10 +626,19 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 head_scanning=head_scanning,
             )
             shield_active = bool(shield["active"] and not reported_lately)
+            if shield.get("disarmed"):
+                # Genuine outward/shelf reach after own-item cycle -> clear ALL own-item cool-offs & prior own_item VLM quiet window!
+                state.own_return_suppress_until = -1e9
+                state.own_shown_until = -1e9
+                if hasattr(self, "questions") and hasattr(self.questions, "clear_person"):
+                    self.questions.clear_person(cam_active_name, tid)
+            elif out.get("state") == "DISARDAN" and not shield_active:
+                state.own_return_suppress_until = -1e9
+                state.own_shown_until = -1e9
             if shield_active:
                 if float(shield["suppress_until"]) > now:
                     state.own_return_suppress_until = max(state.own_return_suppress_until, float(shield["suppress_until"]))
-                state.own_shown_until = max(state.own_shown_until, now + (3.0 if shield["returned"] else 1.8))
+                state.own_shown_until = max(state.own_shown_until, now + (2.5 if shield["returned"] else 1.5))
                 rule_alert = False
                 bag_direct_alert = False
                 out["alert"] = False
@@ -700,7 +713,24 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     state.yolo_norm_hist.append(float(n_score))
                     state.signals.shop_ema = 0.62 * state.signals.shop_ema + 0.38 * float(s_score)
                     # The model sees something being taken: then the hand does not hold the person's own item
-                    # (unless OwnItemShield verified a bidirectional pocket/body cycle, phone-gaze posture, or visual patch match)
+                    # (unless OwnItemShield verified an active bidirectional pocket/body cycle or phone-gaze posture).
+                    # After own item was ALREADY returned AND hand left the body, a strong concealment spike breaks cool-off so Gemini can verify!
+                    post_return_new_act = (
+                        shield_active
+                        and state.own_shield.cycle_state == "VUCUDA_DONDU"
+                        and bool(getattr(state.own_shield, "left_body_after_return", False))
+                        and not shield["returned"]
+                        and s_score >= 0.56
+                        and n_score < 0.20
+                    )
+                    if post_return_new_act:
+                        state.own_shield.reset()
+                        state.own_return_suppress_until = -1e9
+                        state.own_shown_until = -1e9
+                        shield_active = False
+                        own_state_active = False
+                        if hasattr(self, "questions") and hasattr(self.questions, "clear_person"):
+                            self.questions.clear_person(cam_active_name, tid)
                     if not shield_active:
                         if s_score >= 0.52 and n_score < 0.22:
                             state.own_return_suppress_until = -1e9
@@ -1271,10 +1301,10 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 obj_own_holding = bool(obj_upd.holding_own_item or obj_upd.own_item_returned)
                 obj_hold_sec = float(obj_upd.max_hold_sec)
                 if obj_upd.own_item_returned and not reported_lately:
-                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 5.0)
-                    state.own_shown_until = max(state.own_shown_until, now + 3.0)
+                    state.own_return_suppress_until = max(state.own_return_suppress_until, now + 2.5)
+                    state.own_shown_until = max(state.own_shown_until, now + 2.5)
                 elif obj_upd.holding_own_item and not reported_lately:
-                    state.own_shown_until = max(state.own_shown_until, now + 1.8)
+                    state.own_shown_until = max(state.own_shown_until, now + 1.5)
                 if obj_upd.holding_item:
                     state.item_state.has_item = True
                 if obj_upd.placed_back:

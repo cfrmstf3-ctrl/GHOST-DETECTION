@@ -305,16 +305,16 @@ class DetectorAlertDispatchMixin:
         if self.clip_checks.add(Check(state, held, camera, at, before, sure_only=True)):
             self.hand_states.ask(state.hands, held.ts, wait=not self._async_temporal)
 
-    def _mark_vlm_own_item(self, state: PersonTrackState, now: float, duration_sec: float = 14.0) -> None:
+    def _mark_vlm_own_item(self, state: PersonTrackState, now: float, duration_sec: float = 5.0) -> None:
         """Gemini VLM confirmed the object is the shopper's own personal item.
 
-        Immediately clears any red alert light / focus ring / pending local cues and arms the
+        Immediately clears any red alert light / focus ring / pending local cues and arms a short
         own-item shield for this episode so the same own-item movement never lights up or notifies.
-        Automatically disarms if the shopper later reaches into a shelf or grabs a store item.
+        Automatically disarms at once if the shopper reaches outward or into a shelf for a new item.
         """
         state.alert_shown_until = -1e9
         state.vlm_cleared_at = float(now)
-        state.own_shown_until = max(float(getattr(state, "own_shown_until", -1e9)), float(now) + 8.0)
+        state.own_shown_until = max(float(getattr(state, "own_shown_until", -1e9)), float(now) + 4.0)
         state.own_return_suppress_until = max(
             float(getattr(state, "own_return_suppress_until", -1e9)), float(now) + float(duration_sec)
         )

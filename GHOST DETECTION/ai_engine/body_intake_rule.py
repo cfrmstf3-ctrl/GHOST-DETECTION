@@ -468,7 +468,13 @@ class BodyIntakeState:
             wt.in_own_frames = 0
 
             # Hand is NOT inside own zone now:
-            if wt.just_returned_own and outside_far:
+            if wt.just_returned_own and (
+                outside_far
+                or (
+                    wt.in_own_origin_xy is not None
+                    and math.hypot(wx - wt.in_own_origin_xy[0], wy - wt.in_own_origin_xy[1]) >= 0.22 * geom.torso_w
+                )
+            ):
                 # Empty hand exiting pocket/body after returning own item -> fresh BOS!
                 wt.just_returned_own = False
                 wt.in_own_ready = False

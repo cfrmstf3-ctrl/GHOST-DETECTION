@@ -698,6 +698,19 @@ class IncidentQuestions:
             first, question.rang = not question.rang, True
             return first
 
+    def clear_person(self, camera: str, track_id: int) -> None:
+        """Drop prior non-theft/own_item questions for a track when a brand-new external reach begins."""
+        tid = int(track_id)
+        with self.lock:
+            q_deq = self.asked.get(camera)
+            if not q_deq:
+                return
+            kept = deque(
+                (q for q in q_deq if q.theft or q.rang or not any(int(p[0]) == tid for p in q.people)),
+                maxlen=q_deq.maxlen,
+            )
+            self.asked[camera] = kept
+
 
 class CloudVLMVerifier:
     """Verifies candidate alerts against the 2-stage Vercel Gemini proxy (or custom GPU VLM)."""
