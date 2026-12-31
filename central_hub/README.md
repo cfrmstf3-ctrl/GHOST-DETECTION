@@ -44,8 +44,8 @@ Mağazalar sunucuya ancak `GHOST_LICENSE_PRIVATE_KEY_HEX` ayarı girilmişse ina
 ## Ayar değiştirme
 
 ```sh
-ssh -t root@93.177.102.28 /opt/ghost-hub/ayar.sh                  # hangi ayarlar var
-ssh -t root@93.177.102.28 /opt/ghost-hub/ayar.sh GEMINI_API_KEY   # yeni değeri sorar
+ssh -t root@<SUNUCU_IP> /opt/ghost-hub/ayar.sh                  # hangi ayarlar var
+ssh -t root@<SUNUCU_IP> /opt/ghost-hub/ayar.sh GEMINI_API_KEY   # yeni değeri sorar
 ```
 
 ## Başka sunucuya taşıma

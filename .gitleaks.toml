@@ -1,0 +1,19 @@
+title = "Ghost Detection Pro Secret Guard"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public Firebase Web SDK project identifier (client-side by design) and unit-test fixtures"
+paths = [
+  '''central_hub/test_.*\.py''',
+  '''GHOST DETECTION/ai_engine/test_.*\.py''',
+  '''odeme_testi/.*\.js''',
+  '''\.onnx$''',
+  '''\.joblib$''',
+  '''\.npz$''',
+  '''\.pt$''',
+]
+regexes = [
+  '''AIzaSyAAd1m1ZbMaOfKq1jaYres4Nk0qSVXkwnw''',
+]

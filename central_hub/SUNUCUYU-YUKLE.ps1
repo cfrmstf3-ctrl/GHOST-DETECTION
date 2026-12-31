@@ -1,12 +1,14 @@
 ﻿# Sunucudaki Ghost Central Hub'ı bu klasördeki sürümle günceller: dosyaları SSH ile gönderir, orada kur.sh'i çalıştırır,
 # sonra dışarıdan dener. Sunucunun şifresini SSH sorar; bu betik onu görmez ve saklamaz.
 #
+#   $env:GHOST_HUB_HOST = "hub.alanadin.com"
 #   powershell -ExecutionPolicy Bypass -File SUNUCUYU-YUKLE.ps1
-param([string]$Sunucu = "93.177.102.28", [string]$Kullanici = "root", [int]$SshKapisi = 22)
+param([string]$Sunucu = $env:GHOST_HUB_HOST, [string]$Kullanici = "root", [int]$SshKapisi = 22)
 $ErrorActionPreference = "Stop"
 $OutputEncoding = New-Object Text.ASCIIEncoding
+if (-not $Sunucu) { throw "Sunucu adresi gerekli: -Sunucu <IP_veya_alan_adi> parametresi verin veya GHOST_HUB_HOST ortam degiskenini ayarlayin." }
 
-$dosyalar = "hub_server.py", "hub_db.py", "hub_tls.py", "hub_ui.py", "hub_vault.py", "license_crypto.py", "kur.sh", "ayar.sh"
+$dosyalar = "hub_server.py", "hub_db.py", "hub_tls.py", "hub_ui.py", "hub_vault.py", "license_crypto.py", "backup_hub.py", "enable_domain_tls.sh", "kur.sh", "ayar.sh"
 Write-Host "`nSunucu: $Sunucu"
 Write-Host "Güncelleme sırasında sunucu programı kısa bir süre durur; mağazalardaki tespit çalışmaya devam eder."
 Write-Host "Yeni sürüm çalışmazsa sunucu kendiliğinden eski sürüme döner.`n"

@@ -91,8 +91,21 @@ night_trainer/STOP
 vendor_signing.key
 # Settings, key and data of the central hub
 .env
+.env.*
+!.env.example
+*.cred
+*.enc
+*.pem
+*.crt
+*.pfx
+*.p12
+*.bak*
+hub.db*
 hub_data.key
 central_hub/data/
+central_hub/backups/
+central_hub/ota_releases/
+golden_dataset/
 
 # Local nested repo copies & local agent instructions
 GHOST-DETECTION-main/

@@ -1,0 +1,63 @@
+name: Security & CodeQL Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  secret-and-sast-guard:
+    name: Secret Guard (Gitleaks) & Bandit SAST
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Gitleaks Secret Scanner
+        run: |
+          GITLEAKS_VER="8.21.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks detect --source . --no-git --config .gitleaks.toml --redact --verbose
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Bandit Security Static Analysis (High Severity Gate)
+        run: |
+          pip install --quiet bandit
+          bandit -ll --severity-level high --confidence-level high \
+            central_hub/hub_vault.py \
+            central_hub/hub_tls.py \
+            central_hub/license_crypto.py \
+            central_hub/backup_hub.py \
+            central_hub/hub_db.py \
+            "GHOST DETECTION/ai_engine/vendor_signing.py" \
+            "GHOST DETECTION/ai_engine/hub_link.py" \
+            "GHOST DETECTION/ai_engine/auth_rbac.py" \
+            "GHOST DETECTION/ai_engine/update_manager.py"

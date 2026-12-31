@@ -1,0 +1,105 @@
+name: k6 Load & Stress Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: k6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  k6-hub-load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Central Hub dependency
+        run: python -m pip install --upgrade pip && pip install cryptography
+
+      - name: Setup Grafana k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Boot ephemeral Ghost Central Hub (TLS + AES-256-GCM Vault)
+        env:
+          HUB_ADMIN_PASSWORD: "GhostK6LoadTestPass!2026"
+        run: |
+          TMP_HUB=$(mktemp -d)
+          echo "TMP_HUB=$TMP_HUB" >> "$GITHUB_ENV"
+          export HUB_HOST=127.0.0.1
+          export HUB_PORT=18443
+          export HUB_BROWSER_PORT=0
+          export HUB_DB_PATH="$TMP_HUB/hub.db"
+          export HUB_BACKUP_DIR="$TMP_HUB/backups"
+          export HUB_DATA_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+          export HUB_SESSION_SECRET=$(python -c "import secrets; print(secrets.token_hex(32))")
+          nohup python central_hub/hub_server.py > "$TMP_HUB/hub.log" 2>&1 &
+          echo "HUB_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            if curl -fsk https://127.0.0.1:18443/health > /dev/null 2>&1; then
+              echo "Ghost Central Hub ready on https://127.0.0.1:18443"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          cat "$TMP_HUB/hub.log"
+          exit 1
+
+      - name: Run k6 Multi-Store Fleet & Admin Load Test
+        env:
+          HUB_URL: "https://127.0.0.1:18443"
+          HUB_ADMIN_PASSWORD: "GhostK6LoadTestPass!2026"
+        run: k6 run tests/k6/hub_load_test.js
+
+      - name: Publish k6 Performance Report to Job Summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("k6_summary.json")
+          if not p.is_file():
+              raise SystemExit(0)
+          d = json.loads(p.read_text(encoding="utf-8"))
+          m = d.get("metrics", {})
+          reqs = m.get("http_reqs", {}).get("values", {})
+          dur = m.get("http_req_duration", {}).get("values", {})
+          fail = m.get("http_req_failed", {}).get("values", {})
+          hb = m.get("ghost_heartbeat_ms", {}).get("values", {})
+          ov = m.get("ghost_admin_overview_ms", {}).get("values", {})
+          lines = [
+              "### ⚡ Grafana k6 Load Test Results (Ghost Central Hub — TLS + AES-256-GCM)",
+              "",
+              "| Metric | Value | SLO Target |",
+              "| --- | ---: | --- |",
+              f"| Total Requests | **{int(reqs.get('count', 0))}** ({reqs.get('rate', 0):.1f} req/s) | 20 concurrent VUs |",
+              f"| Error Rate | **{fail.get('rate', 0)*100:.2f}%** | `< 1.0%` |",
+              f"| Overall Latency p50 / p95 / p99 | **{dur.get('med', 0):.1f} ms** / **{dur.get('p(95)', 0):.1f} ms** / **{dur.get('p(99)', 0):.1f} ms** | `p95 < 350 ms` |",
+              f"| Store Heartbeat + Pilot Report p95 | **{hb.get('p(95)', 0):.1f} ms** | `< 300 ms` |",
+              f"| Admin Overview (Encrypted Read) p95 | **{ov.get('p(95)', 0):.1f} ms** | `< 400 ms` |",
+          ]
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - name: Upload k6 Summary Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-load-test-report
+          path: k6_summary.json
+          if-no-files-found: ignore
+
+      - name: Stop Ephemeral Hub
+        if: always()
+        run: |
+          if [ -n "${HUB_PID:-}" ]; then kill "$HUB_PID" 2>/dev/null || true; fi

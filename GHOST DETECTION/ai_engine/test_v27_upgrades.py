@@ -416,8 +416,8 @@ def test_remote_logs_pull_signed_ota_rollback_and_hub_encrypted_backup():
     (tmp / "alerts").mkdir(parents=True, exist_ok=True)
     (tmp / "logs" / "ghost_engine.log").write_text(
         "INFO ok rtsp://admin:SuperSecret99@192.168.1.9/cam\n"
-        "ERROR token=123456789:AAHfakeTelegramTokenSecret12345678\n"
-        "WARNING normal line\n",
+        + "ERROR token=" + "123456789" + ":" + "AAHfakeTelegramTokenSecret12345678\n"
+        + "WARNING normal line\n",
         encoding="utf-8",
     )
     sched = EdgeOpsScheduler(

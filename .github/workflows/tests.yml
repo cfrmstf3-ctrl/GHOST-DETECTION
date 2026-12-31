@@ -44,14 +44,19 @@ jobs:
           ai_engine/calibration_advisor.py ai_engine/fleet_manager.py ai_engine/video_lab.py
           ai_engine/server.py ai_engine/routers ai_engine/conftest.py
 
+      - name: Golden CCTV Regresyon Kıyaslaması (Recall >= %95, Precision >= %95)
+        run: python scripts/golden_benchmark.py --min-recall 0.95 --min-precision 0.95
+
       - name: Pytest
         env:
           GHOST_NO_AUTOSTART: "1"
         run: python -m pytest -rs
 
-      - name: Merkez sunucu (program ve kurulum betiği)
+      - name: Merkez sunucu (program, yedekleme, JS kontrol ve kurulum betiği)
         working-directory: central_hub
         run: |
+          python -c "import re, pathlib; s=pathlib.Path('hub_ui.py').read_text(encoding='utf-8'); m=re.search(r'<script>(.*?)</script>', s, re.S); pathlib.Path('/tmp/hub_ui_check.js').write_text(m.group(1), encoding='utf-8')"
+          node --check /tmp/hub_ui_check.js
           python test_hub.py
           python test_kur.py
 
