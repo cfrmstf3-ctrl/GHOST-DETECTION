@@ -12,6 +12,6 @@ uvicorn[standard]>=0.32.0
 websockets>=13.0
 pydantic>=2.9.0
 python-multipart>=0.0.12
-psutil>=6.0.0
+psutil>=7.2.2
 requests>=2.32.0  # telegram_bot / app_storage: Telegram alerts
 cryptography>=42.0.0
