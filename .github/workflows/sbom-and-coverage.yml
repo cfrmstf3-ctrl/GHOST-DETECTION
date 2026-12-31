@@ -33,22 +33,27 @@ jobs:
 
       - name: Generate CycloneDX 1.5 SBOM (Software Bill of Materials)
         run: |
-          cyclonedx-py requirements "GHOST DETECTION/ai_engine/requirements_runtime.txt" --outfile sbom.cdx.json
+          cyclonedx-py requirements "GHOST DETECTION/ai_engine/requirements_runtime.txt" -o sbom.cdx.json
           python -c "import json; d=json.load(open('sbom.cdx.json')); print('SBOM components:', len(d.get('components', [])))"
 
       - name: Measure Test Coverage (Central Hub + OwnItemShield + v2.7 Core)
         env:
           GHOST_NO_AUTOSTART: "1"
+          PYTHONPATH: "GHOST DETECTION/ai_engine:central_hub"
         run: |
           python -m pytest \
             central_hub/test_hub.py \
             "GHOST DETECTION/ai_engine/test_own_item_shield.py" \
             "GHOST DETECTION/ai_engine/test_v27_upgrades.py" \
             "GHOST DETECTION/ai_engine/test_pilot_store_features.py" \
-            --cov=central_hub \
-            --cov="GHOST DETECTION/ai_engine/own_item_shield" \
-            --cov="GHOST DETECTION/ai_engine/camera_adapter" \
-            --cov="GHOST DETECTION/ai_engine/update_manager" \
+            --cov=hub_db \
+            --cov=hub_vault \
+            --cov=hub_tls \
+            --cov=backup_hub \
+            --cov=license_crypto \
+            --cov=own_item_shield \
+            --cov=camera_adapter \
+            --cov=update_manager \
             --cov-report=term-missing \
             --cov-report=json:coverage.json
 

@@ -51,7 +51,7 @@ jobs:
       - name: Run Bandit Security Static Analysis (High Severity Gate)
         run: |
           pip install --quiet bandit
-          bandit -ll --severity-level high --confidence-level high \
+          bandit --severity-level high --confidence-level high \
             central_hub/hub_vault.py \
             central_hub/hub_tls.py \
             central_hub/license_crypto.py \
