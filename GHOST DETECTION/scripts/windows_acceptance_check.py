@@ -151,8 +151,12 @@ def run_windows_acceptance() -> dict:
             timeout=10.0,
         )
         assert r_pw.status_code == 200 and r_pw.json().get("ok") is True
-        r_bak = sess.post(f"{base}/api/admin/backups/create", timeout=15.0)
-        assert r_bak.status_code == 200 and len(r_bak.content) > 400
+        r_bak = sess.post(
+            f"{base}/api/admin/backups/create",
+            json={"password": "Backup#Password2026", "include_media": False},
+            timeout=15.0,
+        )
+        assert r_bak.status_code == 200 and len(r_bak.content) > 400, f"Backup failed: {r_bak.status_code} {r_bak.text[:200]}"
         r_diag = sess.get(f"{base}/api/diagnostics", timeout=10.0)
         assert r_diag.status_code == 200 and len(r_diag.json().get("steps", [])) == 6
         report["checks"]["admin_backup_and_diagnostics"] = {"ok": True, "backup_bytes": len(r_bak.content)}

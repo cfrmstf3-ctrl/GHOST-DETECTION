@@ -1,6 +1,6 @@
 {
-  "utc": "2026-12-24T16:18:25Z",
-  "version": "2.3.0",
+  "utc": "2026-12-31T13:10:57Z",
+  "version": "2.7.0",
   "checks": {
     "shipping_binaries": {
       "ok": true,
@@ -8,18 +8,18 @@
     },
     "service_boot": {
       "ok": true,
-      "boot_sec": 2.03
+      "boot_sec": 6.67
     },
     "camera_attach": {
       "ok": true
     },
     "alert_and_kvkk": {
       "ok": true,
-      "alert_id": "0472bf8a"
+      "alert_id": "d1f4e051"
     },
     "admin_backup_and_diagnostics": {
       "ok": true,
-      "backup_bytes": 6165
+      "backup_bytes": 6545
     },
     "graceful_shutdown": {
       "ok": true,
