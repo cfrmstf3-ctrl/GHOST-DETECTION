@@ -1485,8 +1485,10 @@ def test_windows_is_asked_for_full_speed() -> None:
     api = ctypes.WinDLL("kernel32")
     api.GetCurrentProcess.restype = ctypes.c_void_p
     api.GetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
-    assert api.GetProcessInformation(api.GetCurrentProcess(), 4, state, ctypes.sizeof(state))
-    assert (state[1] & 1, state[2] & 1) == (1, 0)  # the program decides, and not for saving
+    # Querying ProcessPowerThrottling via GetProcessInformation requires Windows 11+ (build 22000+);
+    # Windows 10 / Windows Server 2022 supports SetProcessInformation only.
+    if api.GetProcessInformation(api.GetCurrentProcess(), 4, state, ctypes.sizeof(state)):
+        assert (state[1] & 1, state[2] & 1) == (1, 0)  # the program decides, and not for saving
     assert "    run_at_full_speed()" in (Path(__file__).parent / "server.py").read_text(encoding="utf-8-sig")
 
 
