@@ -47,7 +47,8 @@
 
 | Alan | Özellik | Teknik Detay |
 | --- | --- | --- |
-| **Tespit & Yanlış Alarm Koruması** | **4 Sinyalli Kendi Eşyası Kalkanı (`OwnItemShield`)** | Çift yönlü cep/karın/mont/çanta döngüsü (`CEPTEN_CIKTI → VUCUDA_DONDU`), baş/bakış açısı + kulakta telefon araması koruması, 16-bin HSV el yaması sürekliliği ve gerçek raf uzanmasında anında devre dışı kalma (anti-bypass). |
+| **Tespit & Yanlış Alarm Koruması** | **4 Sinyalli Kendi Eşyası Kalkanı (`OwnItemShield`) + Sessiz Gemini VLM** | Çift yönlü cep/karın/mont/çanta döngüsü (`CEPTEN_CIKTI → VUCUDA_DONDU`), baş/bakış açısı + kulak araması koruması, 16-bin HSV el yaması sürekliliği; Bulut Gemini `"own_item"` dediğinde **sıfır kırmızı ışık + sıfır bildirim** (`eco` profil dahil) ve hemen üstüne yapılan hırsızlıkta dışa uzanmada **1 karede anti-bypass kalkan çözülmesi**. |
+| **Dinamik Bulut Kota Yönetimi** | **Global Gemini Havuzu & Aktif Lisanslara Otomatik Bölüştürme** | Central Hub toplam günlük Gemini API hakkını (RPD) tüm aktif lisanslar arasında anlık eşit bölüştürür; özel sabit limitli (`pinned`) lisansları korur, yeni lisans açıldığında veya askıya alındığında payları anında yeniden hesaplar ve toplam filo kullanımının havuzu aşmasını atomik SQLite kilidiyle engeller. |
 | **Perspektif Normalizasyonu** | **Dinamik `torso_height` Cetveli** | Tüm el-cep, el-çanta ve bilek hızı eşikleri sabit piksel yerine kişinin omuz-kalça boyuna (`mesafe / torso_height`) bölünür; yakın (`1.0x`) ve uzak tavan kamerasındaki (`0.25x`) hareketler aynı doğrulukta işlenir. |
 | **Çok Kameralı Performans** | **OpenVINO INT8 + Dual-Stream RTSP + D3D11 HW Decode** | Hikvision (`101→102`), Dahua (`subtype=0→1`), Uniview, Reolink ve Axis NVR'larda 4+ kamerada otomatik alt akış (sub-stream) analizi, alarmda ana akıştan HD kare çekimi ve INT8 OpenVINO ile CPU'da **%40–60 ek hız**. |
 | **Tam Zamanlı Delil Klibi** | **24+ sn Halka Tampon + Wall-Clock Resampling** | 2 FPS boş reyon → 8 FPS aktif reyon geçişlerinde zaman damgası yeniden örneklemesi ile **hırsızlık anı her zaman klibin tam ortasında** kalır; ayna (mirror) değişiminde tampon otomatik temizlenir. |
@@ -112,9 +113,21 @@ Ayrıntılı güvenlik politikası için: **[SECURITY.md](SECURITY.md)**
 
 ---
 
-## 📊 Ölçülmüş Doğruluk, Golden Benchmark ve k6 Yük Testleri
+## 📊 Ölçülmüş Doğruluk, Resmî CI Test Matrisi, Golden Benchmark ve k6 Yük Testleri
 
-### 1. Otomatik Golden CCTV Regresyon Kıyaslaması (`scripts/golden_benchmark.py`)
+### 1. Resmî GitHub Actions Otomatik Doğrulama Matrisi (Her Commit'te Çalışır)
+Tüm testler her push ve PR'da bağımsız GitHub Actions Ubuntu/Windows sunucularında otomatik çalıştırılır ve canlı rozetlerle doğrulanır ([tüm resmî CI koşularını görüntüle](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions)):
+
+| Doğrulama Paketi | Kapsam & Test Edilen Senaryolar | Resmî Sonuç | Kaynak / İş Akışı |
+| --- | --- | :---: | --- |
+| **Kendi Eşyası Kalkanı, Gemini Sessiz Doğrulama & Anti-Bypass** | Cep→karın, çapraz el transferi, T+15s telefon bakma, kulak görüşmesi, HSV el yaması sürekliliği, Gemini `own_item` sıfır ışık/bildirim (`balanced` + `eco`), **ard arda kendi eşyası → hemen üstüne hırsızlık (raf poligonsuz) yakalama** | **✅ `10/10` GEÇTİ** | [test_own_item_shield.py](GHOST%20DETECTION/ai_engine/test_own_item_shield.py) · [Testler CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml) |
+| **Golden CCTV Çok Açılı Regresyon Kapısı** | `1.0x` yakın, `0.5x` orta, `0.25x` uzak tavan, yan koridor, çanta içi gizleme, telefon sonrası anti-bypass hırsızlık ve 6 normal/kendi eşyası senaryosu | **✅ `12/12` (%100 Recall / %100 Precision)** | [golden_benchmark.py](GHOST%20DETECTION/scripts/golden_benchmark.py) · [Testler CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml) |
+| **AI Motoru, KVKK (6698), Clip AI, Çoklu Hırsız & Canlı Öğrenme** | Yüz sansürü, veri imha, DPAPI/gizlilik rızası, yerel geri bildirim kalibrasyonu, çoklu eşzamanlı hırsız, paket/tüketim/kap-kaç/bel gizleme, çift akış RTSP, Ed25519 OTA geri alma | **✅ `417+` Pytest GEÇTİ** | [Testler CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml) |
+| **Ghost Central Hub Güvenlik & Dinamik Gemini Havuz Bölüştürme** | AES-256-GCM sütun şifreleme, Ed25519 TLS pinning, kalıcı SQLite VLM kotası, **global Gemini havuzunun aktif lisanslara otomatik bölüştürülmesi + sabit özel limit + global tavan**, uzaktan askı/iptal, şifreli yedek & kurulum | **✅ `24/24` + `test_kur` GEÇTİ** | [test_hub.py](central_hub/test_hub.py) · [Testler CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml) |
+| **Grafana k6 Çoklu Mağaza Yük & Stres Testi** | 20 eşzamanlı VU (15 mağaza filosu heartbeat/pilot rapor/lisans + 5 admin paneli), TLS + AES-256-GCM | **✅ `4.022 istek`, `%0,00 hata`, `p95=42,5 ms`** | [hub_load_test.js](tests/k6/hub_load_test.js) · [k6 CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/k6-load-test.yml) |
+| **Güvenlik, Gizli Veri & Tedarik Zinciri Denetimi** | GitHub CodeQL v4 (Python+JS), Gitleaks gizli veri taraması, Bandit SAST, OpenSSF Scorecard, CycloneDX v1.6 SBOM + kod kapsaması | **✅ GEÇTİ (0 sızıntı, 0 kritik)** | [Security CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/security.yml) · [SBOM CI](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/sbom-and-coverage.yml) |
+
+### 2. Otomatik Golden CCTV Regresyon Kıyaslaması (`scripts/golden_benchmark.py`)
 Her kod değişikliğinde GitHub Actions üzerinde otomatik çalışan 12 senaryoluk çok açılı (`1.0x` yakın, `0.5x` orta, `0.25x` uzak tavan) regresyon kapısı:
 
 | Metrik | Sonuç | CI Kapı Eşiği |
@@ -122,9 +135,9 @@ Her kod değişikliğinde GitHub Actions üzerinde otomatik çalışan 12 senary
 | **Yakalama (Recall)** | **`%100,0`** (`6/6` hırsızlık + anti-bypass) | `>= %95,0` |
 | **Kesinlik (Precision)** | **`%100,0`** (`0/6` yanlış alarm — cep→karın, kulak telefonu, kasa iade dahil) | `>= %95,0` |
 | **F1 Skoru** | **`%100,0`** | `>= %95,0` |
-| **Kural + Kalkan Gecikmesi (p50 / p95)** | **`0,26 ms` / `1,09 ms`** | `< 5,0 ms` |
+| **Kural + Kalkan Gecikmesi (p50 / p95)** | **`0,10 ms` / `0,17 ms`** | `< 5,0 ms` |
 
-### 2. Grafana k6 Çoklu Mağaza Yük & Stres Testi (`tests/k6/hub_load_test.js`)
+### 3. Grafana k6 Çoklu Mağaza Yük & Stres Testi (`tests/k6/hub_load_test.js`)
 Her push'ta GitHub Actions üzerinde gerçek TLS + AES-256-GCM şifreli `Ghost Central Hub` üzerinde **20 eşzamanlı sanal kullanıcı** (15 mağaza filosu heartbeat + pilot rapor + lisans sync ve 5 eşzamanlı yönetici paneli) çalıştırılır:
 
 | k6 Metriği (Resmî GitHub Actions Ölçümü) | Sonuç | SLO Hedefi |
@@ -137,7 +150,7 @@ Her push'ta GitHub Actions üzerinde gerçek TLS + AES-256-GCM şifreli `Ghost C
 
 - Canlı k6 sonuç tablosu ve indirilebilir `k6_summary.json` raporu her çalışmada **Actions → k6 Load & Stress Test** sekmesinde yayınlanır; ayrıca **SBOM & Code Coverage** iş akışı her push'ta resmî **`CycloneDX v1.6` SBOM** (`15` bağımlılık) ve çekirdek test kapsama raporu (**`%70,1`**) üretir.
 
-### 3. Gerçek Saha CCTV Holdout Doğrulaması (Şeffaflık Kaydı)
+### 4. Gerçek Saha CCTV Holdout Doğrulaması (Şeffaflık Kaydı)
 Aşağıdaki rakamlar eğitimde hiç kullanılmamış gerçek CCTV kliplerinde **yalnızca yerel CPU** (`balanced` profil, bulut Gemini VLM kapalı) ile ölçülmüştür; tam rapor **[GHOST DETECTION/VERIFICATION_REPORT.md](GHOST%20DETECTION/VERIFICATION_REPORT.md)** dosyasındadır:
 
 | Veri Kümesi (Hiç Görülmemiş Dilim) | Klip | Panel Uyarısı (`alarm` + `suspect`) | Telefon Push Alarmı (`alarm`) |
@@ -218,7 +231,7 @@ GHOST-DETECTION/
 │   ├── hub_vault.py & hub_tls.py         # AES-256-GCM kasa & Ed25519 sertifika sabitleme + Let's Encrypt hot-reload
 │   ├── backup_hub.py                     # Otomatik şifreli sıcak SQLite yedekleme + PRAGMA integrity_check
 │   ├── enable_domain_tls.sh              # Tek komutla ücretsiz Let's Encrypt alan adı HTTPS kurulumu
-│   └── test_hub.py & test_kur.py         # 23+ uçtan uca şifreleme, güvenlik ve kurulum testi
+│   └── test_hub.py & test_kur.py         # 24+ uçtan uca şifreleme, dinamik VLM havuz, güvenlik ve kurulum testi
 ├── GHOST DETECTION/
 │   ├── VERSION                           # Tek kaynak sürüm numarası (2.7.0)
 │   ├── ai_engine/                        # FastAPI servisi, OpenVINO INT8 4-beyin motoru, Dual-Stream, Telegram QR

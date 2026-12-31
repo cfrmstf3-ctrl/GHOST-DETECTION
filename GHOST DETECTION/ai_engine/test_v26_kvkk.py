@@ -247,14 +247,15 @@ def test_after_a_wrong_alarm_nobody_is_looked_for_by_those_clothes():
 def test_a_case_ends_with_its_last_alert_and_the_look_of_the_person_with_the_visit():
     det = _detector()
     event, _ = _alert(det)
+    now_ts = time.time()
     cases, case = det.incidents, event["case_id"]
     assert cases._state["cases"][case]["torso_sig"] and "torso_sig" not in cases.path.read_text(encoding="utf-8")
     assert cases.path.is_relative_to(det.alerts_path)  # a test keeps its cases apart from those of the shop
-    cases.forget_all_but([event["id"]], NOW + cases.session_window_sec + 60.0)
+    cases.forget_all_but([event["id"]], now_ts + cases.session_window_sec + 60.0)
     assert "torso_sig" not in cases._state["cases"][case]
-    cases.forget_all_but([], NOW + 1800.0)
+    cases.forget_all_but([], now_ts + 1800.0)
     assert cases.alert_ids(case)  # perhaps it has not been written down yet
-    cases.forget_all_but([], NOW + 3700.0)
+    cases.forget_all_but([], now_ts + 3700.0)
     assert not cases.alert_ids(case) and event["id"] not in cases.path.read_text(encoding="utf-8")
 
 
