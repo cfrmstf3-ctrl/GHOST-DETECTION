@@ -1,0 +1,82 @@
+name: SBOM & Code Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sbom-cov-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sbom-and-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: GHOST DETECTION/ai_engine/requirements_runtime.txt
+
+      - name: Install runtime, coverage & CycloneDX SBOM tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r "GHOST DETECTION/ai_engine/requirements_runtime.txt" pytest pytest-cov cyclonedx-bom
+
+      - name: Generate CycloneDX 1.5 SBOM (Software Bill of Materials)
+        run: |
+          cyclonedx-py requirements "GHOST DETECTION/ai_engine/requirements_runtime.txt" --outfile sbom.cdx.json
+          python -c "import json; d=json.load(open('sbom.cdx.json')); print('SBOM components:', len(d.get('components', [])))"
+
+      - name: Measure Test Coverage (Central Hub + OwnItemShield + v2.7 Core)
+        env:
+          GHOST_NO_AUTOSTART: "1"
+        run: |
+          python -m pytest \
+            central_hub/test_hub.py \
+            "GHOST DETECTION/ai_engine/test_own_item_shield.py" \
+            "GHOST DETECTION/ai_engine/test_v27_upgrades.py" \
+            "GHOST DETECTION/ai_engine/test_pilot_store_features.py" \
+            --cov=central_hub \
+            --cov="GHOST DETECTION/ai_engine/own_item_shield" \
+            --cov="GHOST DETECTION/ai_engine/camera_adapter" \
+            --cov="GHOST DETECTION/ai_engine/update_manager" \
+            --cov-report=term-missing \
+            --cov-report=json:coverage.json
+
+      - name: Publish SBOM & Coverage Summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          lines = ["### 📦 Official CycloneDX SBOM & Core Coverage Report", ""]
+          if pathlib.Path("sbom.cdx.json").is_file():
+              sb = json.loads(pathlib.Path("sbom.cdx.json").read_text(encoding="utf-8"))
+              lines.append(f"- **CycloneDX SBOM:** `{sb.get('bomFormat', 'CycloneDX')} v{sb.get('specVersion', '')}` — **{len(sb.get('components', []))}** tracked packages")
+          if pathlib.Path("coverage.json").is_file():
+              cv = json.loads(pathlib.Path("coverage.json").read_text(encoding="utf-8"))
+              tot = cv.get("totals", {})
+              lines.append(f"- **Measured Core Coverage:** **{tot.get('percent_covered', 0):.1f}%** ({tot.get('covered_lines', 0)} / {tot.get('num_statements', 0)} statements)")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - name: Upload Official SBOM & Coverage Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-and-coverage-report
+          path: |
+            sbom.cdx.json
+            coverage.json
+          if-no-files-found: ignore

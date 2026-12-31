@@ -4,11 +4,12 @@ title = "Ghost Detection Pro Secret Guard"
 useDefault = true
 
 [allowlist]
-description = "Public Firebase Web SDK project identifier (client-side by design) and unit-test fixtures"
+description = "Public Firebase Web SDK project identifier, public Adsterra banner slot ID, and unit-test fixtures"
 paths = [
   '''central_hub/test_.*\.py''',
   '''GHOST DETECTION/ai_engine/test_.*\.py''',
   '''odeme_testi/.*\.js''',
+  '''docs/ad-frame\.html''',
   '''\.onnx$''',
   '''\.joblib$''',
   '''\.npz$''',

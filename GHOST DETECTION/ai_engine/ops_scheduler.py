@@ -437,7 +437,7 @@ class EdgeOpsScheduler:
                     for d in day_keys
                 ],
             },
-            "false_alarm_reasons": [{"reason": r, "count": cnt} for r, cnt in top_fa],
+            "false_alarm_causes": [{"cause": r, "count": cnt} for r, cnt in top_fa],
             "by_camera": by_camera,
             "system_health": {
                 "backend": str(st.get("backend") or st.get("inference_backend") or "openvino")[:32],

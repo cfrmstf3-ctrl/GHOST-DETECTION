@@ -306,7 +306,7 @@ def test_remote_pilot_report_pipeline_and_encryption():
     assert pr["today"]["est_saved_tl"] == 800.0
     assert pr["today"]["peak_window"] == "18:00-20:00"
     assert pr["last_7d"]["confirmed"] == 2 and len(pr["last_7d"]["daily_trend"]) == 7
-    assert pr["false_alarm_reasons"] == [{"reason": "Kendi Telefonu", "count": 1}]
+    assert pr["false_alarm_causes"] == [{"cause": "Kendi Telefonu", "count": 1}]
     assert len(pr["by_camera"]) == 2 and pr["by_camera"][0]["confirmed_7d"] == 2
     assert pr["system_health"]["backend"] == "openvino-int8" and pr["system_health"]["kvkk_blur"] is True
     # Strict KVKK: ZERO image/face/video fields in pilot_report

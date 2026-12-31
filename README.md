@@ -5,14 +5,17 @@
 [![Tests & Golden Benchmark](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/tests.yml)
 [![k6 Load & Stress Test](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/k6-load-test.yml/badge.svg?branch=main)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/k6-load-test.yml)
 [![Security & CodeQL Audit](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/security.yml)
-[![Windows Installer Build](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/windows-release.yml/badge.svg)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/windows-release.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/cfrmstf3-ctrl/GHOST-DETECTION/badge)](https://scorecard.dev/viewer/?uri=github.com/cfrmstf3-ctrl/GHOST-DETECTION)
+[![SBOM & Code Coverage](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/sbom-and-coverage.yml/badge.svg?branch=main)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/sbom-and-coverage.yml)
+[![GitHub Pages](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/pages/pages-build-deployment/badge.svg)](https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/)
 
-![Version](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.7.0-0ea5e9?style=flat-square)
+[![GitHub Release](https://img.shields.io/github/v/release/cfrmstf3-ctrl/GHOST-DETECTION?style=flat-square&color=0ea5e9)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases)
+[![Last Commit](https://img.shields.io/github/last-commit/cfrmstf3-ctrl/GHOST-DETECTION?style=flat-square&color=6366f1)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/commits/main)
+[![Dependabot](https://img.shields.io/badge/Dependabot-Enabled-025e8c?style=flat-square&logo=dependabot&logoColor=white)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/security/dependabot)
 ![Python](https://img.shields.io/badge/Python-3.12%20(Zero%20PyTorch)-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Inference](https://img.shields.io/badge/AI-YOLO26n%20OpenVINO%20INT8%20%2B%20Gemini%20VLM-22c55e?style=flat-square)
 ![Crypto](https://img.shields.io/badge/G%C3%BCvenlik-AES--256--GCM%20%2B%20Ed25519%20TLS-6366f1?style=flat-square)
 ![KVKK](https://img.shields.io/badge/KVKK%206698-Y%C3%BCz%20Sans%C3%BCr%C3%BC%20%2B%20SHA--256%20Delil-10b981?style=flat-square)
-![Golden Benchmark](https://img.shields.io/badge/Golden%20Benchmark-100%25%20Recall%20%7C%20100%25%20Precision-16a34a?style=flat-square)
 
 **Hibrit Kenar (Edge) + Bulut VLM Perakende Kayıp Önleme, Merkezi Filo Yönetimi ve KVKK Uyumlu Güvenlik Platformu**
 
@@ -121,8 +124,14 @@ Her kod değişikliğinde GitHub Actions üzerinde otomatik çalışan 12 senary
 | **Kural + Kalkan Gecikmesi (p50 / p95)** | **`0,26 ms` / `1,09 ms`** | `< 5,0 ms` |
 
 ### 2. Grafana k6 Çoklu Mağaza Yük & Stres Testi (`tests/k6/hub_load_test.js`)
-Her push'ta gerçek TLS + AES-256-GCM şifreli `Ghost Central Hub` üzerinde **20 eşzamanlı sanal kullanıcı** (15 aktif mağaza filosu heartbeat + pilot rapor + lisans sync ve 5 eşzamanlı yönetici paneli) çalıştırılır:
-- **Hedef SLO'lar:** Hata oranı `< %1`, Genel gecikme `p(95) < 350 ms`, Şifreli Heartbeat + Pilot Rapor yazma `p(95) < 300 ms`, Şifreli Admin Overview okuma `p(95) < 400 ms`.
+Her push'ta GitHub Actions üzerinde gerçek TLS + AES-256-GCM şifreli `Ghost Central Hub` üzerinde **20 eşzamanlı sanal kullanıcı** (15 mağaza filosu heartbeat + pilot rapor + lisans sync ve 5 eşzamanlı yönetici paneli) çalıştırılır:
+
+| k6 Metriği (Resmî GitHub Actions Ölçümü) | Sonuç | SLO Hedefi |
+| --- | ---: | --- |
+| **Toplam İstek & Verim** | **`4.007 istek`** (`180,6 req/sn`) | 20 eşzamanlı VU |
+| **Hata Oranı (`http_req_failed`)** | **`%0,00`** (`0 / 4.007`) | `< %1,0` |
+| **Genel Gecikme (`p50` / `p95`)** | **`40,6 ms` / `43,2 ms`** | `p95 < 350 ms` |
+
 - Canlı k6 sonuç tablosu ve indirilebilir `k6_summary.json` raporu her çalışmada **Actions → k6 Load & Stress Test** sekmesinde yayınlanır.
 
 ### 3. Gerçek Saha CCTV Holdout Doğrulaması (Şeffaflık Kaydı)
@@ -189,11 +198,15 @@ cd "GHOST DETECTION"
 
 ```text
 GHOST-DETECTION/
-├── .github/workflows/
-│   ├── tests.yml                         # CI: Compile, Ruff, Golden Benchmark, Pytest, Central Hub, Node Payment Tests
-│   ├── k6-load-test.yml                  # Grafana k6 20-VU TLS + AES-256-GCM Central Hub Yük & Stres Testi
-│   ├── security.yml                      # CodeQL (Python + JS), Gitleaks Gizli Veri Koruması & Bandit SAST
-│   └── windows-release.yml               # Otomatik Windows Inno Setup (.exe) Derleme ve Release Yayını
+├── .github/
+│   ├── dependabot.yml                    # Otomatik haftalık pip & GitHub Actions güvenlik güncellemeleri
+│   └── workflows/
+│       ├── tests.yml                     # CI: Compile, Ruff, Golden Benchmark, 415+ Pytest, Central Hub, Node Ödeme
+│       ├── k6-load-test.yml              # Grafana k6 20-VU TLS + AES-256-GCM Central Hub Yük & Stres Testi
+│       ├── security.yml                  # CodeQL v4 (Python + JS), Gitleaks Gizli Veri Koruması & Bandit SAST
+│       ├── scorecard.yml                 # Linux Foundation OpenSSF Scorecard (Resmî Güvenlik Rozeti + SARIF)
+│       ├── sbom-and-coverage.yml         # CycloneDX 1.5 SBOM + Core Test Kapsama (Coverage) Raporu
+│       └── windows-release.yml           # Otomatik Windows Inno Setup (.exe) Derleme ve Release Yayını
 ├── tests/k6/hub_load_test.js             # Grafana k6 çoklu mağaza + yönetici paneli yük senaryosu
 ├── central_hub/                          # Ghost Central Hub (VDS Komuta Merkezi)
 │   ├── hub_server.py                     # TLS/HTTPS sunucu, VLM proxy, OTA manifest, tanı logu & filo API'leri

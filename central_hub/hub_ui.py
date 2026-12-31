@@ -1210,8 +1210,8 @@ function renderPilotModalBody(sid) {
     <td><strong>${c.alerts_7d||0}</strong> / <span style="color:#6ee7b7;">${c.confirmed_7d||0}</span> / <span style="color:#fca5a5;">${c.false_7d||0}</span></td>
   </tr>`).join('') : '<tr><td colspan="5" style="color:var(--muted);">Kamera detayı yok.</td></tr>';
 
-  const fas = Array.isArray(pr.false_alarm_reasons) ? pr.false_alarm_reasons : [];
-  const faHtml = fas.length ? fas.map(x => `<div class="metric-row"><span>${esc(x.reason)}</span><strong style="color:#fcd34d;">${x.count} kez</strong></div>`).join('')
+  const fas = Array.isArray(pr.false_alarm_causes) ? pr.false_alarm_causes : (Array.isArray(pr.false_alarm_reasons) ? pr.false_alarm_reasons : []);
+  const faHtml = fas.length ? fas.map(x => `<div class="metric-row"><span>${esc(x.cause || x.reason)}</span><strong style="color:#fcd34d;">${x.count} kez</strong></div>`).join('')
     : '<div style="color:var(--muted);font-size:0.8rem;">Son 7 günde yanlış alarm nedeni yok.</div>';
 
   const pills = [
@@ -1288,7 +1288,7 @@ function buildPilotWhatsappText(s) {
   if (!pr) return `🛡️ Ghost Detection Pro — ${s.store_name}\nDurum: ${s.online ? 'Çevrimiçi' : 'Çevrimdışı'} (${s.cameras_online}/${s.cameras_total} kamera aktif)`;
   const t = pr.today || {}, w = pr.last_7d || {}, sh = pr.system_health || {};
   const prec = w.precision_pct !== null && w.precision_pct !== undefined ? `%${Number(w.precision_pct).toFixed(1)}` : 'Henüz etiketlenmedi';
-  const topFa = (pr.false_alarm_reasons || []).slice(0, 3).map(x => `${x.reason} (${x.count})`).join(', ') || 'Yok';
+  const topFa = (pr.false_alarm_causes || pr.false_alarm_reasons || []).slice(0, 3).map(x => `${x.cause || x.reason} (${x.count})`).join(', ') || 'Yok';
   return [
     `🛡️ *Ghost Detection Pro — Haftalık Pilot Raporu*`,
     `🏪 Mağaza: *${s.store_name}* (${s.cameras_online}/${s.cameras_total} kamera aktif)`,
@@ -1329,7 +1329,7 @@ function printPilotReport(sid) {
   const camHtml = (pr.by_camera || []).map(c =>
     `<tr><td>${esc(c.name)}</td><td>${c.connected ? 'Aktif' : 'Kopuk'}</td><td>${Number(c.fps||0).toFixed(1)}</td><td>${c.reconnects||0}</td><td>${c.alerts_7d||0}</td><td>${c.confirmed_7d||0}</td><td>${c.false_7d||0}</td></tr>`
   ).join('') || '<tr><td colspan="7">Kamera kaydı yok</td></tr>';
-  const faHtml = (pr.false_alarm_reasons || []).map(x => `<li><strong>${esc(x.reason)}</strong>: ${x.count} kez</li>`).join('') || '<li>Son 7 günde yanlış alarm nedeni kaydedilmedi.</li>';
+  const faHtml = (pr.false_alarm_causes || pr.false_alarm_reasons || []).map(x => `<li><strong>${esc(x.cause || x.reason)}</strong>: ${x.count} kez</li>`).join('') || '<li>Son 7 günde yanlış alarm nedeni kaydedilmedi.</li>';
   const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"/><title>Ghost Detection Pilot Raporu — ${esc(s.store_name)}</title>
   <style>body{font-family:Segoe UI,Arial,sans-serif;color:#0f172a;margin:28px;line-height:1.45;}
   h1{font-size:20px;margin:0 0 4px;} .sub{color:#475569;font-size:12px;margin-bottom:18px;}

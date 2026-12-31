@@ -1,4 +1,4 @@
-﻿# Sunucudaki Ghost Central Hub'ı bu klasördeki sürümle günceller: dosyaları SSH ile gönderir, orada kur.sh'i çalıştırır,
+# Sunucudaki Ghost Central Hub'ı bu klasördeki sürümle günceller: dosyaları SSH ile gönderir, orada kur.sh'i çalıştırır,
 # sonra dışarıdan dener. Sunucunun şifresini SSH sorar; bu betik onu görmez ve saklamaz.
 #
 #   $env:GHOST_HUB_HOST = "hub.alanadin.com"

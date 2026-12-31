@@ -11,6 +11,7 @@ const failRate = new Rate('ghost_failed_requests');
 
 export const options = {
   insecureSkipTLSVerify: true,
+  summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
   scenarios: {
     store_fleet_heartbeats: {
       executor: 'constant-vus',
@@ -96,7 +97,7 @@ export function storeFleetFlow() {
           hourly: new Array(24).fill(0),
           daily_trend: [],
         },
-        false_alarm_reasons: [{ reason: 'Kendi Telefonu', count: 1 }],
+        false_alarm_causes: [{ cause: 'Kendi Telefonu', count: 1 }],
         by_camera: [{ name: 'Reyon 1', connected: true, fps: 12.4, reconnects: 0, downtime_sec: 0, alerts_7d: 5, confirmed_7d: 5, false_7d: 0 }],
         system_health: { backend: 'openvino-int8', latency_ms: 14.2, fps: 12.4, analyze_fps: 12.0, kvkk_blur: true, vlm_enabled: true },
       },

@@ -617,8 +617,8 @@ class HubDatabase:
             fa_7d += int(w.get("false_alarms") or 0)
             pend_7d += int(w.get("pending") or 0)
             saved_tl += float(w.get("est_saved_tl") or 0.0)
-            for item in pr.get("false_alarm_reasons") or []:
-                rn = str(item.get("reason") or "").strip()
+            for item in (pr.get("false_alarm_causes") or pr.get("false_alarm_reasons") or []):
+                rn = str(item.get("cause") or item.get("reason") or "").strip()
                 if rn:
                     fa_map[rn] = fa_map.get(rn, 0) + int(item.get("count") or 0)
         reviewed = conf_7d + fa_7d

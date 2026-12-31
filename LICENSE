@@ -1,0 +1,24 @@
+Ghost Detection Pro — Proprietary Source-Available License
+Copyright (c) 2025-2026 Ghost Detection Security (cfrmstf3-ctrl). All rights reserved.
+
+1. Public Inspection & Security Auditing Permitted
+   The source code in this repository is made publicly available for transparency,
+   KVKK (Law No. 6698) privacy verification, independent security auditing, and
+   non-commercial academic review.
+
+2. Commercial Use & Redistribution Reserved
+   You may NOT copy, modify, host, sublicense, resell, white-label, or deploy
+   this software (in whole or in part) in any commercial or retail production
+   environment without a valid signed Ghost Detection Pro license key issued
+   by the copyright holder.
+
+3. Third-Party Components
+   Third-party libraries and model runtimes remain governed by their respective
+   open-source licenses, listed in `GHOST DETECTION/THIRD_PARTY_NOTICES.txt`.
+
+4. Full End-User Product License & KVKK Notice
+   The binding end-user product license terms are published in
+   `GHOST DETECTION/LICENSE.txt`.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED.
