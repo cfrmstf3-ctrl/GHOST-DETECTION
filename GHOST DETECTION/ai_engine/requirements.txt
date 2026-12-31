@@ -14,5 +14,5 @@ uvicorn>=0.32.0
 pydantic>=2.9.0
 pyzmq>=26.0.0
 psutil>=6.0.0
-requests>=2.32.0
+requests>=2.34.2
 cryptography>=42.0.0
