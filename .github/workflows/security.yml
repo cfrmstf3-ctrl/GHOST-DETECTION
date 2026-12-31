@@ -23,7 +23,7 @@ jobs:
       matrix:
         language: [python, javascript-typescript]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: github/codeql-action/init@v4
         with:
@@ -37,7 +37,7 @@ jobs:
     name: Secret Guard (Gitleaks) & Bandit SAST
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Gitleaks Secret Scanner
         run: |
