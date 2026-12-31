@@ -470,6 +470,67 @@ class EverythingHasAnEndTests(HubTestCase):
             self.db.prune_records()
         self.assertEqual(self.db.list_audit(), [])
 
+    def test_admin_license_full_update_bulk_extend_and_delete(self) -> None:
+        self.db.upsert_license(
+            license_id="LIC-UPD1", store_name="Eski Ad", email="a@b.tr", tier="STD",
+            max_cameras=4, expires_ymd="20270101", hwid="OLDHWID", daily_vlm_limit=100,
+        )
+        self.db.upsert_license(
+            license_id="LIC-UPD2", store_name="Ikinci Market", tier="PRO",
+            max_cameras=8, expires_ymd="20270201", daily_vlm_limit=200,
+        )
+        # 1) Full inline edit: exact expiry date, tier, camera count, HWID clear, pinned quota toggle
+        st, data = self._req(
+            "/admin/api/license/update",
+            "POST",
+            {
+                "license_id": "LIC-UPD1",
+                "store_name": "Yeni Market A.S.",
+                "email": "patron@yenimarket.tr",
+                "tier": "ENT",
+                "max_cameras": 32,
+                "expires_ymd": "2028-06-15",
+                "hwid": "",
+                "daily_vlm_limit": 650,
+                "status": "active",
+                "pinned": True,
+            },
+            headers=ADMIN,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(data["ok"])
+        lic = data["license"]
+        self.assertEqual(lic["store_name"], "Yeni Market A.S.")
+        self.assertEqual(lic["tier"], "ENT")
+        self.assertEqual(lic["max_cameras"], 32)
+        self.assertEqual(lic["expires_ymd"], "20280615")
+        self.assertEqual(lic["hwid"], "")
+        self.assertEqual(lic["daily_vlm_limit"], 650)
+        self.assertIn("LIC-UPD1", data["vlm_pool"]["pinned_ids"])
+
+        # 2) Bulk extend selected licenses by +30 days
+        st_b, data_b = self._req(
+            "/admin/api/license/bulk-extend",
+            "POST",
+            {"days": 30, "license_ids": ["LIC-UPD1", "LIC-UPD2"]},
+            headers=ADMIN,
+        )
+        self.assertEqual(st_b, 200)
+        self.assertEqual(data_b["extended_count"], 2)
+        self.assertEqual(self.db.get_license("LIC-UPD1")["expires_ymd"], "20280715")
+
+        # 3) Delete license cleanly (also unpins it)
+        st_d, data_d = self._req(
+            "/admin/api/license/delete",
+            "POST",
+            {"license_id": "LIC-UPD1"},
+            headers=ADMIN,
+        )
+        self.assertEqual(st_d, 200)
+        self.assertTrue(data_d["deleted"])
+        self.assertIsNone(self.db.get_license("LIC-UPD1"))
+        self.assertNotIn("LIC-UPD1", data_d["vlm_pool"]["pinned_ids"])
+
 
 class SettingsTests(unittest.TestCase):
     """What `kur.sh` and `ayar.sh` do to the settings."""

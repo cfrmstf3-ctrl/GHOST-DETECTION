@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -71,7 +72,7 @@ class HubDatabase:
         try:
             with self._connect() as conn:
                 counts: Dict[str, int] = {}
-                for tbl in ("stores", "licenses", "vlm_usage", "evidence_clips"):
+                for tbl in ("stores", "licenses", "vlm_usage", "evidence_clips", "store_commands", "audit_log"):
                     r = conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
                     counts[tbl] = int(r["cnt"]) if r else 0
                 info["rows"] = counts
@@ -506,6 +507,97 @@ class HubDatabase:
             )
             out = conn.execute("SELECT * FROM licenses WHERE license_id = ?", (lid,)).fetchone()
         return self._read(out) if out else None
+
+    def update_license(
+        self,
+        license_id: str,
+        *,
+        store_name: Optional[str] = None,
+        email: Optional[str] = None,
+        tier: Optional[str] = None,
+        max_cameras: Optional[int] = None,
+        expires_ymd: Optional[str] = None,
+        hwid: Optional[str] = None,
+        status: Optional[str] = None,
+        daily_vlm_limit: Optional[int] = None,
+        revoke_reason: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Update any subset of editable fields on an existing license (supports HWID clear & exact expiry date)."""
+        lid = str(license_id or "").strip().upper()
+        if not lid:
+            return None
+        sets: List[str] = []
+        vals: List[Any] = []
+        if store_name is not None:
+            sets.append("store_name = ?")
+            vals.append(self.vault.seal_text(str(store_name).strip()[:120], "store_name"))
+        if email is not None:
+            sets.append("email = ?")
+            vals.append(self.vault.seal_text(str(email).strip()[:140], "email"))
+        if tier is not None:
+            clean_tier = str(tier).strip().upper()[:12] or "PRO"
+            sets.append("tier = ?")
+            vals.append(clean_tier)
+        if max_cameras is not None:
+            sets.append("max_cameras = ?")
+            vals.append(max(1, min(256, int(max_cameras))))
+        if expires_ymd is not None:
+            clean_ymd = re.sub(r"[^0-9]", "", str(expires_ymd))[:8]
+            if len(clean_ymd) != 8:
+                raise ValueError("invalid_expires_ymd")
+            sets.append("expires_ymd = ?")
+            vals.append(clean_ymd)
+        if hwid is not None:
+            clean_hwid = re.sub(r"\s+", "", str(hwid)).upper()[:64]
+            sets.append("hwid = ?")
+            vals.append(clean_hwid)
+        if status is not None:
+            st = str(status).strip().lower()
+            if st not in ("active", "suspended", "revoked"):
+                raise ValueError("invalid_status")
+            sets.append("status = ?")
+            vals.append(st)
+        if daily_vlm_limit is not None:
+            sets.append("daily_vlm_limit = ?")
+            vals.append(max(0, min(500000, int(daily_vlm_limit))))
+        if revoke_reason is not None:
+            sets.append("revoke_reason = ?")
+            vals.append(self.vault.seal_text(str(revoke_reason).strip()[:200], "revoke_reason"))
+        if not sets:
+            return self.get_license(license_id=lid)
+        sets.append("updated_at = ?")
+        vals.append(time.time())
+        vals.append(lid)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(f"UPDATE licenses SET {', '.join(sets)} WHERE license_id = ?", tuple(vals))
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM licenses WHERE license_id = ?", (lid,)).fetchone()
+        return self._read(row) if row else None
+
+    def delete_license(self, license_id: str) -> bool:
+        lid = str(license_id or "").strip().upper()
+        if not lid:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM licenses WHERE license_id = ?", (lid,))
+            return cur.rowcount > 0
+
+    def extend_licenses_bulk(self, add_days: int, license_ids: Optional[List[str]] = None) -> int:
+        """Extend selected licenses (or all active non-lifetime licenses if empty) by `add_days`."""
+        days = max(1, min(36500, int(add_days)))
+        targets = [str(x).strip().upper() for x in (license_ids or []) if str(x).strip()]
+        if not targets:
+            with self._lock, self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT license_id FROM licenses WHERE status = 'active' AND expires_ymd <> '20991231'"
+                ).fetchall()
+                targets = [str(r["license_id"]) for r in rows]
+        count = 0
+        for lid in targets:
+            if self.extend_license(lid, days) is not None:
+                count += 1
+        return count
 
     def ensure_license_telegram_token(self, license_id: str, *, rotate: bool = False) -> Optional[Dict[str, Any]]:
         """Ensure each license has its own unique QR pairing token (strict per-license Telegram chat isolation)."""

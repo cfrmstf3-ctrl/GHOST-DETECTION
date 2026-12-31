@@ -685,6 +685,73 @@ def test_cleared_person_is_not_asked_about_at_every_picture() -> None:
     assert not asks(VLM_CLEARED_WAIT_STRONG_SEC - 0.1, t_mean=0.9) and asks(VLM_CLEARED_WAIT_STRONG_SEC + 0.1, t_mean=0.9)
 
 
+def test_crowded_vlm_target_corner_box_and_clean_skeleton_free_frame() -> None:
+    """Crowded-store VLM framing marks ONLY the target suspect with outer green corner brackets + 'HEDEF',
+    leaves faces KVKK-blurred and hands/torso completely unobstructed (zero skeleton or body arrows)."""
+    crop = np.full((320, 240, 3), 70, dtype=np.uint8)
+    # High-contrast pattern in face and hands
+    crop[30:85, 85:155:3] = 240
+    crop[170:230, 85:155:3] = 230
+    meta = {"target_box": (0.20, 0.12, 0.80, 0.92), "crowded": True}
+
+    framed = _compose_vlm_frame(
+        crop,
+        idx=0,
+        rel_sec=0.0,
+        trail_data=meta,
+        distant_mode=False,
+        blur_faces=True,
+        heads=[(80, 25, 160, 90)],
+        hand_zoom=False,
+    )
+    plain = _compose_vlm_frame(
+        crop,
+        idx=0,
+        rel_sec=0.0,
+        trail_data=None,
+        distant_mode=False,
+        blur_faces=True,
+        heads=[(80, 25, 160, 90)],
+        hand_zoom=False,
+    )
+    # Green corner brackets must appear near the outer target corners without touching interior torso/hands!
+    diff = np.abs(framed.astype(np.int16) - plain.astype(np.int16))
+    assert int(np.sum(diff > 40)) > 60, "Target 'HEDEF' corner brackets were not drawn"
+    # Interior hands/chest area (away from box border) must remain 100% pixel-identical (no skeleton/arrows!)
+    interior_diff = float(np.mean(diff[160:240, 75:165]))
+    assert interior_diff == 0.0, f"Unexpected overlay drawn inside torso/hands: diff={interior_diff}"
+    # Face must stay strongly blurred
+    face_detail = float(np.abs(np.diff(framed[35:80, 90:150].astype(int).mean(axis=2), axis=1)).mean())
+    assert face_detail < 12.0, f"Face blur leaked detail: {face_detail}"
+
+
+def test_anatomical_face_contour_blur_and_landmark_tracking() -> None:
+    """KVKK blur uses a tilt-aligned anatomical face contour + adaptive head silhouette (no oval)
+    and supports returning per-frame landmarks from `compute_dynamic_kvkk_head_boxes`."""
+    from evidence_pipeline import blur_faces_for_kvkk
+
+    img = np.full((300, 240, 3), 185, dtype=np.uint8)
+    # Checkerboard face region at (70..170, 40..150) + distinct body below
+    img[45:145, 75:165:2] = 30
+    img[200:280, 70:170:2] = 30
+    lms = np.array([[100.0, 78.0], [140.0, 86.0], [120.0, 102.0], [104.0, 122.0], [136.0, 128.0]], dtype=np.float32)
+
+    out = blur_faces_for_kvkk(img, head_boxes=[(65, 35, 175, 155)], landmarks_list=[lms])
+    # Center of face completely anonymized; lower body pixel-identical
+    face_detail = float(np.abs(np.diff(out[60:130, 90:150].astype(int).mean(axis=2), axis=1)).mean())
+    assert face_detail < 12.0, f"Face contour blur detail too high: {face_detail}"
+    assert np.array_equal(out[200:280, 70:170], img[200:280, 70:170]), "Body below head must remain untouched"
+
+    # return_landmarks=True returns aligned (boxes, landmarks) tuple
+    boxes, lm_lists = compute_dynamic_kvkk_head_boxes(
+        [img.copy(), img.copy(), img.copy()],
+        head_norm=(65 / 240.0, 35 / 300.0, 175 / 240.0, 155 / 300.0),
+        return_landmarks=True,
+    )
+    assert len(boxes) == 3 and len(lm_lists) == 3
+    assert all(len(b) == len(l) and len(b) >= 1 for b, l in zip(boxes, lm_lists))
+
+
 def run_all() -> None:
     tests = [
         test_open_bag_drop_fires_and_respects_vetoes,
@@ -703,6 +770,8 @@ def run_all() -> None:
         test_telegram_delivery_vlm_unavailable_fallback_and_late_upgrade,
         test_question_budget_lasts_all_day_and_keeps_room_for_alarms,
         test_cleared_person_is_not_asked_about_at_every_picture,
+        test_crowded_vlm_target_corner_box_and_clean_skeleton_free_frame,
+        test_anatomical_face_contour_blur_and_landmark_tracking,
     ]
     for fn in tests:
         fn()

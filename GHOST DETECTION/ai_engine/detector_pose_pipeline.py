@@ -391,25 +391,18 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                                 fy2 = min(1.0, max(pts_y) + pad_r)
                                 if (fx2 - fx1) >= 0.18 and (fy2 - fy1) >= 0.18:
                                     focus_rel = (fx1, fy1, fx2, fy2)
-                            # Always record Set-of-Mark wrist motion trajectory trails (for BOTH close-up EL/CEP ZOOM & distant HD YAKIN)
-                            tl = getattr(state, "vlm_hand_trail_l", None)
-                            tr = getattr(state, "vlm_hand_trail_r", None)
-                            if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
-                                if tl is not None and float(kcf_f[KP_L_WRIST]) >= 0.24:
-                                    lx_r = (float(kps_f[KP_L_WRIST][0]) * sx_hi - hx1) / cw_hi
-                                    ly_r = (float(kps_f[KP_L_WRIST][1]) * sy_hi - hy1) / ch_hi
-                                    if 0.0 <= lx_r <= 1.0 and 0.24 <= ly_r <= 1.0:
-                                        tl.append((round(lx_r, 3), round(ly_r, 3)))
-                                if tr is not None and float(kcf_f[KP_R_WRIST]) >= 0.24:
-                                    rx_r = (float(kps_f[KP_R_WRIST][0]) * sx_hi - hx1) / cw_hi
-                                    ry_r = (float(kps_f[KP_R_WRIST][1]) * sy_hi - hy1) / ch_hi
-                                    if 0.0 <= rx_r <= 1.0 and 0.24 <= ry_r <= 1.0:
-                                        tr.append((round(rx_r, 3), round(ry_r, 3)))
-                            trail_snap: Optional[Dict[str, List[Tuple[float, float]]]] = None
-                            l_pts = list(tl)[-7:] if tl is not None else []
-                            r_pts = list(tr)[-7:] if tr is not None else []
-                            if len(l_pts) >= 2 or len(r_pts) >= 2:
-                                trail_snap = {"L": l_pts, "R": r_pts}
+                            # Clean, skeleton-free & clutter-free Gemini framing:
+                            # Mark ONLY the single target suspect's outer bounds (`target_box`) so in crowded
+                            # stores Gemini ignores bystanders and evaluates strictly this person without any
+                            # skeleton lines or arrows obscuring hands/pockets/items.
+                            tx1_r = max(0.0, min(0.98, (float(x1) * sx_hi - hx1) / cw_hi))
+                            ty1_r = max(0.0, min(0.98, (float(y1) * sy_hi - hy1) / ch_hi))
+                            tx2_r = max(tx1_r + 0.02, min(1.0, (float(x2) * sx_hi - hx1) / cw_hi))
+                            ty2_r = max(ty1_r + 0.02, min(1.0, (float(y2) * sy_hi - hy1) / ch_hi))
+                            trail_snap: Optional[Dict[str, Any]] = {
+                                "target_box": (round(tx1_r, 3), round(ty1_r, 3), round(tx2_r, 3), round(ty2_r, 3)),
+                                "crowded": bool(len(on_screen) > 1),
+                            }
                             # Upgrade #1 + #3: For distant shoppers (<34% height, 4-12 m aisles), attach wide KVKK-safe aisle/shelf context crop
                             is_distant_vlm = ((y2 - y1) / float(max(1, fh))) < 0.34
                             ctx_crop: Optional[np.ndarray] = None

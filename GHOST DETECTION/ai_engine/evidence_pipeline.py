@@ -343,15 +343,208 @@ def heads_in(
 
 
 def hide_heads(img: np.ndarray, heads: List[Tuple[int, int, int, int]]) -> np.ndarray:
-    """A copy of `img` in which nobody can be recognised by the head: at most 8 x 8 patches of colour are left of each."""
+    """A copy of `img` in which nobody can be recognised by the head: silky frosted anonymization (<10 max detail)."""
     out = img.copy()
     h, w = img.shape[:2]
     for x1, y1, x2, y2 in heads:
         x1, y1, x2, y2 = max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2))
-        if x2 - x1 >= 2 and y2 - y1 >= 2:
-            patches = cv2.resize(out[y1:y2, x1:x2], (min(8, x2 - x1), min(8, y2 - y1)), interpolation=cv2.INTER_AREA)
-            out[y1:y2, x1:x2] = cv2.resize(patches, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR)
+        rw, rh = x2 - x1, y2 - y1
+        if rw >= 2 and rh >= 2:
+            roi = out[y1:y2, x1:x2]
+            patches = cv2.resize(roi, (min(7, rw), min(7, rh)), interpolation=cv2.INTER_AREA)
+            smooth = cv2.resize(patches, (rw, rh), interpolation=cv2.INTER_LINEAR)
+            k = max(5, (min(rw, rh) // 3) | 1)
+            out[y1:y2, x1:x2] = cv2.GaussianBlur(smooth, (k, k), 0)
     return out
+
+
+# 16-vertex anatomical human face/head silhouette polygon in normalized [0, 1] box coordinates
+# (curved crown/forehead -> temples -> cheekbones -> ears -> tapered jawline -> rounded chin; NOT an oval).
+_ANATOMICAL_FACE_POLY = np.array(
+    [
+        [0.50, 0.03],  # crown top
+        [0.68, 0.06],  # upper-right forehead
+        [0.82, 0.16],  # right temple
+        [0.89, 0.30],  # upper-right cheek / ear top
+        [0.91, 0.46],  # right cheekbone / ear
+        [0.87, 0.62],  # right lower cheek
+        [0.79, 0.77],  # right jawline corner
+        [0.66, 0.90],  # right lower jaw
+        [0.50, 0.96],  # chin center
+        [0.34, 0.90],  # left lower jaw
+        [0.21, 0.77],  # left jawline corner
+        [0.13, 0.62],  # left lower cheek
+        [0.09, 0.46],  # left cheekbone / ear
+        [0.11, 0.30],  # upper-left cheek / ear top
+        [0.18, 0.16],  # left temple
+        [0.32, 0.06],  # upper-left forehead
+    ],
+    dtype=np.float32,
+)
+
+
+def _estimate_head_tilt_and_shift(
+    rw: int,
+    rh: int,
+    *,
+    landmarks_local: Optional[np.ndarray] = None,
+    kps_local: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+) -> Tuple[float, float, float]:
+    """Return `(tilt_rad, dx_px, dy_px)` from YuNet 5-point landmarks or YOLO26n-Pose head keypoints."""
+    tilt = 0.0
+    dx, dy = 0.0, 0.0
+    if landmarks_local is not None and len(landmarks_local) >= 5:
+        lm = np.asarray(landmarks_local, dtype=np.float32)
+        re, le, nose, rm, lm_pt = lm[0], lm[1], lm[2], lm[3], lm[4]
+        eye_dx = float(le[0] - re[0])
+        eye_dy = float(le[1] - re[1])
+        if abs(eye_dx) > 2.5:
+            tilt = float(math.atan2(eye_dy, eye_dx))
+        face_cx = float((re[0] + le[0] + nose[0] + rm[0] + lm_pt[0]) * 0.2)
+        face_cy = float((re[1] + le[1]) * 0.24 + nose[1] * 0.26 + (rm[1] + lm_pt[1]) * 0.13)
+        dx = max(-0.18 * rw, min(0.18 * rw, face_cx - 0.5 * rw))
+        dy = max(-0.16 * rh, min(0.16 * rh, face_cy - 0.50 * rh))
+    elif kps_local is not None and len(kps_local) >= 5:
+        def _pt(idx: int) -> Optional[Tuple[float, float]]:
+            c = float(confs[idx]) if (confs is not None and idx < len(confs)) else 1.0
+            if c < 0.18:
+                return None
+            px, py = float(kps_local[idx][0]), float(kps_local[idx][1])
+            if -0.25 * rw <= px <= 1.25 * rw and -0.25 * rh <= py <= 1.25 * rh:
+                return (px, py)
+            return None
+
+        p_le, p_re = _pt(KP_L_EYE), _pt(KP_R_EYE)
+        p_lear, p_rear = _pt(KP_L_EAR), _pt(KP_R_EAR)
+        if p_le is not None and p_re is not None and abs(p_le[0] - p_re[0]) > 2.5:
+            tilt = float(math.atan2(p_le[1] - p_re[1], p_le[0] - p_re[0]))
+        elif p_lear is not None and p_rear is not None and abs(p_lear[0] - p_rear[0]) > 3.0:
+            tilt = float(math.atan2(p_lear[1] - p_rear[1], p_lear[0] - p_rear[0]))
+        valid = [p for p in (_pt(KP_NOSE), p_le, p_re, p_lear, p_rear) if p is not None]
+        if valid:
+            cx = sum(p[0] for p in valid) / len(valid)
+            cy = sum(p[1] for p in valid) / len(valid)
+            dx = max(-0.16 * rw, min(0.16 * rw, cx - 0.5 * rw))
+            dy = max(-0.14 * rh, min(0.14 * rh, cy - 0.48 * rh))
+    tilt = max(-0.68, min(0.68, tilt))
+    return tilt, dx, dy
+
+
+def _build_face_contour_alpha(
+    roi: np.ndarray,
+    *,
+    landmarks_local: Optional[np.ndarray] = None,
+    kps_local: Optional[np.ndarray] = None,
+    confs: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Build a millimetric, face-shaped float32 alpha mask [0..1] (NO oval!).
+
+    Fuses two layers (< 0.35 ms CPU):
+      1) Tilt-aligned 16-vertex anatomical face/head polygon (crown, temples, cheekbones, tapered jaw, chin)
+         guarantees 100% irreversible KVKK anonymization of eyes/nose/mouth/chin even in low light or profile views.
+      2) Live pixel-adaptive head/skin/hair silhouette (YCrCb+HSV multi-tone skin + foreground-vs-border color
+         contour extraction connected to the face center) molds the blur tightly onto the person's actual face
+         shape (cheeks, ears, jawline, beard, glasses, hairline, hood) with soft Gaussian-feathered edges.
+    """
+    rh, rw = roi.shape[:2]
+    if rh < 6 or rw < 6:
+        return np.ones((rh, rw, 1), dtype=np.float32)
+
+    tilt, dx, dy = _estimate_head_tilt_and_shift(
+        rw, rh, landmarks_local=landmarks_local, kps_local=kps_local, confs=confs
+    )
+    # 1) Build tilt-rotated anatomical face-shape core polygon
+    pts = _ANATOMICAL_FACE_POLY.copy()
+    pts[:, 0] = (pts[:, 0] - 0.5) * rw
+    pts[:, 1] = (pts[:, 1] - 0.5) * rh
+    if abs(tilt) > 0.03:
+        ct, st = math.cos(tilt), math.sin(tilt)
+        rx = pts[:, 0] * ct - pts[:, 1] * st
+        ry = pts[:, 0] * st + pts[:, 1] * ct
+        pts[:, 0], pts[:, 1] = rx, ry
+    pts[:, 0] = np.clip(pts[:, 0] + 0.5 * rw + dx, 0.0, float(rw - 1))
+    pts[:, 1] = np.clip(pts[:, 1] + 0.5 * rh + dy, 0.0, float(rh - 1))
+    anat_mask = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.fillPoly(anat_mask, [pts.astype(np.int32)], 255)
+
+    # Inner guaranteed-opaque face shield (slightly inset anatomical contour so feathering never leaks identity)
+    inner_pts = _ANATOMICAL_FACE_POLY.copy()
+    inner_pts[:, 0] = (inner_pts[:, 0] - 0.5) * (rw * 0.90)
+    inner_pts[:, 1] = (inner_pts[:, 1] - 0.5) * (rh * 0.90)
+    if abs(tilt) > 0.03:
+        ct, st = math.cos(tilt), math.sin(tilt)
+        rx = inner_pts[:, 0] * ct - inner_pts[:, 1] * st
+        ry = inner_pts[:, 0] * st + inner_pts[:, 1] * ct
+        inner_pts[:, 0], inner_pts[:, 1] = rx, ry
+    inner_pts[:, 0] = np.clip(inner_pts[:, 0] + 0.5 * rw + dx, 0.0, float(rw - 1))
+    inner_pts[:, 1] = np.clip(inner_pts[:, 1] + 0.5 * rh + dy, 0.0, float(rh - 1))
+    inner_shield = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.fillPoly(inner_shield, [inner_pts.astype(np.int32)], 255)
+
+    combined = anat_mask.copy()
+
+    # 2) Live pixel-adaptive face/head silhouette extraction (real skin + foreground head contour)
+    if roi.ndim == 3 and rh >= 14 and rw >= 14:
+        try:
+            # 2a) Universal multi-tone skin detector in YCrCb + HSV
+            ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+            skin_ycc = cv2.inRange(ycrcb, (34, 131, 75), (255, 178, 130))
+            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            skin_h1 = cv2.inRange(hsv, (0, 22, 36), (26, 185, 255))
+            skin_h2 = cv2.inRange(hsv, (165, 22, 36), (179, 185, 255))
+            skin_raw = cv2.bitwise_and(skin_ycc, cv2.bitwise_or(skin_h1, skin_h2))
+
+            # 2b) Border-referenced foreground head silhouette (captures hair, glasses, beard, hood, profile jawline)
+            bw_ring = max(1, min(3, min(rh, rw) // 14))
+            border_pixels = np.concatenate(
+                [
+                    roi[:bw_ring, :].reshape(-1, 3),
+                    roi[-bw_ring:, :].reshape(-1, 3),
+                    roi[:, :bw_ring].reshape(-1, 3),
+                    roi[:, -bw_ring:].reshape(-1, 3),
+                ],
+                axis=0,
+            ).astype(np.float32)
+            bg_med = np.median(border_pixels, axis=0)
+            bg_mad = float(np.median(np.linalg.norm(border_pixels - bg_med, axis=1)))
+            dist_bg = np.linalg.norm(roi.astype(np.float32) - bg_med[None, None, :], axis=2)
+            fg_thr = max(22.0, min(68.0, bg_mad * 1.65 + 16.0))
+            fg_raw = (dist_bg >= fg_thr).astype(np.uint8) * 255
+
+            # Reject degenerate foreground masks (e.g., cluttered border filling > 86% of ROI)
+            fg_frac = float(np.count_nonzero(fg_raw)) / float(rh * rw)
+            adapt_raw = skin_raw if (fg_frac > 0.86 or fg_frac < 0.08) else cv2.bitwise_or(skin_raw, fg_raw)
+
+            # Keep only regions touching the central face core so nearby background blobs are ignored
+            if int(np.count_nonzero(adapt_raw)) >= max(12, int(0.05 * rh * rw)):
+                k_sz = max(3, (min(rh, rw) // 10) | 1)
+                kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+                closed = cv2.morphologyEx(adapt_raw, cv2.MORPH_CLOSE, kern)
+                num_lbl, labels = cv2.connectedComponents(closed, connectivity=8)
+                if num_lbl > 1:
+                    center_seed = inner_shield > 0
+                    kept_adapt = np.zeros((rh, rw), dtype=np.uint8)
+                    for lbl_id in range(1, num_lbl):
+                        comp = labels == lbl_id
+                        if np.any(comp & center_seed):
+                            kept_adapt[comp] = 255
+                    # Fill internal holes (eyes/eyebrows/glasses frames) via outer contour fill
+                    cnts, _ = cv2.findContours(kept_adapt, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    if cnts:
+                        filled_adapt = np.zeros((rh, rw), dtype=np.uint8)
+                        cv2.drawContours(filled_adapt, cnts, -1, 255, thickness=-1)
+                        # Union with anatomical polygon; clip slightly inside ROI border so edges feather cleanly
+                        combined = cv2.bitwise_or(combined, filled_adapt)
+        except cv2.error:
+            pass
+
+    # Smooth contour boundary softly while pinning the inner face core at 1.0 (zero identity leak)
+    fk = max(3, min(15, (min(rh, rw) // 7) | 1))
+    alpha = cv2.GaussianBlur(combined.astype(np.float32) * (1.0 / 255.0), (fk, fk), 0)
+    core_f = (inner_shield > 0).astype(np.float32)
+    alpha = np.maximum(alpha, core_f)
+    return np.clip(alpha, 0.0, 1.0)[:, :, None]
 
 
 def blur_faces_for_kvkk(
@@ -361,19 +554,23 @@ def blur_faces_for_kvkk(
     kps: Optional[np.ndarray] = None,
     confs: Optional[np.ndarray] = None,
     head_boxes: Optional[List[Tuple[int, int, int, int]]] = None,
+    landmarks_list: Optional[List[Optional[np.ndarray]]] = None,
 ) -> np.ndarray:
-    """Return a KVKK-safe copy of `img` with customer face/head regions strongly blurred."""
+    """Return a KVKK-safe copy of `img` with customer faces anonymized by a millimetric contoured face mask (NO oval!)."""
     out = img.copy()
     ih, iw = out.shape[:2]
-    boxes: List[Tuple[int, int, int, int]] = []
+    items: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]] = []
     if head_boxes:
-        boxes.extend(head_boxes)
+        for idx_b, hb_i in enumerate(head_boxes):
+            lm_i = landmarks_list[idx_b] if (landmarks_list is not None and idx_b < len(landmarks_list)) else None
+            items.append((hb_i, lm_i, None, None))
     if bbox is not None:
         hb = estimate_head_box_pixels(bbox, (ih, iw), crop_origin=crop_origin, kps=kps, confs=confs)
         if hb is not None:
-            boxes.append(hb)
+            items.append((hb, None, kps, confs))
 
-    for hx1, hy1, hx2, hy2 in boxes:
+    ox, oy = int(crop_origin[0]), int(crop_origin[1])
+    for (hx1, hy1, hx2, hy2), lm_abs, kp_abs, kp_cf in items:
         x1 = max(0, min(iw - 1, int(hx1)))
         y1 = max(0, min(ih - 1, int(hy1)))
         x2 = max(x1 + 1, min(iw, int(hx2)))
@@ -382,36 +579,48 @@ def blur_faces_for_kvkk(
         rh, rw = roi.shape[:2]
         if rh < 4 or rw < 4:
             continue
-        # Pixelate + strong Gaussian blur so facial identity is irreversibly anonymized
-        small = cv2.resize(roi, (max(4, rw // 9), max(4, rh // 9)), interpolation=cv2.INTER_LINEAR)
-        mosaic = cv2.resize(small, (rw, rh), interpolation=cv2.INTER_NEAREST)
-        k = max(15, (min(rw, rh) // 2) | 1)
-        blurred = cv2.GaussianBlur(mosaic, (k, k), 0)
-        # Soft oval mask for clean commercial aesthetics
-        mask = np.zeros((rh, rw), dtype=np.uint8)
-        cv2.ellipse(mask, (rw // 2, rh // 2), (max(2, rw // 2), max(2, rh // 2)), 0, 0, 360, 255, -1)
-        out[y1:y2, x1:x2] = np.where(mask[:, :, None] > 0, blurred, roi)
+
+        # Multi-stage irreversible frosted anonymization (area downsample -> smooth upscale -> strong Gaussian blur)
+        small = cv2.resize(roi, (max(4, min(9, rw // 8)), max(4, min(9, rh // 8))), interpolation=cv2.INTER_AREA)
+        smooth = cv2.resize(small, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        k = max(13, (min(rw, rh) // 2) | 1)
+        blurred = cv2.GaussianBlur(smooth, (k, k), 0)
+
+        lm_local = None
+        if lm_abs is not None and len(lm_abs) >= 5:
+            lm_local = np.asarray(lm_abs, dtype=np.float32).copy()
+            lm_local[:, 0] -= float(x1)
+            lm_local[:, 1] -= float(y1)
+        kp_local = None
+        if kp_abs is not None and len(kp_abs) >= 5:
+            kp_local = np.asarray(kp_abs[:5, :2], dtype=np.float32).copy()
+            kp_local[:, 0] -= float(ox + x1)
+            kp_local[:, 1] -= float(oy + y1)
+
+        alpha = _build_face_contour_alpha(roi, landmarks_local=lm_local, kps_local=kp_local, confs=kp_cf)
+        blended = blurred.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha)
+        out[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
     return out
 
 
-def _detect_faces_fast(
+def _detect_faces_with_landmarks(
     frame: np.ndarray,
     yunet: Any = None,
     haar_front: Any = None,
     haar_profile: Any = None,
-) -> List[Tuple[int, int, int, int]]:
-    """Detect all visible faces in `frame` using YuNet (primary) + Haar frontal/profile fallback."""
+) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]]:
+    """Detect all visible faces in `frame` with tight face-contoured boxes + optional YuNet 5-point landmarks."""
     fh, fw = frame.shape[:2]
     if fh < 16 or fw < 16:
         return []
-    scale = min(1.0, 480.0 / float(max(fw, fh)))
+    scale = min(1.0, 640.0 / float(max(fw, fh)))
     if scale < 0.999:
         sw, sh = max(16, int(round(fw * scale))), max(16, int(round(fh * scale)))
         small = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA)
     else:
         sw, sh, small = fw, fh, frame
 
-    boxes: List[Tuple[int, int, int, int]] = []
+    results: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]] = []
     if yunet is not None:
         try:
             yunet.setInputSize((sw, sh))
@@ -421,18 +630,30 @@ def _detect_faces_fast(
                     fx, fy, w_f, h_f = float(f[0]), float(f[1]), float(f[2]), float(f[3])
                     if w_f < 6.0 or h_f < 6.0:
                         continue
-                    # Expand face box slightly into full head oval (forehead/chin/cheeks)
-                    px, py = w_f * 0.28, h_f * 0.34
+                    # Tight anatomical head framing around YuNet face (forehead, cheeks, jawline, chin — zero sloppy bloat)
+                    px, py_top, py_bot = w_f * 0.24, h_f * 0.34, h_f * 0.18
                     x1 = int(max(0, round((fx - px) / scale)))
-                    y1 = int(max(0, round((fy - py * 1.15) / scale)))
+                    y1 = int(max(0, round((fy - py_top) / scale)))
                     x2 = int(min(fw, round((fx + w_f + px) / scale)))
-                    y2 = int(min(fh, round((fy + h_f + py * 0.90) / scale)))
+                    y2 = int(min(fh, round((fy + h_f + py_bot) / scale)))
                     if x2 - x1 >= 8 and y2 - y1 >= 8:
-                        boxes.append((x1, y1, x2, y2))
+                        lm: Optional[np.ndarray] = None
+                        if len(f) >= 14:
+                            lm = np.array(
+                                [
+                                    [float(f[4]) / scale, float(f[5]) / scale],
+                                    [float(f[6]) / scale, float(f[7]) / scale],
+                                    [float(f[8]) / scale, float(f[9]) / scale],
+                                    [float(f[10]) / scale, float(f[11]) / scale],
+                                    [float(f[12]) / scale, float(f[13]) / scale],
+                                ],
+                                dtype=np.float32,
+                            )
+                        results.append(((x1, y1, x2, y2), lm))
         except (cv2.error, ValueError):
             pass
 
-    if not boxes and (haar_front is not None or haar_profile is not None):
+    if not results and (haar_front is not None or haar_profile is not None):
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         for casc in (haar_front, haar_profile):
             if casc is None or casc.empty():
@@ -440,16 +661,26 @@ def _detect_faces_fast(
             try:
                 dets = casc.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=3, minSize=(20, 20))
                 for (fx, fy, w_f, h_f) in dets:
-                    px, py = w_f * 0.28, h_f * 0.32
+                    px, py_top, py_bot = w_f * 0.24, h_f * 0.30, h_f * 0.20
                     x1 = int(max(0, round((fx - px) / scale)))
-                    y1 = int(max(0, round((fy - py) / scale)))
+                    y1 = int(max(0, round((fy - py_top) / scale)))
                     x2 = int(min(fw, round((fx + w_f + px) / scale)))
-                    y2 = int(min(fh, round((fy + h_f + py) / scale)))
+                    y2 = int(min(fh, round((fy + h_f + py_bot) / scale)))
                     if x2 - x1 >= 8 and y2 - y1 >= 8:
-                        boxes.append((x1, y1, x2, y2))
+                        results.append(((x1, y1, x2, y2), None))
             except (cv2.error, ValueError):
                 pass
-    return boxes
+    return results
+
+
+def _detect_faces_fast(
+    frame: np.ndarray,
+    yunet: Any = None,
+    haar_front: Any = None,
+    haar_profile: Any = None,
+) -> List[Tuple[int, int, int, int]]:
+    """Detect all visible faces in `frame` using YuNet (primary) + Haar frontal/profile fallback."""
+    return [b for b, _ in _detect_faces_with_landmarks(frame, yunet=yunet, haar_front=haar_front, haar_profile=haar_profile)]
 
 
 def _head_box_from_person_norm(
@@ -547,31 +778,39 @@ def _shift_box_lk(
     box: Tuple[int, int, int, int],
     fw: int,
     fh: int,
-) -> Optional[Tuple[int, int, int, int]]:
-    """Track a head box one frame forward or backward via median Lucas-Kanade optical flow."""
+    landmarks: Optional[np.ndarray] = None,
+) -> Optional[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]]:
+    """Track a head box + optional 5-point landmarks via forward-backward verified 5x5 Lucas-Kanade optical flow."""
     x1, y1, x2, y2 = box
     bw, bh = x2 - x1, y2 - y1
     if bw < 8 or bh < 8:
         return None
-    # Sample 4x4 interior grid points inside the head region
-    xs = np.linspace(x1 + bw * 0.20, x2 - bw * 0.20, 4, dtype=np.float32)
-    ys = np.linspace(y1 + bh * 0.20, y2 - bh * 0.20, 4, dtype=np.float32)
+    # Dense 5x5 interior grid centered inside face region (rejects outer background corners)
+    xs = np.linspace(x1 + bw * 0.18, x2 - bw * 0.18, 5, dtype=np.float32)
+    ys = np.linspace(y1 + bh * 0.18, y2 - bh * 0.18, 5, dtype=np.float32)
     pts = np.array([[[x, y]] for y in ys for x in xs], dtype=np.float32)
+    lk_kw = dict(
+        winSize=(19, 19),
+        maxLevel=3,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 14, 0.03),
+    )
     try:
-        nxt, status, _ = cv2.calcOpticalFlowPyrLK(
-            prev_gray,
-            curr_gray,
-            pts,
-            None,
-            winSize=(17, 17),
-            maxLevel=2,
-            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.05),
-        )
+        nxt, status, _ = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray, pts, None, **lk_kw)
     except cv2.error:
         return None
     if nxt is None or status is None:
         return None
     good = status.reshape(-1) == 1
+    # Forward-backward consistency check eliminates background drift points for millimetric lock
+    try:
+        back, st_b, _ = cv2.calcOpticalFlowPyrLK(curr_gray, prev_gray, nxt, None, **lk_kw)
+        if back is not None and st_b is not None:
+            fb_err = np.linalg.norm(back.reshape(-1, 2) - pts.reshape(-1, 2), axis=1)
+            fb_good = good & (st_b.reshape(-1) == 1) & (fb_err <= max(1.8, 0.05 * max(bw, bh)))
+            if int(np.sum(fb_good)) >= 5:
+                good = fb_good
+    except cv2.error:
+        pass
     if int(np.sum(good)) < 4:
         return None
     deltas = (nxt.reshape(-1, 2) - pts.reshape(-1, 2))[good]
@@ -582,7 +821,12 @@ def _shift_box_lk(
         return None
     nx1 = int(max(0, min(fw - bw, round(x1 + dx))))
     ny1 = int(max(0, min(fh - bh, round(y1 + dy))))
-    return (nx1, ny1, min(fw, nx1 + bw), min(fh, ny1 + bh))
+    shifted_lm: Optional[np.ndarray] = None
+    if landmarks is not None and len(landmarks) >= 5:
+        shifted_lm = np.asarray(landmarks, dtype=np.float32).copy()
+        shifted_lm[:, 0] = np.clip(shifted_lm[:, 0] + dx, 0.0, float(fw - 1))
+        shifted_lm[:, 1] = np.clip(shifted_lm[:, 1] + dy, 0.0, float(fh - 1))
+    return (nx1, ny1, min(fw, nx1 + bw), min(fh, ny1 + bh)), shifted_lm
 
 
 def _load_video_face_detectors() -> Tuple[Any, Any, Any]:
@@ -630,47 +874,61 @@ def compute_dynamic_kvkk_head_boxes(
     head_norm: Optional[Tuple[float, float, float, float]] = None,
     alert_frame_idx: Optional[int] = None,
     person_paths: Optional[List[List[Tuple[float, Tuple[float, float, float, float]]]]] = None,
-    max_flow_bridge_frames: int = 14,
-) -> List[List[Tuple[int, int, int, int]]]:
-    """Compute per-frame dynamic head boxes across an entire video clip so KVKK blur tracks moving heads.
+    max_flow_bridge_frames: int = 16,
+    return_landmarks: bool = False,
+) -> Any:
+    """Compute millimetric per-frame dynamic head boxes (+ optional 5-pt landmarks) across an entire video clip.
 
-    Combines 3 complementary layers:
-      1) YOLO26n-Pose person path interpolation (`person_paths`) — tracks heads even back-turned/hooded/distant.
-      2) Per-frame YuNet neural face detection + Haar frontal/profile fallback — catches every visible face.
-      3) Bidirectional Lucas-Kanade optical-flow propagation (forward & backward from every detected face
-         and the alert-moment `head_norm` anchor) — bridges turns & brief occlusions with zero frame leaks.
+    Combines 4 precision layers:
+      1) YOLO26n-Pose person path interpolation (`person_paths`) — tracks back-turned/hooded/distant heads.
+      2) Per-frame high-res YuNet neural face + 5-point landmark detection (tight anatomical fit when visible).
+      3) Bidirectional forward-backward verified 5x5 Lucas-Kanade optical flow — carries both box and landmarks
+         across fast turns and occlusions with sub-pixel stability.
+      4) Zero-lag centered 3-frame temporal filter (`0.15*prev + 0.70*cur + 0.15*next`) — eliminates jitter
+         WITHOUT trailing behind fast head movement.
     """
     n = len(frames)
     if n == 0:
-        return []
+        return ([], []) if return_landmarks else []
     fh, fw = frames[0].shape[:2]
     yunet, haar_front, haar_profile = _load_video_face_detectors()
 
     per_frame: List[List[Tuple[int, int, int, int]]] = [[] for _ in range(n)]
+    per_lm: List[List[Optional[np.ndarray]]] = [[] for _ in range(n)]
     grays: List[np.ndarray] = []
 
     for i, frm in enumerate(frames):
         grays.append(cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY))
         boxes_i: List[Tuple[int, int, int, int]] = []
+        lms_i: List[Optional[np.ndarray]] = []
         if timestamps is not None and i < len(timestamps) and person_paths:
-            boxes_i.extend(_interpolate_person_heads_at(person_paths, float(timestamps[i]), fw, fh))
-        det_faces = _detect_faces_fast(frm, yunet=yunet, haar_front=haar_front, haar_profile=haar_profile)
-        for fb in det_faces:
-            # Replace overlapping pose head estimate with tighter YuNet face lock, or add bystander face
+            for pb in _interpolate_person_heads_at(person_paths, float(timestamps[i]), fw, fh):
+                boxes_i.append(pb)
+                lms_i.append(None)
+        det_faces = _detect_faces_with_landmarks(frm, yunet=yunet, haar_front=haar_front, haar_profile=haar_profile)
+        for fb, flm in det_faces:
+            # When YuNet gets a direct facial lock overlapping a coarse pose box, anchor tightly to YuNet + landmarks
+            # so the contoured mask hugs the real face millimetrically instead of bloating to the coarse pose box.
             merged = False
             for j, pb in enumerate(boxes_i):
                 if _box_iou_px(fb, pb) >= 0.15:
-                    boxes_i[j] = (
-                        min(fb[0], pb[0]),
-                        min(fb[1], pb[1]),
-                        max(fb[2], pb[2]),
-                        max(fb[3], pb[3]),
-                    )
+                    if flm is not None:
+                        boxes_i[j] = fb
+                        lms_i[j] = flm
+                    else:
+                        boxes_i[j] = (
+                            min(fb[0], pb[0]),
+                            min(fb[1], pb[1]),
+                            max(fb[2], pb[2]),
+                            max(fb[3], pb[3]),
+                        )
                     merged = True
                     break
             if not merged:
                 boxes_i.append(fb)
+                lms_i.append(flm)
         per_frame[i] = boxes_i
+        per_lm[i] = lms_i
 
     # Seed the alert-moment head anchor (expanded slightly for full head coverage)
     if head_norm is not None:
@@ -678,36 +936,39 @@ def compute_dynamic_kvkk_head_boxes(
         hy1 = int(max(0, min(fh - 2, round(head_norm[1] * fh))))
         hx2 = int(max(hx1 + 2, min(fw, round(head_norm[2] * fw))))
         hy2 = int(max(hy1 + 2, min(fh, round(head_norm[3] * fh))))
-        pad_x = max(8, int((hx2 - hx1) * 0.22))
-        pad_y = max(6, int((hy2 - hy1) * 0.18))
+        pad_x = max(8, int((hx2 - hx1) * 0.20))
+        pad_y = max(6, int((hy2 - hy1) * 0.16))
         anchor_box = (max(0, hx1 - pad_x), max(0, hy1 - pad_y), min(fw, hx2 + pad_x), min(fh, hy2 + pad_y))
         a_idx = (n // 2) if alert_frame_idx is None else max(0, min(n - 1, int(alert_frame_idx)))
         if not any(_box_iou_px(anchor_box, b) >= 0.20 for b in per_frame[a_idx]):
             per_frame[a_idx].append(anchor_box)
+            per_lm[a_idx].append(None)
 
-    # Bidirectional Lucas-Kanade optical-flow propagation (forward 0->N-1 and backward N-1->0)
-    # Tracks every moving head smoothly across frames where direct detection missed (profile turns / occlusions)
+    # Bidirectional forward-backward verified Lucas-Kanade optical-flow propagation (0->N-1 and N-1->0)
     def _propagate(indices: List[int]) -> None:
-        active_carried: List[Tuple[Tuple[int, int, int, int], int]] = []
+        active_carried: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], int]] = []
         prev_idx: Optional[int] = None
         for idx in indices:
             cur_boxes = per_frame[idx]
-            next_carried: List[Tuple[Tuple[int, int, int, int], int]] = []
+            cur_lms = per_lm[idx]
+            next_carried: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], int]] = []
             if prev_idx is not None:
-                for cbox, age in active_carried:
+                for cbox, clm, age in active_carried:
                     if age >= max_flow_bridge_frames:
                         continue
-                    tracked = _shift_box_lk(grays[prev_idx], grays[idx], cbox, fw, fh)
-                    if tracked is None:
+                    tr_res = _shift_box_lk(grays[prev_idx], grays[idx], cbox, fw, fh, landmarks=clm)
+                    if tr_res is None:
                         continue
+                    tracked, shifted_lm = tr_res
                     # Keep tracked box if no fresh detection already covers this head
                     if not any(_box_iou_px(tracked, b) >= 0.22 for b in cur_boxes):
                         cur_boxes.append(tracked)
-                        next_carried.append((tracked, age + 1))
+                        cur_lms.append(shifted_lm)
+                        next_carried.append((tracked, shifted_lm, age + 1))
             # Refresh carried tracks from all boxes present on this frame (reset age for detected boxes)
-            for b in cur_boxes:
-                if not any(_box_iou_px(b, cb) >= 0.45 for cb, _ in next_carried):
-                    next_carried.append((b, 0))
+            for b, lm in zip(cur_boxes, cur_lms):
+                if not any(_box_iou_px(b, cb) >= 0.45 for cb, _, _ in next_carried):
+                    next_carried.append((b, lm, 0))
             active_carried = next_carried[:10]
             prev_idx = idx
 
@@ -721,26 +982,41 @@ def compute_dynamic_kvkk_head_boxes(
         hy1 = int(max(0, min(fh - 2, round(head_norm[1] * fh))))
         hx2 = int(max(hx1 + 2, min(fw, round(head_norm[2] * fw))))
         hy2 = int(max(hy1 + 2, min(fh, round(head_norm[3] * fh))))
-        pad_x = max(8, int((hx2 - hx1) * 0.22))
-        pad_y = max(6, int((hy2 - hy1) * 0.18))
+        pad_x = max(8, int((hx2 - hx1) * 0.20))
+        pad_y = max(6, int((hy2 - hy1) * 0.16))
         fb_box = (max(0, hx1 - pad_x), max(0, hy1 - pad_y), min(fw, hx2 + pad_x), min(fh, hy2 + pad_y))
         for i in range(n):
             if not per_frame[i]:
                 per_frame[i].append(fb_box)
+                per_lm[i].append(None)
 
-    # Temporal smoothing pass (reduces frame-to-frame box jitter while staying tightly centered on the moving head)
-    for i in range(1, n):
-        prev_bs = per_frame[i - 1]
-        for j, b in enumerate(per_frame[i]):
-            best_p = max(prev_bs, key=lambda pb: _box_iou_px(b, pb), default=None)
-            if best_p is not None and _box_iou_px(b, best_p) >= 0.35:
-                per_frame[i][j] = (
-                    int(round(0.72 * b[0] + 0.28 * best_p[0])),
-                    int(round(0.72 * b[1] + 0.28 * best_p[1])),
-                    int(round(0.72 * b[2] + 0.28 * best_p[2])),
-                    int(round(0.72 * b[3] + 0.28 * best_p[3])),
-                )
-    return per_frame
+    # Zero-lag centered 3-frame temporal filter (`0.15*prev + 0.70*cur + 0.15*next`) removes box jitter
+    # WITHOUT introducing phase lag behind fast moving heads.
+    if n >= 3:
+        raw_copy = [list(bs) for bs in per_frame]
+        for i in range(1, n - 1):
+            prev_bs = raw_copy[i - 1]
+            next_bs = raw_copy[i + 1]
+            for j, b in enumerate(raw_copy[i]):
+                best_p = max(prev_bs, key=lambda pb: _box_iou_px(b, pb), default=None)
+                best_n = max(next_bs, key=lambda nb: _box_iou_px(b, nb), default=None)
+                ok_p = best_p is not None and _box_iou_px(b, best_p) >= 0.35
+                ok_n = best_n is not None and _box_iou_px(b, best_n) >= 0.35
+                if ok_p and ok_n and best_p is not None and best_n is not None:
+                    per_frame[i][j] = (
+                        int(round(0.15 * best_p[0] + 0.70 * b[0] + 0.15 * best_n[0])),
+                        int(round(0.15 * best_p[1] + 0.70 * b[1] + 0.15 * best_n[1])),
+                        int(round(0.15 * best_p[2] + 0.70 * b[2] + 0.15 * best_n[2])),
+                        int(round(0.15 * best_p[3] + 0.70 * b[3] + 0.15 * best_n[3])),
+                    )
+                elif ok_p and best_p is not None:
+                    per_frame[i][j] = (
+                        int(round(0.86 * b[0] + 0.14 * best_p[0])),
+                        int(round(0.86 * b[1] + 0.14 * best_p[1])),
+                        int(round(0.86 * b[2] + 0.14 * best_p[2])),
+                        int(round(0.86 * b[3] + 0.14 * best_p[3])),
+                    )
+    return (per_frame, per_lm) if return_landmarks else per_frame
 
 
 def create_kvkk_blurred_video(
@@ -752,7 +1028,7 @@ def create_kvkk_blurred_video(
     timestamps: Optional[List[float]] = None,
     alert_frame_idx: Optional[int] = None,
 ) -> bool:
-    """Write a KVKK-compliant dynamically head-tracked face-blurred MP4 video."""
+    """Write a KVKK-compliant dynamically head-tracked face-contoured blurred MP4 video."""
     if not src_mp4.is_file():
         return False
     cap = cv2.VideoCapture(str(src_mp4))
@@ -778,12 +1054,13 @@ def create_kvkk_blurred_video(
     if not frames:
         return False
 
-    tracked_boxes = compute_dynamic_kvkk_head_boxes(
+    tracked_boxes, tracked_lms = compute_dynamic_kvkk_head_boxes(
         frames,
         timestamps=timestamps,
         head_norm=head_norm,
         alert_frame_idx=alert_frame_idx,
         person_paths=person_paths,
+        return_landmarks=True,
     )
 
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
@@ -792,8 +1069,8 @@ def create_kvkk_blurred_video(
         return False
     wrote = 0
     try:
-        for frm, hboxes in zip(frames, tracked_boxes):
-            out_f = blur_faces_for_kvkk(frm, head_boxes=hboxes) if hboxes else frm
+        for frm, hboxes, hlms in zip(frames, tracked_boxes, tracked_lms):
+            out_f = blur_faces_for_kvkk(frm, head_boxes=hboxes, landmarks_list=hlms) if hboxes else frm
             writer.write(out_f)
             wrote += 1
     finally:

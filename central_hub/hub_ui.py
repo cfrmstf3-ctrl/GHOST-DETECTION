@@ -1,12 +1,14 @@
-"""Embedded Enterprise Dark-Mode Turkish Admin Dashboard HTML (v3.0) for Ghost Central Hub.
+"""Embedded Enterprise Dark-Mode Turkish Admin Dashboard HTML (v3.5) for Ghost Central Hub.
 
 Includes:
-  - 6-KPI glassmorphic command deck with live pulse & toast feedback
-  - Searchable/filterable Store Fleet with Bulk Actions & per-store Remote Control Modal
+  - 6-KPI glassmorphic command deck + Executive Fleet/Tier/Pool Summary Strip + Auto-Refresh & Keyboard Shortcuts
+  - Searchable/filterable Store Fleet with Bulk Actions, Live Diagnostics & per-store Remote Control Modal
+  - Enterprise License Manager: Full Edit & Expiry Extension Modal (+7/+15/+30/+90/+180/+365/Lifetime, Calendar Picker,
+    HWID Reset, Pinned Quota Toggle, Bulk Extend, Visual Expiry Progress Bars, WhatsApp Handover, CSV Export)
   - Encrypted Evidence Gallery with search/filter + pro Video Player (0.5x/1x/1.5x, frame step, download)
-  - License Manager with 1-click Copy Key, WhatsApp Handover Message, +30d/+365d Extend, CSV Export
   - Built-in offline ISO/IEC 18004 QR Code Generator for Per-License Isolated Telegram Chat / Group Pairing
-  - 7-Day VLM Analytics & TL Cost Projection + Searchable Audit Log
+  - 7-Day VLM Analytics, Global Pool Auto-Split & Live Cost/Margin Simulator
+  - Live PostgreSQL 17 MVCC Pool / SQLite Health Monitor, Encrypted Backup Status & Searchable Audit Log
 """
 
 ADMIN_DASHBOARD_HTML = r"""<!doctype html>
@@ -14,7 +16,7 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Ghost Central Hub — Yönetici Komuta Merkezi v3.0</title>
+<title>Ghost Central Hub — Yönetici Komuta Merkezi v3.5 Enterprise</title>
 <style>
   :root {
     --bg: #050914; --bg2: #0c1324; --card: #101a30; --card2: #14213d; --border: #233356;
@@ -137,6 +139,21 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
   .fa-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid rgba(35,51,86,0.45); font-size: 0.82rem; }
   .fa-row:last-child { border-bottom: none; }
   .health-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .summary-strip {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    background: rgba(16,26,48,0.72); border: 1px solid var(--border); border-radius: 13px;
+    padding: 10px 14px; margin-bottom: 16px; font-size: 0.8rem;
+  }
+  .strip-group { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .exp-bar { width: 88px; height: 6px; border-radius: 999px; background: #1e293b; overflow: hidden; margin-top: 4px; }
+  .exp-bar-in { height: 100%; border-radius: 999px; }
+  .quick-ext-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+  .chk { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+  .sim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-top: 10px; }
+  .sim-kpi { background: var(--bg2); border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; }
+  .sim-kpi .k { font-size: 0.7rem; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .sim-kpi .v { font-size: 1.25rem; font-weight: 900; margin-top: 3px; color: var(--cyan); }
+  .kbd { display: inline-block; padding: 1px 5px; font-size: 0.69rem; font-family: Consolas, monospace; background: #0b1326; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -157,12 +174,19 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
     <div class="brand">
       <div class="logo-dot">G</div>
       <div>
-        <h1>Ghost Central Hub <span class="pill pill-cyan">v3.0 Pro</span> <span class="live-dot" title="Canlı veri akışı"></span></h1>
+        <h1>Ghost Central Hub <span class="pill pill-cyan">v3.5 Enterprise</span> <span id="hdrDbPill" class="pill pill-ok">DB</span> <span class="live-dot" title="Canlı veri akışı"></span></h1>
         <small id="sysBanner">VDS Durumu yükleniyor...</small>
       </div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span id="lastSyncLbl" style="font-size:0.76rem;color:var(--muted);"></span>
+      <select id="autoRefSel" onchange="setAutoRefresh(this.value)" title="Otomatik yenileme süresi" style="width:auto;padding:6px 9px;font-size:0.77rem;">
+        <option value="15000" selected>⏱️ Oto: 15 sn</option>
+        <option value="30000">⏱️ Oto: 30 sn</option>
+        <option value="60000">⏱️ Oto: 60 sn</option>
+        <option value="0">⏸️ Oto: Kapalı</option>
+      </select>
+      <span style="font-size:0.72rem;color:var(--muted);" title="Kısayollar: / Ara, R Yenile, Esc Kapat"><span class="kbd">/</span> <span class="kbd">R</span> <span class="kbd">Esc</span></span>
       <button class="btn" onclick="refreshAll(true)">↻ Yenile</button>
       <button class="btn btn-red" onclick="doLogout()">Çıkış</button>
     </div>
@@ -175,6 +199,11 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
     <div class="kpi"><div class="lbl">Telegram QR Bağlantı</div><div class="val" id="kTg">0</div><div class="sub" id="kTgSub">Lisansa özel sohbet</div></div>
     <div class="kpi"><div class="lbl">Şifreli Kanıt Arşivi</div><div class="val" id="kEv">0</div><div class="sub" id="kEvSub">0 MB / 40 GB</div></div>
     <div class="kpi"><div class="lbl">VDS Sunucu Sağlığı</div><div class="val" id="kVds">—</div><div class="sub" id="kVdsSub">RAM &amp; Disk</div></div>
+  </div>
+
+  <div id="summaryStrip" class="summary-strip">
+    <div class="strip-group" id="stripTiers"><span class="pill pill-cyan">Paket dağılımı yükleniyor...</span></div>
+    <div class="strip-group" id="stripAlerts"></div>
   </div>
 
   <div class="tabs">
@@ -271,8 +300,12 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
 
     <div class="card">
       <h2>
-        <span>Kayıtlı Lisanslar — Tek Tıkla QR Bağlantı, Süre Uzatma &amp; Kontrol</span>
-        <span style="font-size:0.77rem;color:var(--muted);">Her lisans kendi izole Telegram sohbetine/grubuna bağlanır</span>
+        <span>Kayıtlı Lisanslar — Süre Uzatma, Tam Yönetim &amp; Telegram QR</span>
+        <div class="actions">
+          <button class="btn btn-sm btn-green" onclick="bulkExtendSelected(30)">⏱️ Seçililere +30g</button>
+          <button class="btn btn-sm btn-cyan" onclick="bulkExtendSelected(90)">⏱️ Seçililere +90g</button>
+          <button class="btn btn-sm btn-primary" onclick="bulkExtendAllActive(30)">🌐 Tüm Aktiflere +30g</button>
+        </div>
       </h2>
       <div class="toolbar">
         <input id="qLic" placeholder="Lisans ID, mağaza, e-posta veya HWID ara..." oninput="renderLicenses()" style="flex:1;min-width:220px;" />
@@ -280,13 +313,14 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
           <button class="active" onclick="setLicFilter('all',this)">Tümü</button>
           <button onclick="setLicFilter('active',this)">Aktif</button>
           <button onclick="setLicFilter('expiring',this)">Yakında Dolan</button>
+          <button onclick="setLicFilter('expired',this)">Süresi Dolan</button>
           <button onclick="setLicFilter('suspended',this)">Askıda</button>
           <button onclick="setLicFilter('revoked',this)">İptal</button>
         </div>
       </div>
       <table>
-        <thead><tr><th>ID / Paket / Anahtar</th><th>Mağaza &amp; İletişim</th><th>Durum</th><th>Bitiş</th><th>Telegram Sohbeti</th><th>Bugün VLM / Kota</th><th>İşlemler</th></tr></thead>
-        <tbody id="licTbody"><tr><td colspan="7" style="color:var(--muted);">Kayıtlı lisans yok.</td></tr></tbody>
+        <thead><tr><th style="width:28px;"><input type="checkbox" class="chk" id="licSelAll" onchange="toggleSelectAllLic(this.checked)" title="Tümünü seç"/></th><th>ID / Paket / Anahtar</th><th>Mağaza &amp; İletişim</th><th>Durum</th><th>Bitiş &amp; Kalan Süre</th><th>Telegram Sohbeti</th><th>Bugün VLM / Kota</th><th>İşlemler</th></tr></thead>
+        <tbody id="licTbody"><tr><td colspan="8" style="color:var(--muted);">Kayıtlı lisans yok.</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -334,11 +368,21 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
       <div id="poolMsg" class="msg"></div>
     </div>
     <div class="card">
+      <h2><span>🧮 Canlı Gemini API Kota &amp; Maliyet Simülatörü (gemini-3.1-flash-lite)</span><span class="pill pill-cyan">$0.25/1M in • $1.50/1M out</span></h2>
+      <div class="form-grid">
+        <div><label>Aktif Mağaza Sayısı</label><input id="simStores" type="number" value="10" min="1" max="5000" oninput="renderVlmSimulator()" /></div>
+        <div><label>Toplam Günlük API Havuzu (RPD)</label><input id="simPool" type="number" value="1500" min="100" max="500000" oninput="renderVlmSimulator()" /></div>
+        <div><label>Mağaza Başı Günlük Ort. Çağrı</label><input id="simAvg" type="number" value="45" min="1" max="1000" oninput="renderVlmSimulator()" /></div>
+        <div><label>USD/TL Kuru</label><input id="simUsd" type="number" value="38.5" step="0.5" min="1" max="200" oninput="renderVlmSimulator()" /></div>
+      </div>
+      <div id="simOut" class="sim-grid"></div>
+    </div>
+    <div class="card">
       <h2><span>Son 7 Günlük Gemini VLM Çağrı, Hırsızlık Onayı &amp; Maliyet Grafiği</span><span id="vlm7Summary" style="font-size:0.82rem;color:var(--cyan);"></span></h2>
       <div id="vlmChart" class="chart-wrap"></div>
     </div>
     <div class="card">
-      <h2><span>Bugünkü Kalıcı SQLite Gemini VLM Dağılımı</span><button class="btn btn-sm" onclick="exportVlmCsv()">⬇ VLM CSV</button></h2>
+      <h2><span>Bugünkü Kalıcı Gemini VLM Dağılımı</span><button class="btn btn-sm" onclick="exportVlmCsv()">⬇ VLM CSV</button></h2>
       <table>
         <thead><tr><th>Kimlik</th><th>Paket</th><th>Mağaza</th><th>Çağrı</th><th>Hırsızlık Onayı</th><th>Elenen (Normal)</th><th>Stage-2 Pro</th><th>Tahmini Maliyet</th><th>Son Çağrı</th></tr></thead>
         <tbody id="vlmTbody"><tr><td colspan="9" style="color:var(--muted);">Bugün henüz VLM çağrısı yok.</td></tr></tbody>
@@ -380,12 +424,16 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
     </div>
     <div class="card">
       <h2>
-        <span>💾 Otomatik Şifreli VDS Yedeği &amp; Alan Adı HTTPS (Let's Encrypt)</span>
+        <span>💾 Veritabanı Motoru (PostgreSQL 17 / SQLite), Şifreli Yedek &amp; HTTPS</span>
         <button class="btn btn-sm btn-green" onclick="runHubBackupNow()">💾 Şimdi Şifreli Yedek Al</button>
       </h2>
       <div class="pilot-grid" style="margin-bottom:0;">
         <div class="metric-box">
-          <h3><span>Son Doğrulanmış SQLite Yedeği</span><span id="bkBadge" class="pill pill-cyan">Kontrol ediliyor</span></h3>
+          <h3><span id="dbEngineTitle">Veritabanı Sağlığı</span><span id="dbEngineBadge" class="pill pill-ok">Kontrol ediliyor</span></h3>
+          <div id="dbHealthInfo" style="font-size:0.81rem;color:var(--muted);line-height:1.6;">Yükleniyor...</div>
+        </div>
+        <div class="metric-box">
+          <h3><span>Son Doğrulanmış Şifreli Yedek</span><span id="bkBadge" class="pill pill-cyan">Kontrol ediliyor</span></h3>
           <div id="bkInfo" style="font-size:0.81rem;color:var(--muted);line-height:1.55;">Yükleniyor...</div>
         </div>
         <div class="metric-box">
@@ -514,6 +562,91 @@ ADMIN_DASHBOARD_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- Per-License Full Edit & Expiry Extension Modal -->
+<div id="licEditModal" class="modal" onclick="if(event.target===this) closeLicModal()">
+  <div class="modal-inner" style="max-width:680px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+      <div>
+        <strong id="leTitle" style="font-size:1.06rem;">🔑 Lisans Yönetimi &amp; Süre Uzatma</strong>
+        <div id="leSub" style="font-size:0.78rem;color:var(--muted);margin-top:2px;"></div>
+      </div>
+      <button class="btn btn-sm" onclick="closeLicModal()">✕ Kapat</button>
+    </div>
+
+    <div class="metric-box" style="margin-bottom:12px;">
+      <h3><span>⏱️ Hızlı Süre Uzatma (Tek Tıkla)</span><span id="leExpPreview" class="pill pill-ok">—</span></h3>
+      <div class="quick-ext-row">
+        <button class="btn btn-sm btn-green" type="button" onclick="quickAddLicDays(7)">+7 Gün</button>
+        <button class="btn btn-sm btn-green" type="button" onclick="quickAddLicDays(15)">+15 Gün</button>
+        <button class="btn btn-sm btn-green" type="button" onclick="quickAddLicDays(30)">+30 Gün (1 Ay)</button>
+        <button class="btn btn-sm btn-cyan" type="button" onclick="quickAddLicDays(90)">+90 Gün (3 Ay)</button>
+        <button class="btn btn-sm btn-cyan" type="button" onclick="quickAddLicDays(180)">+180 Gün (6 Ay)</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="quickAddLicDays(365)">+365 Gün (1 Yıl)</button>
+        <button class="btn btn-sm btn-amber" type="button" onclick="setLicLifetime()">∞ Ömür Boyu</button>
+      </div>
+      <div class="form-grid" style="margin-bottom:0;">
+        <div>
+          <label for="leExpDate">Tam Bitiş Tarihi (Takvimden Seç)</label>
+          <input id="leExpDate" type="date" oninput="onLicDatePicked()" />
+        </div>
+        <div>
+          <label for="leStatus">Lisans Durumu</label>
+          <select id="leStatus">
+            <option value="active">✅ Aktif</option>
+            <option value="suspended">⏸️ Askıda (Geçici Durdur)</option>
+            <option value="revoked">🚫 İptal Edildi</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <div><label for="leStore">Mağaza / İşletme Adı</label><input id="leStore" /></div>
+      <div><label for="leEmail">E-posta</label><input id="leEmail" /></div>
+      <div><label for="leTier">Paket (Tier)</label>
+        <select id="leTier" onchange="onLeTierChange()">
+          <option value="TRL">TRL (Deneme)</option>
+          <option value="STD">STD (4 Kam)</option>
+          <option value="PRO">PRO (8 Kam)</option>
+          <option value="ENT">ENT (32 Kam)</option>
+          <option value="LFT">LFT (Ömür Boyu)</option>
+        </select>
+      </div>
+      <div><label for="leCams">Maks. Kamera</label><input id="leCams" type="number" min="1" max="256" /></div>
+      <div><label for="leQuota">Günlük Gemini VLM Kotası</label><input id="leQuota" type="number" min="0" max="500000" /></div>
+      <div>
+        <label for="leHwid">HWID Kilidi <button type="button" class="btn btn-sm" style="padding:1px 6px;margin-left:6px;font-size:0.68rem;" onclick="document.getElementById('leHwid').value='';toast('HWID temizlendi — kaydetmeye basın')">🔓 Sıfırla</button></label>
+        <input id="leHwid" placeholder="Boş = tüm bilgisayarlar" />
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;padding:8px 11px;background:var(--bg2);border:1px solid var(--border);border-radius:9px;">
+      <input type="checkbox" id="lePinned" class="chk" />
+      <label for="lePinned" style="margin:0;cursor:pointer;font-size:0.81rem;color:var(--text);"><strong>Sabit Kota (Pinned):</strong> Bu lisans otomatik Gemini havuz bölüştürmesinden muaf tutulsun ve yukarıdaki özel kotayı kullansın.</label>
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <label for="leReason">Askı / İptal Sebebi (İsteğe Bağlı)</label>
+      <input id="leReason" placeholder="Örn: Ödeme bekleniyor / İade edildi" />
+    </div>
+
+    <div id="leKeyBox" style="display:none;margin-bottom:12px;background:#070d1b;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:0.74rem;word-break:break-all;" class="mono"></div>
+    <div id="leMsg" class="msg" style="margin-bottom:10px;"></div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="actions">
+        <button class="btn btn-sm btn-cyan" type="button" onclick="if(STATE.editLicId){closeLicModal();openQrModal(STATE.editLicId);}">📱 Telegram QR</button>
+        <button class="btn btn-sm btn-green" type="button" onclick="if(STATE.editLicId) copyHandover(STATE.editLicId)">💬 WhatsApp Teslim</button>
+        <button class="btn btn-sm btn-red" type="button" onclick="deleteLicFromModal()">🗑️ Lisansı Sil</button>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" onclick="closeLicModal()">Vazgeç</button>
+        <button class="btn btn-primary" type="button" onclick="saveLicModal()">💾 Değişiklikleri Kaydet</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Per-License Telegram QR Modal -->
 <div id="qrModal" class="modal" onclick="if(event.target===this) closeQrModal()">
   <div class="modal-inner" style="max-width:540px;text-align:center;">
@@ -594,7 +727,7 @@ const fmtAge = sec => sec < 60 ? `${Math.round(sec)} sn önce` : sec < 3600 ? `$
 const fmtYmd = y => (y && y.length === 8) ? (y === '20991231' ? 'Süresiz' : `${y.slice(6,8)}.${y.slice(4,6)}.${y.slice(0,4)}`) : (y || '—');
 const daysUntilYmd = y => { if (!y || y.length !== 8 || y === '20991231') return 9999; const dt = new Date(`${y.slice(0,4)}-${y.slice(4,6)}-${y.slice(6,8)}T23:59:59Z`); return Math.ceil((dt - Date.now()) / 86400000); };
 
-const STATE = { data: null, fleetFilter: 'all', licFilter: 'all', activeStore: null, pilotStoreId: null, logsStoreId: null, logsData: null, logFilter: 'all', qrData: null, qrMode: 'group', qrTimer: null };
+const STATE = { data: null, fleetFilter: 'all', licFilter: 'all', selectedLics: new Set(), editLicId: null, editLicLifetime: false, activeStore: null, pilotStoreId: null, logsStoreId: null, logsData: null, logFilter: 'all', qrData: null, qrMode: 'group', qrTimer: null, refTimer: null };
 
 function toast(msg) {
   const t = document.getElementById('toast');
@@ -715,13 +848,24 @@ function setLicFilter(mode, btn) {
   document.querySelectorAll('#licSeg button').forEach(b => b.classList.toggle('active', b === btn));
   renderLicenses();
 }
+function toggleSelectLic(licId, checked) {
+  if (checked) STATE.selectedLics.add(licId);
+  else STATE.selectedLics.delete(licId);
+}
+function toggleSelectAllLic(checked) {
+  document.querySelectorAll('.lic-row-chk').forEach(el => {
+    el.checked = checked;
+    toggleSelectLic(el.dataset.lid, checked);
+  });
+}
 function renderLicenses() {
   const lics = (STATE.data?.licenses || []).filter(l => {
     const dl = daysUntilYmd(l.expires_ymd);
     if (STATE.licFilter === 'active' && l.status !== 'active') return false;
     if (STATE.licFilter === 'suspended' && l.status !== 'suspended') return false;
     if (STATE.licFilter === 'revoked' && l.status !== 'revoked') return false;
-    if (STATE.licFilter === 'expiring' && !(l.status === 'active' && dl <= 14)) return false;
+    if (STATE.licFilter === 'expiring' && !(l.status === 'active' && dl > 0 && dl <= 14)) return false;
+    if (STATE.licFilter === 'expired' && !(dl <= 0)) return false;
     const q = (document.getElementById('qLic').value || '').trim().toLowerCase();
     if (!q) return true;
     return [l.license_id, l.store_name, l.email, l.hwid, l.tier].some(v => String(v || '').toLowerCase().includes(q));
@@ -734,32 +878,41 @@ function renderLicenses() {
     const stCls = l.status === 'active' ? 'pill-ok' : l.status === 'suspended' ? 'pill-warn' : 'pill-off';
     const stTxt = l.status === 'active' ? 'Aktif' : l.status === 'suspended' ? 'Askıda' : 'İptal';
     const dl = daysUntilYmd(l.expires_ymd);
-    const expWarn = (l.status === 'active' && dl <= 14) ? `<div style="font-size:0.71rem;color:#fcd34d;">⏳ ${dl <= 0 ? 'Süresi doldu' : dl + ' gün kaldı'}</div>` : '';
+    const isLife = l.expires_ymd === '20991231';
+    const expPct = isLife ? 100 : Math.max(0, Math.min(100, Math.round((dl / 365) * 100)));
+    const expCol = isLife ? '#38bdf8' : dl <= 0 ? '#ef4444' : dl <= 7 ? '#ef4444' : dl <= 30 ? '#f59e0b' : '#10b981';
+    const expPill = isLife
+      ? `<span class="pill pill-cyan" style="font-size:0.68rem;">∞ Süresiz</span>`
+      : dl <= 0
+        ? `<span class="pill pill-off" style="font-size:0.68rem;">Süresi Doldu (${Math.abs(dl)}g)</span>`
+        : dl <= 14
+          ? `<span class="pill pill-warn" style="font-size:0.68rem;">⏳ ${dl} gün kaldı</span>`
+          : `<span style="font-size:0.71rem;color:#6ee7b7;">${dl} gün kaldı</span>`;
     const tgPaired = Boolean(l.telegram_chat_id);
     const tgCell = tgPaired
       ? `<span class="pill pill-ok">✓ ${esc(l.telegram_chat_title || l.telegram_chat_id)}</span>`
       : `<span class="pill pill-warn">Bağlı değil</span>`;
+    const chk = STATE.selectedLics.has(l.license_id) ? 'checked' : '';
     return `<tr>
-      <td><strong class="mono">${esc(l.license_id)}</strong> <span class="pill pill-cyan">${esc(l.tier)}</span>
+      <td><input type="checkbox" class="chk lic-row-chk" data-lid="${esc(l.license_id)}" ${chk} onchange="toggleSelectLic(${js(l.license_id)},this.checked)"/></td>
+      <td><strong class="mono">${esc(l.license_id)}</strong> <span class="pill pill-cyan">${esc(l.tier)} • ${l.max_cameras || 8}k</span>
           ${l.license_key ? `<div class="mono" style="color:#6ee7b7;font-size:0.71rem;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(l.license_key)}">${esc(l.license_key)}</div>` : ''}
-          <div class="mono" style="color:var(--muted);font-size:0.7rem;">HWID: ${esc(l.hwid || '*')}</div></td>
+          <div class="mono" style="color:var(--muted);font-size:0.7rem;">HWID: ${esc(l.hwid || '* (Serbest)')}</div></td>
       <td><strong>${esc(l.store_name || '—')}</strong><div style="font-size:0.74rem;color:var(--muted);">${esc(l.email || '')}</div></td>
       <td><span class="pill ${stCls}">${stTxt}</span>${l.revoke_reason ? `<div style="font-size:0.71rem;color:#fca5a5;">${esc(l.revoke_reason)}</div>` : ''}</td>
-      <td class="mono">${esc(fmtYmd(l.expires_ymd))}${expWarn}</td>
+      <td class="mono"><div>${esc(fmtYmd(l.expires_ymd))}</div>${expPill}<div class="exp-bar"><div class="exp-bar-in" style="width:${Math.max(4,expPct)}%;background:${expCol};"></div></div></td>
       <td>${tgCell}</td>
       <td><span class="bar-bg"><span class="bar-fill ${pct>=85?'high':''}" style="width:${pct}%"></span></span><span class="mono">${l.vlm_used_today||0}/${effLim}</span>${qTag}</td>
       <td><div class="actions">
+        <button class="btn btn-sm btn-primary" onclick="openLicModal(${js(l.license_id)})">✏️ Yönet / Süre</button>
+        <button class="btn btn-sm btn-green" onclick="quickExtendLic(${js(l.license_id)},30)">+30g</button>
+        <button class="btn btn-sm btn-green" onclick="quickExtendLic(${js(l.license_id)},365)">+1 Yıl</button>
         <button class="btn btn-sm btn-cyan" onclick="openQrModal(${js(l.license_id)})">📱 QR</button>
-        ${l.license_key ? `<button class="btn btn-sm" onclick="copyStr(${js(l.license_key)},'Anahtar kopyalandı')">📋</button>` : ''}
-        <button class="btn btn-sm btn-green" onclick="copyHandover(${js(l.license_id)})">💬 Teslim</button>
-        <button class="btn btn-sm btn-green" onclick="extendLic(${js(l.license_id)},30)">+30g</button>
-        <button class="btn btn-sm" onclick="editQuota(${js(l.license_id)},${l.daily_vlm_limit})">Kota</button>
-        ${l.status !== 'active' ? `<button class="btn btn-sm btn-green" onclick="setLicStatus(${js(l.license_id)},'active')">Aktif Et</button>` : ''}
-        ${l.status !== 'suspended' ? `<button class="btn btn-sm btn-amber" onclick="setLicStatus(${js(l.license_id)},'suspended')">Askı</button>` : ''}
-        ${l.status !== 'revoked' ? `<button class="btn btn-sm btn-red" onclick="setLicStatus(${js(l.license_id)},'revoked')">İptal</button>` : ''}
+        ${l.license_key ? `<button class="btn btn-sm" onclick="copyStr(${js(l.license_key)},'Anahtar kopyalandı')" title="Anahtarı Kopyala">📋</button>` : ''}
+        <button class="btn btn-sm" onclick="copyHandover(${js(l.license_id)})" title="WhatsApp Teslim Mesajı">💬</button>
       </div></td>
     </tr>`;
-  }).join('') : '<tr><td colspan="7" style="color:var(--muted);">Eşleşen lisans bulunamadı.</td></tr>';
+  }).join('') : '<tr><td colspan="8" style="color:var(--muted);">Eşleşen lisans bulunamadı.</td></tr>';
 }
 
 function renderEvidence() {
@@ -848,6 +1001,27 @@ async function refreshAll(manual = false) {
     const dbLbl = db.engine === 'postgresql'
       ? `🐘 PostgreSQL ${db.version || '17'} (Havuz: ${db.pool_in_use || 0}/${db.pool_max || 24}, ${db.db_size_mb || 0} MB)`
       : `SQLite WAL (${db.db_size_mb || 0} MB)`;
+    const hdrDb = document.getElementById('hdrDbPill');
+    if (hdrDb) {
+      hdrDb.className = db.engine === 'postgresql' ? 'pill pill-ok' : 'pill pill-cyan';
+      hdrDb.textContent = db.engine === 'postgresql' ? `🐘 PG ${db.version || '17'} MVCC` : `SQLite WAL`;
+    }
+    const dbTitle = document.getElementById('dbEngineTitle');
+    const dbBadge = document.getElementById('dbEngineBadge');
+    const dbInfo = document.getElementById('dbHealthInfo');
+    if (dbInfo) {
+      const r = db.rows || {};
+      if (dbTitle) dbTitle.textContent = db.engine === 'postgresql' ? `🐘 PostgreSQL ${db.version || '17'} MVCC` : `SQLite ${db.version || ''} WAL`;
+      if (dbBadge) {
+        dbBadge.className = 'pill pill-ok';
+        dbBadge.textContent = db.engine === 'postgresql' ? `Havuz ${db.pool_in_use || 0}/${db.pool_max || 24}` : 'Tek Dosya WAL';
+      }
+      dbInfo.innerHTML =
+        `Boyut: <strong>${db.db_size_mb || 0} MB</strong> • Sürücü: <code>${esc(db.driver || db.mode || 'std')}</code><br/>`
+        + `Mağaza: <strong>${r.stores ?? 0}</strong> • Lisans: <strong>${r.licenses ?? 0}</strong> • VLM: <strong>${r.vlm_usage ?? 0}</strong><br/>`
+        + `Kanıt: <strong>${r.evidence_clips ?? 0}</strong> • Komut: <strong>${r.store_commands ?? 0}</strong> • Denetim: <strong>${r.audit_log ?? 0}</strong>`;
+    }
+    renderSummaryStrip(stores, lics, data.vlm_pool || {}, db);
     document.getElementById('kVds').textContent = `RAM %${sys.ram_pct ?? '—'}`;
     document.getElementById('kVdsSub').textContent = `Boş Disk: ${sys.disk_free_gb ?? '—'} GB • ${db.engine === 'postgresql' ? 'PG17 MVCC' : 'SQLite WAL'} • Load: ${sys.load_1m ?? '—'}`;
     document.getElementById('sysBanner').textContent =
@@ -899,6 +1073,7 @@ async function refreshAll(manual = false) {
     renderLicenses();
     renderEvidence();
     renderChart(data.vlm_7d || []);
+    renderVlmSimulator();
     const vp = data.vlm_pool || {};
     const pBadge = document.getElementById('poolBadge');
     const pBox = document.getElementById('poolStatsBox');
@@ -1088,30 +1263,204 @@ async function copyHandover(licId) {
   ].filter(Boolean).join('\n');
   copyStr(txt, 'Müşteri teslim mesajı kopyalandı');
 }
-async function extendLic(licId, days) {
-  const v = prompt(`${licId} lisansına kaç gün eklensin?`, String(days));
-  if (v === null) return;
-  const n = parseInt(v, 10);
-  if (!Number.isFinite(n) || n < 1) return;
-  const { ok, data } = await api('/admin/api/license/extend', { method: 'POST', body: JSON.stringify({ license_id: licId, days: n }) });
-  toast(ok ? `✓ Yeni bitiş: ${fmtYmd(data.license?.expires_ymd)}` : 'Uzatılamadı');
+/* Executive Summary Strip + VLM Cost Simulator + Full License Edit Modal */
+function renderSummaryStrip(stores, lics, vp, db) {
+  const tierCounts = {};
+  let expSoon = 0, expired = 0;
+  for (const l of lics) {
+    if (l.status === 'active') tierCounts[l.tier] = (tierCounts[l.tier] || 0) + 1;
+    const dl = daysUntilYmd(l.expires_ymd);
+    if (l.status === 'active' && dl > 0 && dl <= 14) expSoon++;
+    else if (dl <= 0) expired++;
+  }
+  const tHtml = Object.keys(tierCounts).length
+    ? Object.entries(tierCounts).sort().map(([k, v]) => `<span class="pill pill-cyan">${esc(k)}: <strong>${v}</strong></span>`).join('')
+    : '<span class="pill pill-warn">Aktif paket yok</span>';
+  const poolHtml = vp.enabled
+    ? `<span class="pill pill-ok">⚖️ Gemini Havuz: ${vp.used_today || 0}/${vp.global_limit} (Oto Pay: ${vp.per_auto_license || 0}/gün)</span>`
+    : `<span class="pill pill-cyan">⚖️ Gemini: Sabit Kota Modu</span>`;
+  document.getElementById('stripTiers').innerHTML = `<span style="color:var(--muted);font-weight:700;">Paketler:</span> ${tHtml} ${poolHtml}`;
+  const alerts = [];
+  if (expired > 0) alerts.push(`<button class="btn btn-sm btn-red" onclick="jumpLicFilter('expired')">⚠️ ${expired} Süresi Dolmuş</button>`);
+  if (expSoon > 0) alerts.push(`<button class="btn btn-sm btn-amber" onclick="jumpLicFilter('expiring')">⏳ ${expSoon} Yakında Doluyor</button>`);
+  const off = stores.filter(s => !s.online).length;
+  if (off > 0) alerts.push(`<span class="pill pill-off">📡 ${off} Çevrimdışı Mağaza</span>`);
+  if (!alerts.length) alerts.push(`<span class="pill pill-ok">✓ Tüm lisanslar &amp; filo sağlıklı</span>`);
+  document.getElementById('stripAlerts').innerHTML = alerts.join('');
+}
+function jumpLicFilter(mode) {
+  const tabBtn = document.querySelectorAll('.tab')[2];
+  showTab('licenses', tabBtn);
+  const segBtns = [...document.querySelectorAll('#licSeg button')];
+  const map = { all: 0, active: 1, expiring: 2, expired: 3, suspended: 4, revoked: 5 };
+  const btn = segBtns[map[mode] ?? 0];
+  setLicFilter(mode, btn);
+}
+function renderVlmSimulator() {
+  const out = document.getElementById('simOut');
+  if (!out) return;
+  const stores = Math.max(1, Number(document.getElementById('simStores')?.value || 10));
+  const pool = Math.max(1, Number(document.getElementById('simPool')?.value || 1500));
+  const avg = Math.max(1, Number(document.getElementById('simAvg')?.value || 45));
+  const usdTl = Math.max(1, Number(document.getElementById('simUsd')?.value || 38.5));
+  const perStoreShare = Math.floor(pool / stores);
+  const dailyUsed = Math.min(pool, stores * avg);
+  const monthlyCalls = dailyUsed * 30;
+  // gemini-3.1-flash-lite paid rate: ~$0.25/1M input + $1.50/1M output -> avg 6-8 frames ≈ $0.0015 / check
+  const costPerCallUsd = 0.0015;
+  const monthlyUsd = monthlyCalls * costPerCallUsd;
+  const monthlyTl = monthlyUsd * usdTl;
+  const perStoreTl = monthlyTl / stores;
+  const overload = (stores * avg) > pool;
+  out.innerHTML = `
+    <div class="sim-kpi"><div class="k">Mağaza Başı Günlük Pay</div><div class="v">${perStoreShare} çağrı</div><div style="font-size:0.73rem;color:${overload?'#fca5a5':'#6ee7b7'};">${overload ? '⚠️ Havuzu artır veya filtre sıkılaştır' : '✓ Havuz yeterli'}</div></div>
+    <div class="sim-kpi"><div class="k">Aylık Toplam Çağrı</div><div class="v">${monthlyCalls.toLocaleString('tr-TR')}</div><div style="font-size:0.73rem;color:var(--muted);">Günlük: ${dailyUsed.toLocaleString('tr-TR')} / ${pool}</div></div>
+    <div class="sim-kpi"><div class="k">Tahmini Aylık Gemini Maliyeti</div><div class="v">₺${Math.round(monthlyTl).toLocaleString('tr-TR')}</div><div style="font-size:0.73rem;color:var(--muted);">~$${monthlyUsd.toFixed(2)} USD (₺${(costPerCallUsd*usdTl).toFixed(3)}/çağrı)</div></div>
+    <div class="sim-kpi"><div class="k">Mağaza Başı Aylık Maliyet</div><div class="v" style="color:#6ee7b7;">₺${perStoreTl.toFixed(1)}</div><div style="font-size:0.73rem;color:var(--muted);">Ücretsiz katmanda: ₺0</div></div>`;
+}
+
+function ymdToIso(ymd) {
+  if (!ymd || ymd.length !== 8 || ymd === '20991231') return '';
+  return `${ymd.slice(0,4)}-${ymd.slice(4,6)}-${ymd.slice(6,8)}`;
+}
+function isoToYmd(iso) { return String(iso || '').replace(/[^0-9]/g, '').slice(0, 8); }
+function updateLicExpPreview() {
+  const pill = document.getElementById('leExpPreview');
+  if (!pill) return;
+  if (STATE.editLicLifetime) {
+    pill.className = 'pill pill-cyan';
+    pill.textContent = '∞ Ömür Boyu (2099)';
+    return;
+  }
+  const ymd = isoToYmd(document.getElementById('leExpDate').value);
+  if (ymd.length !== 8) { pill.className = 'pill pill-warn'; pill.textContent = 'Tarih seçin'; return; }
+  const dl = daysUntilYmd(ymd);
+  pill.className = dl <= 0 ? 'pill pill-off' : dl <= 14 ? 'pill pill-warn' : 'pill pill-ok';
+  pill.textContent = dl <= 0 ? `${fmtYmd(ymd)} (Dolmuş)` : `${fmtYmd(ymd)} (${dl} gün)`;
+}
+function onLicDatePicked() { STATE.editLicLifetime = false; updateLicExpPreview(); }
+function onLeTierChange() {
+  const m = { TRL: 4, STD: 4, PRO: 8, ENT: 32, LFT: 16 };
+  const t = document.getElementById('leTier').value;
+  if (m[t]) document.getElementById('leCams').value = m[t];
+  if (t === 'LFT') setLicLifetime();
+}
+function quickAddLicDays(addDays) {
+  STATE.editLicLifetime = false;
+  const curYmd = isoToYmd(document.getElementById('leExpDate').value);
+  let base = new Date();
+  if (curYmd.length === 8 && curYmd !== '20991231') {
+    const parsed = new Date(`${curYmd.slice(0,4)}-${curYmd.slice(4,6)}-${curYmd.slice(6,8)}T12:00:00Z`);
+    if (!isNaN(parsed.getTime()) && parsed > base) base = parsed;
+  }
+  base.setUTCDate(base.getUTCDate() + Number(addDays));
+  document.getElementById('leExpDate').value = base.toISOString().slice(0, 10);
+  document.getElementById('leStatus').value = 'active';
+  updateLicExpPreview();
+  toast(`⏱️ +${addDays} gün eklendi — Kaydet'e basın`);
+}
+function setLicLifetime() {
+  STATE.editLicLifetime = true;
+  document.getElementById('leExpDate').value = '';
+  document.getElementById('leStatus').value = 'active';
+  updateLicExpPreview();
+  toast('∞ Ömür boyu seçildi — Kaydet\'e basın');
+}
+function openLicModal(licId) {
+  const l = (STATE.data?.licenses || []).find(x => x.license_id === licId);
+  if (!l) return;
+  STATE.editLicId = l.license_id;
+  STATE.editLicLifetime = l.expires_ymd === '20991231';
+  document.getElementById('leTitle').textContent = `🔑 ${l.license_id} — ${l.store_name || 'Mağaza'}`;
+  document.getElementById('leSub').textContent = `Oluşturma: ${fmtTime(l.created_at)} • Son Güncelleme: ${fmtTime(l.updated_at)} • Bugün VLM: ${l.vlm_used_today || 0}`;
+  document.getElementById('leStore').value = l.store_name || '';
+  document.getElementById('leEmail').value = l.email || '';
+  document.getElementById('leTier').value = l.tier || 'PRO';
+  document.getElementById('leCams').value = l.max_cameras || 8;
+  document.getElementById('leQuota').value = l.daily_vlm_limit ?? 250;
+  document.getElementById('leHwid').value = l.hwid || '';
+  document.getElementById('leStatus').value = l.status || 'active';
+  document.getElementById('leReason').value = l.revoke_reason || '';
+  document.getElementById('leExpDate').value = ymdToIso(l.expires_ymd);
+  const pinnedIds = STATE.data?.vlm_pool?.pinned_ids || [];
+  document.getElementById('lePinned').checked = pinnedIds.includes(l.license_id) || l.quota_mode === 'pinned';
+  const kBox = document.getElementById('leKeyBox');
+  if (l.license_key) {
+    kBox.style.display = 'block';
+    kBox.innerHTML = `<span style="color:var(--muted);">Anahtar:</span> <span style="color:#6ee7b7;">${esc(l.license_key)}</span>`;
+  } else {
+    kBox.style.display = 'none';
+  }
+  const msg = document.getElementById('leMsg');
+  msg.className = 'msg';
+  updateLicExpPreview();
+  document.getElementById('licEditModal').classList.add('open');
+}
+function closeLicModal() { document.getElementById('licEditModal').classList.remove('open'); }
+async function saveLicModal() {
+  if (!STATE.editLicId) return;
+  const msg = document.getElementById('leMsg');
+  msg.className = 'msg';
+  const expYmd = STATE.editLicLifetime ? '20991231' : isoToYmd(document.getElementById('leExpDate').value);
+  if (expYmd.length !== 8) {
+    msg.className = 'msg err'; msg.textContent = 'Geçerli bir bitiş tarihi seçin veya Ömür Boyu\'na basın.'; return;
+  }
+  const payload = {
+    license_id: STATE.editLicId,
+    store_name: document.getElementById('leStore').value.trim(),
+    email: document.getElementById('leEmail').value.trim(),
+    tier: document.getElementById('leTier').value,
+    max_cameras: Number(document.getElementById('leCams').value || 8),
+    daily_vlm_limit: Number(document.getElementById('leQuota').value || 0),
+    hwid: document.getElementById('leHwid').value.trim(),
+    status: document.getElementById('leStatus').value,
+    revoke_reason: document.getElementById('leReason').value.trim(),
+    expires_ymd: expYmd,
+    pinned: document.getElementById('lePinned').checked,
+  };
+  const { ok, data } = await api('/admin/api/license/update', { method: 'POST', body: JSON.stringify(payload) });
+  if (!ok || !data.ok) { msg.className = 'msg err'; msg.textContent = data.error || 'Güncellenemedi.'; return; }
+  toast(`✅ ${STATE.editLicId} güncellendi • Yeni bitiş: ${fmtYmd(data.license?.expires_ymd)}`);
+  closeLicModal();
   refreshAll();
 }
+async function deleteLicFromModal() {
+  if (!STATE.editLicId) return;
+  if (!confirm(`${STATE.editLicId} lisansı kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`)) return;
+  const { ok, data } = await api('/admin/api/license/delete', { method: 'POST', body: JSON.stringify({ license_id: STATE.editLicId }) });
+  if (!ok || !data.ok) { toast(data.error || 'Silinemedi'); return; }
+  STATE.selectedLics.delete(STATE.editLicId);
+  toast(`🗑️ ${STATE.editLicId} silindi`);
+  closeLicModal();
+  refreshAll();
+}
+async function quickExtendLic(licId, days) {
+  const { ok, data } = await api('/admin/api/license/extend', { method: 'POST', body: JSON.stringify({ license_id: licId, days }) });
+  toast(ok ? `✓ ${licId} +${days}g uzatıldı -> ${fmtYmd(data.license?.expires_ymd)}` : 'Uzatılamadı');
+  refreshAll();
+}
+async function bulkExtendSelected(days) {
+  const ids = [...STATE.selectedLics];
+  if (!ids.length) { toast('Önce tablodan en az 1 lisans seçin.'); return; }
+  if (!confirm(`Seçili ${ids.length} lisansın süresi +${days} gün uzatılsın mı?`)) return;
+  const { ok, data } = await api('/admin/api/license/bulk-extend', { method: 'POST', body: JSON.stringify({ days, license_ids: ids }) });
+  toast(ok ? `✅ ${data.extended_count} lisans +${days}g uzatıldı!` : (data.error || 'Hata'));
+  refreshAll();
+}
+async function bulkExtendAllActive(days) {
+  if (!confirm(`Süresiz olmayan TÜM aktif lisansların süresi +${days} gün uzatılsın mı?`)) return;
+  const { ok, data } = await api('/admin/api/license/bulk-extend', { method: 'POST', body: JSON.stringify({ days }) });
+  toast(ok ? `✅ ${data.extended_count} aktif lisans +${days}g uzatıldı!` : (data.error || 'Hata'));
+  refreshAll();
+}
+async function extendLic(licId, days) { openLicModal(licId); }
 async function setLicStatus(licId, status) {
   let reason = status !== 'active' ? (prompt(`${licId} için sebep (isteğe bağlı):`, '') ?? '') : '';
   await api('/admin/api/license/status', { method: 'POST', body: JSON.stringify({ license_id: licId, status, reason }) });
   toast(`✓ ${licId} -> ${status}`);
   refreshAll();
 }
-async function editQuota(licId, current) {
-  const v = prompt(`${licId} için yeni günlük Gemini VLM kotası:`, String(current));
-  if (v === null) return;
-  const n = parseInt(v, 10);
-  if (!Number.isFinite(n) || n < 0) return;
-  await api('/admin/api/license/quota', { method: 'POST', body: JSON.stringify({ license_id: licId, daily_vlm_limit: n }) });
-  toast(`✓ Kota güncellendi: ${n}`);
-  refreshAll();
-}
+async function editQuota(licId, current) { openLicModal(licId); }
 async function saveVlmPool() {
   const msg = document.getElementById('poolMsg');
   msg.className = 'msg';
@@ -1592,8 +1941,28 @@ async function runHubBackupNow() {
   refreshAll();
 }
 
+function setAutoRefresh(ms) {
+  clearInterval(STATE.refTimer);
+  const v = Number(ms || 0);
+  if (v > 0) STATE.refTimer = setInterval(() => { if (document.getElementById('appView').style.display !== 'none') refreshAll(); }, v);
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeVideo(); closeStoreModal(); closeLogsModal(); closePilotModal(); closeQrModal(); closeLicModal();
+    return;
+  }
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (e.key === '/') {
+    const active = document.querySelector('.panel.active input[id^="q"]');
+    if (active) { e.preventDefault(); active.focus(); }
+  } else if (e.key === 'r' || e.key === 'R') {
+    if (document.getElementById('appView').style.display !== 'none') refreshAll(true);
+  }
+});
+
 refreshAll();
-setInterval(() => { if (document.getElementById('appView').style.display !== 'none') refreshAll(); }, 15000);
+setAutoRefresh(15000);
 </script>
 </body>
 </html>

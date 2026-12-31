@@ -54,8 +54,9 @@ from hub_vault import Vault, hash_password, password_matches, read_settings, sea
 from license_crypto import can_issue_keys, issue_signed_license, sign_ota_manifest, verify_signed_license_key
 
 PROMPT_TEXT = "\n".join([
-    "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of one tracked person.",
-    "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a sharpened close-up of hands, pockets, waist, or bag (thin cyan->yellow arrows trace recent wrist movement).",
+    "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of ONE tracked target shopper.",
+    "TARGET SELECTION (CRITICAL FOR CROWDED STORES): Only the single suspect being evaluated is framed by thin bright-green outer corner brackets labeled 'HEDEF'. Focus EXCLUSIVELY on that ONE person inside the green 'HEDEF' corners! Completely ignore all other shoppers, bystanders, or staff visible beside or behind them; NEVER blame the 'HEDEF' target for another shopper's hand movement.",
+    "CLEAN FRAMES: Images are clean raw video with NO pose skeleton overlay; ONLY faces/heads are anonymized with contour blur for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full target ('HEDEF') and surroundings while the right half is a sharpened close-up of the target's hands, pockets, waist, or bag.",
     "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) origin_and_type: is the object a personal item (smartphone/phone, wallet, keys, earbuds/AirPods, glasses, card, lighter, personal pouch) OR did it come OUT of the person's own pocket/waist/shirt/bag, OR was it taken from a store shelf/rack/fridge/display? (3) action_flow: where did the hand/item move? (4) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
     "CHECK PERSONAL OWN ITEMS FIRST BEFORE CHOOSING 'theft': If the object is clearly a smartphone/mobile phone, wallet, keys, earbuds case, glasses, bank/ID card, lighter/vape, or other personal belonging — OR if the person pulled the item OUT of their own pocket, waist, shirt, hoodie, coat, or bag first and put/tucked it into ANY of their own pockets, belly/waistband/under-shirt, coat, or bag without taking a store product from a shelf/display — OR if the person was looking down at/using their own phone or holding it to their ear and then put it away — ALWAYS classify as 'own_item' with high confidence (0.85-0.98)!",
     "Choose 'theft' ONLY when the object is NOT a personal own item: the person picks up or holds a retail product/merchandise (from a shelf, rack, fridge, counter, table, or store packaging that did NOT come from their own pocket/body) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR consumes an unpaid store product, OR sprints out / walks out unpaid.",
@@ -1110,9 +1111,20 @@ def make_handler(ctx: HubContext):
                 esc_border = bool(body.get("escalate_borderline"))
                 distant_cctv = bool(body.get("distant_cctv") or trigger in ("overhead_conceal", "shelf_delta_conceal", "departure_final_check"))
                 has_traj = bool(body.get("has_trajectory"))
+                has_target_box = bool(body.get("has_target_box"))
+                crowded_scene = bool(body.get("crowded_scene"))
                 has_post = bool(body.get("has_post_trigger"))
                 store_ctx = re.sub(r"[\r\n\t]+", " ", str(body.get("store_context") or "")).strip()[:280]
                 traj_hint = " Thin cyan->yellow arrows on the zoomed panel ('EL/CEP ZOOM' or 'HD YAKIN') trace the shopper's wrist/hand movement path." if has_traj else ""
+                target_hint = (
+                    " | CROWDED STORE TARGET LOCK ('HEDEF'): Multiple shoppers are visible in the store! Evaluate EXCLUSIVELY the single person framed inside the thin bright-green 'HEDEF' corner brackets and ignore all bystanders."
+                    if crowded_scene
+                    else (
+                        " | TARGET LOCK ('HEDEF'): Focus strictly on the person framed inside the thin bright-green 'HEDEF' corner brackets."
+                        if has_target_box
+                        else ""
+                    )
+                )
                 extra = ""
                 if trigger == "team_handoff":
                     extra = " | MULTI-PERSON HANDOFF CHECK: Two shoppers are in frame; check if Person A took a store item from a shelf and passed/dropped it to Person B's hands, clothes, or bag."
@@ -1152,6 +1164,8 @@ def make_handler(ctx: HubContext):
                     extra = f" | DISTANT CEILING CCTV MODE: Left panel ('RAF') shows the wide aisle/shelf with a thin green box around the tracked shopper; right panel ('HD YAKIN') is a contrast-enhanced close-up of that shopper (face blurred for KVKK).{traj_hint}"
                 if not distant_cctv and traj_hint:
                     extra += traj_hint
+                if target_hint:
+                    extra += target_hint
                 if has_post:
                     extra += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item."
                 if store_ctx:
@@ -1275,7 +1289,76 @@ def make_handler(ctx: HubContext):
                     self._send_json(404, {"ok": False, "error": "license_not_found"})
                     return
                 ctx.db.add_audit("admin", "license_extend", lid, f"+{add_days}d -> {rec['expires_ymd']}")
-                self._send_json(200, {"ok": True, "license": rec})
+                self._send_json(200, {"ok": True, "license": rec, "vlm_pool": ctx.vlm_pool_status()})
+                return
+
+            if path == "/admin/api/license/update":
+                lid = str(body.get("license_id") or "").strip().upper()
+                if not lid:
+                    self._send_json(400, {"ok": False, "error": "license_id_required"})
+                    return
+                kwargs: Dict[str, Any] = {}
+                for k in ("store_name", "email", "tier", "hwid", "status", "revoke_reason"):
+                    if k in body and body[k] is not None:
+                        kwargs[k] = str(body[k])
+                if "max_cameras" in body and body["max_cameras"] is not None:
+                    kwargs["max_cameras"] = int(body["max_cameras"])
+                if "daily_vlm_limit" in body and body["daily_vlm_limit"] is not None:
+                    kwargs["daily_vlm_limit"] = int(body["daily_vlm_limit"])
+                if "expires_ymd" in body and body["expires_ymd"] is not None:
+                    kwargs["expires_ymd"] = re.sub(r"[^0-9]", "", str(body["expires_ymd"]))[:8]
+                try:
+                    rec = ctx.db.update_license(lid, **kwargs)
+                    if rec and body.get("add_days"):
+                        rec = ctx.db.extend_license(lid, int(body["add_days"]))
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "license_not_found"})
+                    return
+                if "pinned" in body and body["pinned"] is not None:
+                    raw_pins = ctx.db.get_setting("gemini_pinned_licenses") or os.environ.get("VLM_PINNED_LICENSES", "")
+                    pin_set = {p.strip().upper() for p in re.split(r"[,;\s]+", raw_pins) if p.strip()}
+                    if bool(body["pinned"]):
+                        pin_set.add(lid)
+                    else:
+                        pin_set.discard(lid)
+                    ctx.db.set_setting("gemini_pinned_licenses", ",".join(sorted(pin_set)))
+                ctx.db.add_audit(
+                    "admin",
+                    "license_update",
+                    lid,
+                    f"tier={rec['tier']} exp={rec['expires_ymd']} quota={rec['daily_vlm_limit']} status={rec['status']}",
+                )
+                self._send_json(200, {"ok": True, "license": rec, "vlm_pool": ctx.vlm_pool_status()})
+                return
+
+            if path == "/admin/api/license/delete":
+                lid = str(body.get("license_id") or "").strip().upper()
+                if not lid:
+                    self._send_json(400, {"ok": False, "error": "license_id_required"})
+                    return
+                deleted = ctx.db.delete_license(lid)
+                if not deleted:
+                    self._send_json(404, {"ok": False, "error": "license_not_found"})
+                    return
+                raw_pins = ctx.db.get_setting("gemini_pinned_licenses") or ""
+                if raw_pins:
+                    pin_set = {p.strip().upper() for p in re.split(r"[,;\s]+", raw_pins) if p.strip()}
+                    if lid in pin_set:
+                        pin_set.discard(lid)
+                        ctx.db.set_setting("gemini_pinned_licenses", ",".join(sorted(pin_set)))
+                ctx.db.add_audit("admin", "license_delete", lid, "deleted")
+                self._send_json(200, {"ok": True, "deleted": True, "vlm_pool": ctx.vlm_pool_status()})
+                return
+
+            if path == "/admin/api/license/bulk-extend":
+                add_days = max(1, min(36500, int(body.get("days") or 30)))
+                lids = body.get("license_ids") if isinstance(body.get("license_ids"), list) else None
+                cnt = ctx.db.extend_licenses_bulk(add_days, license_ids=lids)
+                ctx.db.add_audit("admin", "license_bulk_extend", f"{cnt} licenses", f"+{add_days}d")
+                self._send_json(200, {"ok": True, "extended_count": cnt})
                 return
 
             if path == "/admin/api/license/telegram-pair":

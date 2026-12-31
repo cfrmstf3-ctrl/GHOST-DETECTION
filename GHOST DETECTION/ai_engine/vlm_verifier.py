@@ -335,6 +335,95 @@ def _stamp_badge(img: np.ndarray, text: str, bg: Tuple[int, int, int] = (18, 18,
     cv2.putText(img, text, (2 + pad, 2 + th + pad - 1), font, scale, fg, 1, cv2.LINE_AA)
 
 
+def _extract_target_box(trail_data: Optional[TrailData]) -> Optional[Tuple[float, float, float, float]]:
+    """Extract normalized `(x1, y1, x2, y2)` target suspect bounds from `trail_data` metadata dict."""
+    if not isinstance(trail_data, dict):
+        return None
+    tb = trail_data.get("target_box")
+    if isinstance(tb, (list, tuple)) and len(tb) == 4:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in tb)
+            if x2 > x1 + 0.02 and y2 > y1 + 0.02:
+                return (
+                    max(0.0, min(0.98, x1)),
+                    max(0.0, min(0.98, y1)),
+                    max(0.02, min(1.0, x2)),
+                    max(0.02, min(1.0, y2)),
+                )
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _has_wrist_trails(trail_data: Optional[TrailData]) -> bool:
+    if isinstance(trail_data, dict):
+        return bool(
+            (isinstance(trail_data.get("L"), (list, tuple)) and len(trail_data["L"]) >= 2)
+            or (isinstance(trail_data.get("R"), (list, tuple)) and len(trail_data["R"]) >= 2)
+        )
+    return isinstance(trail_data, (list, tuple)) and len(trail_data) >= 2
+
+
+def _draw_target_corner_box(
+    img: np.ndarray,
+    target_box: Optional[Tuple[float, float, float, float]],
+    *,
+    label: str = "HEDEF",
+) -> None:
+    """Draw non-obstructive outer bright-green corner brackets + small outer 'HEDEF' tag around ONLY the suspect.
+
+    Leaves interior face (KVKK blurred), hands, pockets, waist, and held products 100% unobstructed so Gemini
+    instantly locks onto the right shopper in crowded aisles without skeleton clutter.
+    """
+    if img is None or img.size == 0 or target_box is None:
+        return
+    h, w = img.shape[:2]
+    if h < 24 or w < 24:
+        return
+    tx1 = max(1, min(w - 4, int(round(target_box[0] * w))))
+    ty1 = max(1, min(h - 4, int(round(target_box[1] * h))))
+    tx2 = max(tx1 + 8, min(w - 2, int(round(target_box[2] * w))))
+    ty2 = max(ty1 + 8, min(h - 2, int(round(target_box[3] * h))))
+    bw, bh = tx2 - tx1, ty2 - ty1
+    if bw < 10 or bh < 10:
+        return
+
+    col = (55, 245, 110)  # Crisp bright green (BGR)
+    # Ultra-subtle 1px dashed perimeter guides + solid crisp L-corners (never blocks body interior)
+    overlay = img.copy()
+    cv2.rectangle(overlay, (tx1, ty1), (tx2, ty2), col, 1, cv2.LINE_AA)
+    cv2.addWeighted(overlay, 0.34, img, 0.66, 0, img)
+
+    arm_x = max(8, min(26, int(round(bw * 0.18))))
+    arm_y = max(8, min(26, int(round(bh * 0.14))))
+    thick = 2
+    # Top-left
+    cv2.line(img, (tx1, ty1), (tx1 + arm_x, ty1), col, thick, cv2.LINE_AA)
+    cv2.line(img, (tx1, ty1), (tx1, ty1 + arm_y), col, thick, cv2.LINE_AA)
+    # Top-right
+    cv2.line(img, (tx2, ty1), (tx2 - arm_x, ty1), col, thick, cv2.LINE_AA)
+    cv2.line(img, (tx2, ty1), (tx2, ty1 + arm_y), col, thick, cv2.LINE_AA)
+    # Bottom-left
+    cv2.line(img, (tx1, ty2), (tx1 + arm_x, ty2), col, thick, cv2.LINE_AA)
+    cv2.line(img, (tx1, ty2), (tx1, ty2 - arm_y), col, thick, cv2.LINE_AA)
+    # Bottom-right
+    cv2.line(img, (tx2, ty2), (tx2 - arm_x, ty2), col, thick, cv2.LINE_AA)
+    cv2.line(img, (tx2, ty2), (tx2, ty2 - arm_y), col, thick, cv2.LINE_AA)
+
+    if label:
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.38 if w >= 180 else 0.32
+        (tw, th), bl = cv2.getTextSize(label, font, scale, 1)
+        pad_x, pad_y = 4, 2
+        box_w, box_h = tw + 2 * pad_x, th + bl + 2 * pad_y
+        # Place 'HEDEF' pill cleanly OUTSIDE above the top-right corner when room exists (never covering face/badge)
+        lx = max(2, min(w - box_w - 2, tx2 - box_w))
+        ly = ty1 - box_h - 1 if ty1 >= box_h + 3 else min(h - box_h - 2, ty1 + 1)
+        cv2.rectangle(img, (lx, ly), (lx + box_w, ly + box_h), (12, 95, 42), -1)
+        cv2.rectangle(img, (lx, ly), (lx + box_w, ly + box_h), col, 1)
+        cv2.putText(img, label, (lx + pad_x, ly + th + pad_y - 1), font, scale, (240, 255, 245), 1, cv2.LINE_AA)
+
+
 def _compose_vlm_frame(
     crop: np.ndarray,
     *,
@@ -349,18 +438,21 @@ def _compose_vlm_frame(
     hand_zoom: bool = True,
     max_side: int = 512,
 ) -> np.ndarray:
-    """Build a KVKK-safe timestamped frame:
-    - Close-up shoppers: 512px person view + side-by-side 2x 'EL/CEP ZOOM'.
+    """Build a KVKK-safe, clean skeleton-free timestamped frame:
+    - Close-up shoppers: 512px person view (with non-obstructive green 'HEDEF' corner brackets
+      identifying ONLY the suspect in crowded stores) + side-by-side 2x 'EL/CEP ZOOM'.
     - Distant ceiling CCTV (`distant_mode=True`): side-by-side 'GENIS RAF' aisle context
-      + Detail-SR 2x enhanced 'HD YAKIN' shopper zoom with Set-of-Mark hand trajectory arrow.
+      + Detail-SR 2x enhanced 'HD YAKIN' shopper zoom with green 'HEDEF' corner brackets.
     """
     h, w = crop.shape[:2]
     if heads is None:  # unknown. The crop is twice as big as the person, so that their head may be well below its top
         heads = [(0, 0, w, int(0.42 * h))]
     safe = hide_heads(crop, heads if blur_faces else ())  # `ctx_crop` has been treated when it was cut out
+    target_box = _extract_target_box(trail_data)
+    show_trails = _has_wrist_trails(trail_data)
     ts_lbl = f"#{idx + 1} t=+{rel_sec:.1f}s" if (rel_sec is not None and rel_sec > 0.04) else (f"#{idx + 1} t=0.0s" if rel_sec is not None else f"#{idx + 1}")
 
-    # Upgrade #1 + #3 + #4: Distant CCTV dual-panel ('RAF' context + Detail-SR 2x 'HD YAKIN' + hand trajectory arrow)
+    # Upgrade #1 + #3 + #4: Distant CCTV dual-panel ('RAF' context + Detail-SR 2x 'HD YAKIN')
     if distant_mode and ctx_crop is not None and getattr(ctx_crop, "size", 0) > 0:
         ch_c, cw_c = ctx_crop.shape[:2]
         ctx_max_h = 380
@@ -374,8 +466,10 @@ def _compose_vlm_frame(
         z_scale = float(mh) / float(max(1, h))
         zw = max(64, min(int(round(w * z_scale)), max(140, 696 - mw)))
         right_panel = _upscale_detail_sr_2x(safe, zw, mh)
-        if trail_data:
+        if show_trails:
             right_panel = _draw_trajectory_overlay(right_panel, trail_data)
+        if target_box is not None:
+            _draw_target_corner_box(right_panel, target_box, label="HEDEF")
         _stamp_badge(right_panel, "HD YAKIN", bg=(15, 95, 70), fg=(255, 255, 255))
 
         divider = np.full((mh, 2, 3), (40, 185, 255), dtype=np.uint8)
@@ -386,8 +480,10 @@ def _compose_vlm_frame(
         sc_d = float(target_h) / float(max(1, h))
         dw, dh = max(64, int(round(w * sc_d))), max(64, int(round(h * sc_d)))
         out_d = _upscale_detail_sr_2x(safe, dw, dh)
-        if trail_data:
+        if show_trails:
             out_d = _draw_trajectory_overlay(out_d, trail_data)
+        if target_box is not None:
+            _draw_target_corner_box(out_d, target_box, label="HEDEF")
         _stamp_badge(out_d, f"{ts_lbl} HD")
         return out_d
 
@@ -396,7 +492,8 @@ def _compose_vlm_frame(
     scale = min(1.0, float(max_side) / float(max(h, w)), float(main_h) / float(max(1, h)))
     mw, mh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
     main = cv2.resize(safe, (mw, mh), interpolation=cv2.INTER_AREA) if scale < 0.999 else safe.copy()
-
+    if target_box is not None:
+        _draw_target_corner_box(main, target_box, label="HEDEF")
     _stamp_badge(main, ts_lbl)
 
     if not hand_zoom or h < 200 or w < 120:
@@ -428,7 +525,7 @@ def _compose_vlm_frame(
     if z_scale > 1.15 and zw >= 64 and mh >= 64:
         g_blur = cv2.GaussianBlur(zoom_panel, (0, 0), 0.9)
         zoom_panel = cv2.addWeighted(zoom_panel, 1.28, g_blur, -0.28, 0)
-    if trail_data:
+    if show_trails:
         dx_r = max(1e-4, rx2 - rx1)
         dy_r = max(1e-4, ry2 - ry1)
 
@@ -819,7 +916,9 @@ class CloudVLMVerifier:
             or trigger in ("overhead_conceal", "shelf_delta_conceal", "departure_final_check")
             or any(ctx is not None for _, _, _, ctx, _ in unpacked)
         )
-        has_trails = any(tr is not None for _, _, _, _, tr in unpacked)
+        has_trails = any(_has_wrist_trails(tr) for _, _, _, _, tr in unpacked)
+        has_target_box = any(_extract_target_box(tr) is not None for _, _, _, _, tr in unpacked)
+        crowded_scene = any(isinstance(tr, dict) and bool(tr.get("crowded")) for _, _, _, _, tr in unpacked)
 
         encoded: List[str] = []
         for idx, (ts, img, focus_rel, ctx_crop, trail_data) in enumerate(unpacked):
@@ -859,6 +958,8 @@ class CloudVLMVerifier:
             "escalate_borderline": bool(escalate_borderline),
             "distant_cctv": eff_distant,
             "has_trajectory": has_trails,
+            "has_target_box": has_target_box,
+            "crowded_scene": crowded_scene,
             "has_post_trigger": bool(has_post_trigger),
             "store_context": str(store_context or "").strip()[:280],
         }).encode("utf-8")

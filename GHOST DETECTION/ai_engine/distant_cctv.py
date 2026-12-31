@@ -507,8 +507,27 @@ def build_distant_context_crop(
     if blur_face:
         patch = hide_heads(patch, heads_in(heads or [head_box(hi_bbox)], (cx1, cy1, cx2, cy2), patch.shape[:2]))
 
-    # Subtle green target marker so Gemini immediately knows which shopper in the wide aisle is tracked
-    cv2.rectangle(patch, (rx1, ry1), (rx2, ry2), (60, 235, 110), 2)
+    # Crisp bright-green outer corner brackets + tiny 'HEDEF' tag so Gemini locks ONLY onto the tracked shopper
+    # in crowded aisles without covering their hands, pockets, or held items
+    col = (55, 245, 110)
+    overlay = patch.copy()
+    cv2.rectangle(overlay, (rx1, ry1), (rx2, ry2), col, 1, cv2.LINE_AA)
+    cv2.addWeighted(overlay, 0.38, patch, 0.62, 0, patch)
+    bw_p, bh_p = max(1, rx2 - rx1), max(1, ry2 - ry1)
+    ax, ay = max(6, min(20, int(bw_p * 0.24))), max(6, min(20, int(bh_p * 0.18)))
+    cv2.line(patch, (rx1, ry1), (min(rx2, rx1 + ax), ry1), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx1, ry1), (rx1, min(ry2, ry1 + ay)), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx2, ry1), (max(rx1, rx2 - ax), ry1), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx2, ry1), (rx2, min(ry2, ry1 + ay)), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx1, ry2), (min(rx2, rx1 + ax), ry2), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx1, ry2), (rx1, max(ry1, ry2 - ay)), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx2, ry2), (max(rx1, rx2 - ax), ry2), col, 2, cv2.LINE_AA)
+    cv2.line(patch, (rx2, ry2), (rx2, max(ry1, ry2 - ay)), col, 2, cv2.LINE_AA)
+    (tw, th), bl = cv2.getTextSize("HEDEF", cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
+    lx = max(2, min(patch.shape[1] - tw - 8, rx1))
+    ly = ry1 - th - bl - 4 if ry1 >= th + bl + 6 else min(patch.shape[0] - th - bl - 4, ry1 + 2)
+    cv2.rectangle(patch, (lx, ly), (lx + tw + 6, ly + th + bl + 3), (12, 95, 42), -1)
+    cv2.putText(patch, "HEDEF", (lx + 3, ly + th + 1), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (240, 255, 245), 1, cv2.LINE_AA)
 
     ph, pw = patch.shape[:2]
     if max(ph, pw) > max_side:

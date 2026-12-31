@@ -735,18 +735,24 @@ class ClipRecorderQueue:
         # The heads of everybody are hidden in EVERY frame (saved panel clip + Telegram clip). If that is not possible
         # there is no clip: one in which people can be recognised must not be written by accident.
         tracked_heads: Optional[List[List[Tuple[int, int, int, int]]]] = None
+        tracked_lms: Optional[List[List[Optional[np.ndarray]]]] = None
         if job.get("kvkk_blur"):
             try:
                 from evidence_pipeline import blur_faces_for_kvkk, compute_dynamic_kvkk_head_boxes
 
                 people = job.get("person_paths")
-                tracked_heads = compute_dynamic_kvkk_head_boxes(
+                res_track = compute_dynamic_kvkk_head_boxes(
                     all_frames,
                     timestamps=all_ts,
                     head_norm=job.get("head_norm"),
                     alert_frame_idx=max(0, min(len(all_frames) - 1, n_pre - 1)),
                     person_paths=people() if people is not None else None,
+                    return_landmarks=True,
                 )
+                if isinstance(res_track, tuple) and len(res_track) == 2:
+                    tracked_heads, tracked_lms = res_track
+                else:
+                    tracked_heads = res_track
             except Exception as exc:
                 if job.get("logger") is not None:
                     job["logger"].error("Yuzler kapatilamadi, video kaydedilmedi (id=%s): %s", event.get("id", ""), exc)
@@ -766,7 +772,8 @@ class ClipRecorderQueue:
         try:
             for idx, fr in enumerate(all_frames):
                 if tracked_heads is not None and idx < len(tracked_heads) and tracked_heads[idx]:
-                    fr = blur_faces_for_kvkk(fr, head_boxes=tracked_heads[idx])
+                    lm_i = tracked_lms[idx] if (tracked_lms is not None and idx < len(tracked_lms)) else None
+                    fr = blur_faces_for_kvkk(fr, head_boxes=tracked_heads[idx], landmarks_list=lm_i)
                 # Green focus circle in the evidence clip around the alert moment
                 if focus_norm is not None and draw_focus_circle is not None and focus_start <= idx <= focus_end:
                     nx, ny, nr = focus_norm

@@ -121,8 +121,9 @@ function authorizeStoreRequest(req, body) {
 }
 
 const PROMPT_TEXT = [
-  "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of one tracked person.",
-  "Faces are blurred for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full person and surroundings while the right half is a sharpened close-up of hands, pockets, waist, or bag (thin cyan->yellow arrows trace recent wrist movement).",
+  "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of ONE tracked target shopper.",
+  "TARGET SELECTION (CRITICAL FOR CROWDED STORES): Only the single suspect being evaluated is framed by thin bright-green outer corner brackets labeled 'HEDEF'. Focus EXCLUSIVELY on that ONE person inside the green 'HEDEF' corners! Completely ignore all other shoppers, bystanders, or staff visible beside or behind them; NEVER blame the 'HEDEF' target for another shopper's hand movement.",
+  "CLEAN FRAMES: Images are clean raw video with NO pose skeleton overlay; ONLY faces/heads are anonymized with contour blur for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full target ('HEDEF') and surroundings while the right half is a sharpened close-up of the target's hands, pockets, waist, or bag.",
   "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) origin_and_type: is the object a personal item (smartphone/phone, wallet, keys, earbuds/AirPods, glasses, card, lighter, personal pouch) OR did it come OUT of the person's own pocket/waist/shirt/bag, OR was it taken from a store shelf/rack/fridge/display? (3) action_flow: where did the hand/item move? (4) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
   "CHECK PERSONAL OWN ITEMS FIRST BEFORE CHOOSING 'theft': If the object is clearly a smartphone/mobile phone, wallet, keys, earbuds case, glasses, bank/ID card, lighter/vape, or other personal belonging — OR if the person pulled the item OUT of their own pocket, waist, shirt, hoodie, coat, or bag first and put/tucked it into ANY of their own pockets, belly/waistband/under-shirt, coat, or bag without taking a store product from a shelf/display — OR if the person was looking down at/using their own phone or holding it to their ear and then put it away — ALWAYS classify as 'own_item' with high confidence (0.85-0.98)!",
   "Choose 'theft' ONLY when the object is NOT a personal own item: the person picks up or holds a retail product/merchandise (from a shelf, rack, fridge, counter, table, or store packaging that did NOT come from their own pocket/body) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR consumes an unpaid store product, OR sprints out / walks out unpaid.",
@@ -419,6 +420,9 @@ module.exports = async function handler(req, res) {
   const escalateBorderline = Boolean(body.escalate_borderline);
   const distantCctv = Boolean(body.distant_cctv || trigger === "overhead_conceal" || trigger === "shelf_delta_conceal" || trigger === "departure_final_check");
   const trajHint = body.has_trajectory ? " Thin cyan->yellow arrows on the zoomed panel ('EL/CEP ZOOM' or 'HD YAKIN') trace the shopper's wrist/hand movement path." : "";
+  const targetHint = body.crowded_scene
+    ? " | CROWDED STORE TARGET LOCK ('HEDEF'): Multiple shoppers are visible in the store! Evaluate EXCLUSIVELY the single person framed inside the thin bright-green 'HEDEF' corner brackets and ignore all bystanders."
+    : (body.has_target_box ? " | TARGET LOCK ('HEDEF'): Focus strictly on the person framed inside the thin bright-green 'HEDEF' corner brackets." : "");
   const hasPost = Boolean(body.has_post_trigger);
   const storeCtx = String(body.store_context || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 280);
   let extraScene = "";
@@ -461,6 +465,9 @@ module.exports = async function handler(req, res) {
   }
   if (!distantCctv && trajHint) {
     extraScene += trajHint;
+  }
+  if (targetHint) {
+    extraScene += targetHint;
   }
   if (hasPost) {
     extraScene += " | POST-TRIGGER OUTCOME FRAMES INCLUDED: The final 2-3 frames were captured 1.0-1.5s AFTER the concealment motion so you can verify whether the hand emerged empty (item hidden -> theft) or still holds/returned the item.";
