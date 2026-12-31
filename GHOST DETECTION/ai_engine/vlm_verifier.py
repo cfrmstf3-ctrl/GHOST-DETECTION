@@ -470,6 +470,25 @@ def _encode_jpeg_b64(img: np.ndarray, max_side: int = 680, quality: int = 82) ->
 _PLAIN_LETTERS = str.maketrans("çğıöşüâîÇĞİÖŞÜ", "cgiosuaicgiosu")
 _TO_THE_MOUTH = re.compile(r"\b(tuket|agz|yiyor|yiyip|yedi|yemekte|iciyor|icip|icti|icmekte|yudum|isir)")
 _HIDDEN = re.compile(r"\b(sakla|gizle|cebine|cebe|cantasina|cantaya|koynuna|soktu|sokuyor|sokmakta|sokarak)")
+_OWN_ITEM_WORDS = re.compile(
+    r"\b(kendi esya|kendi telefon|kendi cuzdan|kendi anahtar|kendi canta|kisisel esya|"
+    r"telefonunu|cuzdanini|anahtarini|kulakligini|gozlugunu|cep telefonu|akilli telefon)"
+)
+
+
+def is_own_item_verdict(answer: Optional[Dict[str, Any]]) -> bool:
+    """True when Gemini explicitly identified the object as the shopper's own personal item."""
+    if not answer or not answer.get("available"):
+        return False
+    verdict = str(answer.get("verdict") or "").strip().lower()
+    conf = float(answer.get("confidence") or 0.0)
+    if verdict == "own_item" and conf >= 0.50:
+        return True
+    if verdict == "normal" and conf >= 0.72:
+        words = str(answer.get("reason_tr") or "").translate(_PLAIN_LETTERS).lower()
+        if _OWN_ITEM_WORDS.search(words) is not None:
+            return True
+    return False
 
 
 def eats_or_drinks(answer: Dict[str, Any], trigger: str = "") -> bool:
@@ -495,7 +514,8 @@ def apply_vlm_verdict(
     Returns (new_level_or_None_to_drop, new_reason).
     Never drops `exit_without_checkout` and always fails open if VLM is unavailable/uncertain: an unsure answer used to
     delete the notes of the video models, three of the twelve thefts recorded at the desk among them.
-    What the engine is sure of does not vanish because the cloud AI sees "normal" (its answer to nearly everything it
+    When Gemini identifies a personal item (`own_item`), ALWAYS drop both `suspect` and `alarm` (no red light, no alert).
+    What the engine is sure of does not vanish because the cloud AI sees generic "normal" (its answer to nearly everything it
     cannot make out, always with 95 % and more): it stays as a note. So does a hand that went to the mouth
     (`eats_or_drinks`)."""
     if trigger == "exit_without_checkout" or not vlm_result or not vlm_result.get("available"):
@@ -514,14 +534,17 @@ def apply_vlm_verdict(
     elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"):
         verdict = "uncertain"
 
+    if is_own_item_verdict(vlm_result):
+        return None, reason_tr or "own_item"
+
     if verdict == "theft" and conf >= 0.62:
         reason = f"{current_reason} [AI Dogrulama: {reason_tr}]" if reason_tr else current_reason
         if eats_or_drinks(vlm_result, trigger) and not from_shelf:
             return "suspect" if conf >= 0.92 else current_level, reason
         return "alarm", reason
 
-    if verdict in ("own_item", "placing_back"):
-        if (current_level != "alarm" and conf >= 0.72) or (current_level == "alarm" and conf >= 0.85):
+    if verdict == "placing_back":
+        if (current_level != "alarm" and conf >= 0.65) or (current_level == "alarm" and conf >= 0.75):
             return None, reason_tr or verdict
     if verdict == "normal":
         if current_level != "alarm" and conf >= 0.82:

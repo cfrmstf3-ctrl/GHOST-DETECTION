@@ -60,7 +60,15 @@ from last_look import Held
 from overlay_renderer import readable
 from smart_analytics import FALL_ALERT_MESSAGE, compute_focus_point, highlight_body_evidence
 from telegram_bot import build_alert_inline_keyboard
-from vlm_verifier import IncidentQuestions, People, Question, QuestionBudget, apply_vlm_verdict, eats_or_drinks
+from vlm_verifier import (
+    IncidentQuestions,
+    People,
+    Question,
+    QuestionBudget,
+    apply_vlm_verdict,
+    eats_or_drinks,
+    is_own_item_verdict,
+)
 
 TRACE_WAIT_SEC = 5.0
 CAMERA_QUIET_SEC = 6.0
@@ -297,6 +305,48 @@ class DetectorAlertDispatchMixin:
         if self.clip_checks.add(Check(state, held, camera, at, before, sure_only=True)):
             self.hand_states.ask(state.hands, held.ts, wait=not self._async_temporal)
 
+    def _mark_vlm_own_item(self, state: PersonTrackState, now: float, duration_sec: float = 14.0) -> None:
+        """Gemini VLM confirmed the object is the shopper's own personal item.
+
+        Immediately clears any red alert light / focus ring / pending local cues and arms the
+        own-item shield for this episode so the same own-item movement never lights up or notifies.
+        Automatically disarms if the shopper later reaches into a shelf or grabs a store item.
+        """
+        state.alert_shown_until = -1e9
+        state.vlm_cleared_at = float(now)
+        state.own_shown_until = max(float(getattr(state, "own_shown_until", -1e9)), float(now) + 8.0)
+        state.own_return_suppress_until = max(
+            float(getattr(state, "own_return_suppress_until", -1e9)), float(now) + float(duration_sec)
+        )
+        state.pending_alert = None
+        if getattr(state, "last_look", None) is not None:
+            state.last_look.clear()
+        if getattr(state, "persistent", None) is not None:
+            state.persistent.cues.clear()
+        if getattr(state, "conceal_window", None) is not None:
+            state.conceal_window.clear()
+        if getattr(state, "shop_crop", None) is not None:
+            state.shop_crop.reset()
+        shield = getattr(state, "own_shield", None)
+        if shield is not None and hasattr(shield, "arm_from_vlm"):
+            shield.arm_from_vlm(float(now), duration_sec=float(duration_sec))
+        focus_map = getattr(self, "_focus_until", None)
+        if isinstance(focus_map, dict):
+            tid_i = int(getattr(state, "track_id", -1))
+            for k in [k for k in focus_map if len(k) == 2 and int(k[1]) == tid_i]:
+                focus_map.pop(k, None)
+
+    def _record_vlm_telemetry(self) -> None:
+        verifier = getattr(self, "vlm_verifier", None)
+        if verifier is None:
+            return
+        self.stats["vlm_status"] = {
+            "resting": bool(getattr(verifier, "resting", False)),
+            "no_answer": str(getattr(verifier, "no_answer", "") or ""),
+            "calls_today": int(getattr(verifier, "calls_today", 0) or 0),
+            "quota": dict(getattr(verifier, "last_quota", {}) or {}),
+        }
+
     def _settle_checks(self) -> None:
         """Alerts whose clip has been watched go out, or not."""
         clock = time.time()
@@ -312,13 +362,28 @@ class DetectorAlertDispatchMixin:
             elif not held.weak or held.moment or not 0.0 <= check.at - state.persistent.last_fired < PERSIST_COOLDOWN_SEC:
                 held.alert.update(at=check.at, before=check.before, after=check.after, check=check)
                 self._report(state, held, check.at)  # by the time it happened: the answers may come close together
-                state.alert_shown_until = clock + ALERT_SHOWN_SEC
-                self._focus_until[held.alert["camera_name"], state.track_id] = clock + 5.0
+                if not bool(getattr(self.config, "vlm_check_enabled", False)):
+                    state.alert_shown_until = clock + ALERT_SHOWN_SEC
+                    self._focus_until[held.alert["camera_name"], state.track_id] = clock + 5.0
 
     def _report(self, state: PersonTrackState, held: Held, now: float) -> None:
         """Tell the staff, unless it belongs to an alert they already have."""
         alert, trigger, cam = held.alert, held.trigger, held.alert["camera_name"]
         inp = held.inp
+        reported_lately = 0.0 <= now - state.acts.last <= OWN_ITEM_DISTRUST_SEC
+        shield = getattr(state, "own_shield", None)
+        if (
+            not reported_lately
+            and trigger != "exit_without_checkout"
+            and shield is not None
+            and hasattr(shield, "is_vlm_own_vetoed")
+            and shield.is_vlm_own_vetoed(now)
+        ):
+            state.alert_shown_until = -1e9
+            if held.weak:
+                state.persistent.last_fired = float("-inf")
+            self._logger.info("Uyari atlandi (VLM kendi esyasi kalkani aktif): %s, kisi %s", cam, state.track_id)
+            return
         strong = sustained_evidence(inp.t_mean, inp.t_checks, inp.conf_t, inp.t_dual)
         wait = VLM_CLEARED_WAIT_STRONG_SEC if strong else VLM_CLEARED_WAIT_SEC
         if not held.moment and 0.0 <= now - getattr(state, "vlm_cleared_at", -1e9) < wait:
@@ -357,10 +422,10 @@ class DetectorAlertDispatchMixin:
         state.acts.reported(now)
         if level is not None or held.moment:  # merged: the video of the alert just before shows the hand going in
             state.insertion.reported(now, 2 if level == "alarm" or trigger == INSERT_TRIGGER else 1)
-        # Only paint the live box RED here when Cloud VLM is OFF; when VLM is ON, _raise_alert() turns it red ONLY after confirmation!
+        # Only paint the live box RED & focus ring here when Cloud VLM is OFF; when VLM is ON, _raise_alert() turns them on ONLY after Gemini confirms!
         if not bool(getattr(self.config, "vlm_check_enabled", False)):
             state.alert_shown_until = now + ALERT_SHOWN_SEC
-        self._focus_until[held.alert["camera_name"], state.track_id] = now + 5.0
+            self._focus_until[held.alert["camera_name"], state.track_id] = now + 5.0
         if level == "alarm":
             state.last_alarm_time = now
         if level is not None:
@@ -630,12 +695,17 @@ class DetectorAlertDispatchMixin:
         tube, spare = alert.pop("tube"), alert.pop("spare")
         vlm_tube = alert.pop("vlm_tube", None) or tube
         unanswered = alert.pop("unanswered", False)
-        if self._profile_key == "eco":
-            self._emit_alert(**alert)  # no video model, nothing to compare movements with
-            return
         cam, camera, memory = alert["camera_name"], alert["camera"], self.calibrator.memory
         reserved = self._camera_alert_times.get(cam)
         use_cloud_vlm = bool(getattr(self.config, "vlm_check_enabled", False)) and trigger != "exit_without_checkout" and not unanswered
+        if self._profile_key == "eco" and not use_cloud_vlm:
+            self._emit_alert(**alert)  # no video model and no cloud VLM
+            clock_now = max(float(inp.now), float(getattr(state, "last_seen", 0.0) or 0.0))
+            state.alert_shown_until = max(float(getattr(state, "alert_shown_until", 0.0)), clock_now + ALERT_SHOWN_SEC)
+            focus_map = getattr(self, "_focus_until", None)
+            if isinstance(focus_map, dict):
+                focus_map[cam, state.track_id] = clock_now + 5.0
+            return
         # One incident, one question: was the cloud AI asked about this person a moment ago?
         kind = QuestionBudget.ALARM if alert["level"] == "alarm" else QuestionBudget.NOTE
         people: People = ()
@@ -724,6 +794,8 @@ class DetectorAlertDispatchMixin:
                                 state.episode.episode_num = max(0, state.episode.episode_num - 1)
                                 state.episode.rearmed = True
                                 state.episode.last_alert_ts = float("-inf") if state.episode.episode_num == 0 else state.episode.last_alert_ts
+                            if is_own_item_verdict(vlm_res):
+                                self._mark_vlm_own_item(state, inp.now)
                         else:
                             state.silenced_at = inp.now
                         state.alert_shown_until = -1e9
@@ -733,7 +805,11 @@ class DetectorAlertDispatchMixin:
                         return
                     alert["level"] = level
                     ev_out = self._emit_alert(**alert)
-                    state.alert_shown_until = max(float(getattr(state, "alert_shown_until", 0.0)), time.time() + ALERT_SHOWN_SEC)
+                    clock_now = max(float(inp.now), float(getattr(state, "last_seen", 0.0) or 0.0))
+                    state.alert_shown_until = max(float(getattr(state, "alert_shown_until", 0.0)), clock_now + ALERT_SHOWN_SEC)
+                    focus_map = getattr(self, "_focus_until", None)
+                    if isinstance(focus_map, dict):
+                        focus_map[cam, state.track_id] = clock_now + 5.0
                     emitted_ref.append(ev_out)
                     sent.append(str(ev_out.get("id", "")))
                     memory.expect(sent[0], cam)
@@ -782,11 +858,12 @@ class DetectorAlertDispatchMixin:
         def _ask() -> None:
             vec: Optional[np.ndarray] = None
             vlm_res: Optional[Dict[str, Any]] = None
-            try:
-                self._pace_video_models()
-                vec = self._movement_trace(tube, spare)
-            except Exception as exc:
-                self._logger.warning("Hareket izi alinamadi: %s", exc)
+            if self._profile_key != "eco":
+                try:
+                    self._pace_video_models()
+                    vec = self._movement_trace(tube, spare)
+                except Exception as exc:
+                    self._logger.warning("Hareket izi alinamadi: %s", exc)
             if use_cloud_vlm:
                 question = asked[0]
                 if question is earlier:
@@ -817,6 +894,7 @@ class DetectorAlertDispatchMixin:
                     except Exception as exc:
                         self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
                     self.questions.answered(question, vlm_res)
+                    self._record_vlm_telemetry()
             _go_on(vec, True, vlm_res)
 
         if waits:
@@ -1064,8 +1142,9 @@ class DetectorAlertDispatchMixin:
                     if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
                     else (0.74 if prio == 1 else 0.82)
                 )
+                self._record_vlm_telemetry()
                 self._logger.info(
-                    "VLM aday sonucu (%s, %s): avail=%s verdict=%s conf=%.2f (esik=%.2f) item=%s hand=%s",
+                    "VLM aday sonucu (%s, %s): avail=%s verdict=%s conf=%.2f (esik=%.2f) item=%s hand=%s%s",
                     camera_name,
                     trigger_kind,
                     bool(res.get("available")),
@@ -1074,6 +1153,7 @@ class DetectorAlertDispatchMixin:
                     min_vlm_conf,
                     item_seen or "-",
                     hand_after or "-",
+                    f" reason={res.get('reason')}" if not res.get("available") and res.get("reason") else "",
                 )
                 if not res.get("available"):
                     if cue.held is not None:
@@ -1082,6 +1162,10 @@ class DetectorAlertDispatchMixin:
                     return
                 if self.questions.answered(question, res):
                     return  # the rules have raised an alert meanwhile, and it goes by this answer
+                if is_own_item_verdict(res):
+                    self._mark_vlm_own_item(state, now)
+                    self._logger.info("VLM kendi esyasi dogruladi -> isik/bildirim engellendi (%s, kisi %s)", camera_name, tid)
+                    return
                 if verdict == "theft" and not cot_veto and conf >= min_vlm_conf:
                     eats = eats_or_drinks(res, trigger_kind)
                     level = "suspect" if eats and not _from_shelf(state, now) else "alarm"
@@ -1216,6 +1300,10 @@ class DetectorAlertDispatchMixin:
                     self._no_answer(cue, question)
                     return
                 if self.questions.answered(question, res):
+                    return
+                if is_own_item_verdict(res):
+                    for p_st in persons:
+                        self._mark_vlm_own_item(p_st, now)
                     return
                 verdict = str(res.get("verdict") or "").lower()
                 conf = float(res.get("confidence") or 0.0)

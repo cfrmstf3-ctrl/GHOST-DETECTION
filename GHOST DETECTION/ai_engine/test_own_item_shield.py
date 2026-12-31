@@ -367,3 +367,121 @@ def test_ads_always_shown_without_prompt_and_vlm_prompts_updated():
         txt = prompt_file.read_text(encoding="utf-8")
         assert "belly/waistband/under-shirt" in txt, f"Missing belly/waistband own_item rule in {prompt_file.name}"
         assert "looking down at/using their own phone" in txt, f"Missing phone-gaze own_item rule in {prompt_file.name}"
+        assert "CHECK PERSONAL OWN ITEMS FIRST" in txt, f"Missing own-item-first Gemini guidance in {prompt_file.name}"
+
+
+def test_gemini_own_item_suppresses_light_alert_and_arms_shield():
+    """When Gemini answers own_item (even on alarm or eco profile!), ZERO red light, ZERO alert, and own_shield arms."""
+    from alert_decision import DecisionInputs, INSERT_TRIGGER
+    from detector_models import PersonTrackState
+    from last_look import Held
+    from vlm_verifier import apply_vlm_verdict, is_own_item_verdict
+
+    # 1) apply_vlm_verdict drops BOTH suspect and alarm when Gemini says own_item (>=0.50) or normal mentioning phone
+    for lvl in ("suspect", "alarm"):
+        res_lvl, _ = apply_vlm_verdict(
+            {"available": True, "verdict": "own_item", "confidence": 0.62, "reason_tr": "Kendi telefonunu cebine koydu"},
+            lvl,
+            INSERT_TRIGGER,
+            "Kural",
+        )
+        assert res_lvl is None, f"own_item conf=0.62 must drop {lvl} completely!"
+        res_norm, _ = apply_vlm_verdict(
+            {"available": True, "verdict": "normal", "confidence": 0.80, "reason_tr": "Kisi kendi telefonunu cebine koymaktadir."},
+            lvl,
+            INSERT_TRIGGER,
+            "Kural",
+        )
+        assert res_norm is None, f"normal with own-phone reason must drop {lvl} completely!"
+    assert is_own_item_verdict({"available": True, "verdict": "own_item", "confidence": 0.55})
+    assert not is_own_item_verdict({"available": True, "verdict": "normal", "confidence": 0.95, "reason_tr": ""})
+
+    # 2) Full detector report path on BOTH balanced AND eco profiles: Gemini own_item -> ZERO light, ZERO alert, shield armed
+    for prof in ("balanced", "eco"):
+        folder = os.path.join(tempfile.mkdtemp(prefix=f"ghost_vlm_own_{prof}_"), "alerts")
+        hands_stub = types.SimpleNamespace(works=False, add=lambda *a, **k: None, ask=lambda *a, **k: None, ask_ahead=lambda *a, **k: None)
+        with mock.patch.object(detector, "HandStates", lambda: hands_stub):
+            det = ShopliftingDetector(
+                DetectorConfig(
+                    source="0",
+                    camera_name="Kamera 1",
+                    mode="pose",
+                    alerts_dir=folder,
+                    vlm_check_enabled=True,
+                    performance_profile=prof,
+                )
+            )
+        det._async_temporal = False
+        det._pace_video_models = lambda: None
+        det._movement_trace = lambda tube, spare: None
+        emitted = []
+        asked = []
+        det._emit_alert = lambda **kw: emitted.append(kw) or {"id": "1", "level": kw.get("level", "alarm")}
+        det.vlm_verifier = types.SimpleNamespace(
+            verify=lambda *a, **k: asked.append(k) or {
+                "available": True,
+                "verdict": "own_item",
+                "confidence": 0.68,
+                "reason_tr": "Kendi telefonunu beline koydu",
+            },
+            resting=False,
+            no_answer="",
+            calls_today=1,
+            last_quota={},
+        )
+        st = PersonTrackState(track_id=7, first_seen=0.0)
+        st.last_bbox = BBOX
+        pic = np.full((240, 320, 3), 90, dtype=np.uint8)
+        inp = DecisionInputs(
+            now=50.0, s_score=0.8, n_score=0.05, s_peak=0.8, shop_ema=0.8, hist_len=4,
+            t_shop=0.85, t_place=0.05, mm_p=0.8, mm_thr=0.63, veto_placing=False,
+            rule_alert=True, bag_alert=False, skel_prob=0.7, skel_hard_neg=False,
+            run_shop_now=True, cooldown_ok=True, phone_ok=True, own_ok=True,
+            in_cashier=False, near_shelf=False, sensitivity=0.65, conf_t=0.52,
+            t_mean=0.85, t_checks=6, t_dual=True, item_gone=True,
+        )
+        held = Held(
+            50.0, INSERT_TRIGGER, "", inp, True,
+            dict(
+                frame=pic, bbox=BBOX, confidence=0.90, reason="Kural", track_id=7,
+                camera_name="Kamera 1", camera=None, at=50.0,
+                tube=[pic], vlm_tube=[(50.0, pic, None)], spare=None, calib_features={},
+            ),
+        )
+        det._report(st, held, 50.0)
+        assert len(asked) == 1, f"Gemini VLM must be asked on {prof} profile!"
+        assert not emitted, f"Gemini own_item must emit ZERO alerts on {prof} profile, got {emitted}"
+        assert st.alert_shown_until <= 50.0, f"Red alert light must stay OFF on {prof} profile!"
+        assert st.own_shown_until > 50.0, "Green 'Kendi esyasi' label must activate after Gemini own_item!"
+        assert st.own_shield.is_vlm_own_vetoed(52.0), "VLM own-item shield must stay active for the episode!"
+        assert ("Kamera 1", 7) not in det._focus_until, "Focus ring must NOT flash on Gemini own_item!"
+
+        # Immediate follow-up INSERT_TRIGGER within the same own-item episode is suppressed locally without burning quota!
+        det._report(st, held, 52.0)
+        assert len(asked) == 1 and not emitted, "Follow-up same-episode trigger must stay silent without extra VLM call!"
+
+        # Genuine drawn shelf grasp later MUST immediately disarm the VLM own-item shield!
+        shelf_poly = np.array([[310, 110], [430, 110], [430, 290], [310, 290]], dtype=np.int32)
+        for step in range(4):
+            kps, cf = _kps(r_wrist=(355.0, 190.0), r_elbow=(310.0, 190.0))
+            st.own_shield.update(53.0 + step * 0.2, kps, cf, BBOX, shelf_polys=[shelf_poly])
+        assert not st.own_shield.is_vlm_own_vetoed(54.0), "Shelf grasp must disarm VLM own-item shield!"
+
+    # 3) Entered frame ALREADY holding phone with intake_state='DISARDAN' (no prior pocket touch) -> STILL arms shield!
+    sh_dis = OwnItemShield()
+    returned_dis = False
+    for step in range(18):
+        now = 900.0 + step * 0.2
+        if step < 10:
+            rw, re = (234.0, 168.0), (272.0, 208.0)
+            nose, l_ear, r_ear = (232.0, 118.0), (212.0, 104.0), (248.0, 104.0)
+            ist = "DISARDAN"
+        else:
+            rw, re = (230.0, 242.0), (276.0, 232.0)
+            nose, l_ear, r_ear = (230.0, 110.0), (212.0, 106.0), (248.0, 106.0)
+            ist = "GIZLI"
+        kps, cf = _kps(r_wrist=rw, r_elbow=re, nose=nose, l_ear=l_ear, r_ear=r_ear)
+        res = sh_dis.update(now, kps, cf, BBOX, intake_state=ist)
+        if res["returned"]:
+            returned_dis = True
+    assert returned_dis and sh_dis.is_vetoed(904.5), "Phone gaze + tuck must NOT be wiped out by DISARDAN/GIZLI!"

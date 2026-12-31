@@ -1109,8 +1109,11 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 is_fall_alert = bool(fall_res["alert"])
                 is_fallen = bool(fall_res["fallen"])
 
-            # Only paint the live box RED once an alert is ACTUALLY confirmed & emitted (never before Cloud VLM verifies!).
+            # Only paint the live box RED & trigger alarm light/focus once an alert is ACTUALLY confirmed & emitted
+            # (never flash red/orange warning or ODAK ring before Cloud Gemini VLM verifies!).
             confirmed_red = (is_alert and not self.config.vlm_check_enabled) or now < state.alert_shown_until
+            if not confirmed_red and now < state.own_shown_until:
+                disp_lbl = "Kendi esyasi"
             if is_fall_alert:
                 color = (40, 40, 255)
                 label = f"ID:{tid} | DUSME / BAYILMA!"
@@ -1120,29 +1123,39 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
             elif confirmed_red:
                 color = (0, 140, 255)
                 label = f"ID:{tid} | {ALERT_MESSAGE} (%{int(det_conf * 100)})"
-            elif is_alert:
-                color = (0, 190, 255)
-                label = f"ID:{tid} | Inceleniyor..."
-            elif disp_lbl == "Elinde":
-                color = (0, 190, 255)
-                label = f"ID:{tid} | Elinde"
             elif disp_lbl == "Kendi esyasi":
                 color = (140, 200, 140)
                 label = f"ID:{tid} | Kendi esyasi"
+            elif is_alert and self.config.vlm_check_enabled:
+                # Silent verification while Gemini checks: no warning light/flash if Gemini says own_item!
+                color = (60, 210, 110)
+                label = f"ID:{tid}"
+            elif disp_lbl == "Elinde":
+                color = (0, 190, 255)
+                label = f"ID:{tid} | Elinde"
             else:
                 color = (60, 210, 110)
                 label = f"ID:{tid}"
 
-            # Holding something, or bringing it near a pocket, is not worth a colour change: only a confirmed alert is.
+            # Holding something, or waiting on silent Gemini verification, is not worth a warning light: only a confirmed alert is.
             show_alert = confirmed_red
             detailed = self.config.overlay_style == "detayli"
-            overlay_state = "alert" if (show_alert or is_fallen) else ("suspicious" if (disp_lbl == "Elinde" or is_alert) and detailed else "normal")
-            overlay_status = "DUSME / BAYILMA!" if is_fallen else (ALERT_MESSAGE if show_alert else ("Inceleniyor..." if is_alert else disp_lbl))
+            silent_vlm_pending = bool(is_alert and self.config.vlm_check_enabled and not confirmed_red)
+            overlay_state = (
+                "alert"
+                if (show_alert or is_fallen)
+                else ("suspicious" if (disp_lbl == "Elinde" and detailed and not silent_vlm_pending) else "normal")
+            )
+            overlay_status = (
+                "DUSME / BAYILMA!"
+                if is_fallen
+                else (ALERT_MESSAGE if show_alert else ("Normal" if silent_vlm_pending else disp_lbl))
+            )
             draw_person_overlay(
                 annotated,
                 bbox=bbox,
                 track_id=tid,
-                activity_label=disp_lbl,
+                activity_label="Normal" if silent_vlm_pending else disp_lbl,
                 status_label=overlay_status,
                 alert_state=overlay_state,
                 mask=None,
@@ -1159,7 +1172,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     "color": color,
                     "confirmed": show_alert or is_fallen,
                     "overlay": {
-                        "activity": disp_lbl,
+                        "activity": "Normal" if silent_vlm_pending else disp_lbl,
                         "status": overlay_status,
                         "state": overlay_state,
                         "kps": None if kps_f is None else np.asarray(kps_f, dtype=np.float32).copy(),
@@ -1173,11 +1186,11 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
             if self.config.focus_zoom_enabled:
                 if is_fall_alert:
                     self._focus_until[self._active_camera_name, tid] = now + 5.0
-                if is_alert or is_fall_alert or now < self._focus_until.get((self._active_camera_name, tid), 0.0):
+                if confirmed_red or is_fall_alert or now < self._focus_until.get((self._active_camera_name, tid), 0.0):
                     tag_m = "ACIL ODAK" if is_fallen else "ODAK"
                     focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, tag_m)
                     multi_focus_items.append((tid, bbox, tag_m))
-                elif disp_lbl == "Elinde":
+                elif disp_lbl == "Elinde" and not silent_vlm_pending:
                     if focus_candidate is None:
                         focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "TAKIP")
                     multi_focus_items.append((tid, bbox, "TAKIP"))

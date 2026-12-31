@@ -586,6 +586,7 @@ class _BulgeMem:
     coat_streak: int = 0
     bag_streak: int = 0
     last_fired: float = -1e9
+    fire_count: int = 0
 
 
 class GarmentBulgeDetector:
@@ -599,15 +600,17 @@ class GarmentBulgeDetector:
     def __init__(
         self,
         *,
-        coat_ratio_thr: float = 1.24,
-        bag_ratio_thr: float = 1.28,
-        sustain_frames: int = 3,
-        cooldown_sec: float = 12.0,
+        coat_ratio_thr: float = 1.32,
+        bag_ratio_thr: float = 1.30,
+        sustain_frames: int = 5,
+        cooldown_sec: float = 45.0,
+        max_fires_per_track: int = 2,
     ) -> None:
         self.coat_ratio_thr = float(coat_ratio_thr)
         self.bag_ratio_thr = float(bag_ratio_thr)
         self.sustain_frames = max(2, int(sustain_frames))
         self.cooldown_sec = float(cooldown_sec)
+        self.max_fires_per_track = max(1, int(max_fires_per_track))
         self._lock = threading.Lock()
         self._mem: Dict[Tuple[str, int], _BulgeMem] = {}
 
@@ -654,6 +657,9 @@ class GarmentBulgeDetector:
                 m.bag_streak = 0
                 return None
 
+            if m.fire_count >= self.max_fires_per_track:
+                return None
+
             # Phase 2: Post-shelf comparison against clean entry baseline
             ev: Optional[BulgeAlertEvent] = None
             if len(m.baseline_torso) >= 3:
@@ -667,6 +673,7 @@ class GarmentBulgeDetector:
                     if m.coat_streak >= self.sustain_frames and (now - m.last_fired) >= self.cooldown_sec:
                         m.last_fired = now
                         m.coat_streak = 0
+                        m.fire_count += 1
                         ev = BulgeAlertEvent(
                             track_id=int(track_id),
                             kind="coat_bulge",
@@ -685,6 +692,7 @@ class GarmentBulgeDetector:
                     if m.bag_streak >= self.sustain_frames and (now - m.last_fired) >= self.cooldown_sec:
                         m.last_fired = now
                         m.bag_streak = 0
+                        m.fire_count += 1
                         ev = BulgeAlertEvent(
                             track_id=int(track_id),
                             kind="bag_bulge",

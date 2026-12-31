@@ -394,6 +394,18 @@ class OwnItemShield:
         self.own_item_hist = None
         self.visual_match_score = 0.0
 
+    def arm_from_vlm(self, now: float, duration_sec: float = 14.0) -> None:
+        """Arm own-item veto directly from a Cloud Gemini VLM `own_item` verdict."""
+        end_ts = float(now) + max(4.0, float(duration_sec))
+        self.cycle_state = "VUCUDA_DONDU"
+        self.armed_until = max(self.armed_until, end_ts)
+        self.suppress_until = max(self.suppress_until, end_ts)
+        self.reason = "gemini_vlm_own_item"
+
+    def is_vlm_own_vetoed(self, now: float) -> bool:
+        """True while a Gemini-confirmed `own_item` veto is still active (disarms on shelf grasp)."""
+        return self.reason == "gemini_vlm_own_item" and now <= self.suppress_until
+
     def is_vetoed(self, now: float) -> bool:
         """True while own-item cycle/posture/return cool-off actively vetoes theft alarms."""
         return (
@@ -467,10 +479,6 @@ class OwnItemShield:
             self.reset()
             return self._status(now, active=False, returned=False)
 
-        if intake_state in ("DISARDAN", "GIZLI"):
-            self.reset()
-            return self._status(now, active=False, returned=False)
-
         if self.cycle_state in ("CEPTEN_CIKTI", "ELDE_BAKMA") and now > self.armed_until:
             self.cycle_state = "IDLE"
             self.exit_zone = ""
@@ -480,6 +488,15 @@ class OwnItemShield:
             self.cycle_state = "IDLE"
             self.exit_zone = ""
             self.exit_side = ""
+            if self.reason == "gemini_vlm_own_item":
+                self.reason = ""
+
+        # Do NOT let local body_intake_rule's DISARDAN/GIZLI wipe out an already-armed own-item cycle
+        # or Gemini-confirmed own_item shield — genuine shelf reaches still disarm via `external_shelf_disarm` below!
+        # Only immediately reject raw GIZLI when the shield is NOT yet active (never arm on an unshielded tuck).
+        if intake_state == "GIZLI" and not self.is_vetoed(now):
+            self.reset()
+            return self._status(now, active=False, returned=False)
 
         lw = _kp_valid(kps, confs, KP_L_WRIST, KP_MIN_CONF)
         rw = _kp_valid(kps, confs, KP_R_WRIST, KP_MIN_CONF)
@@ -669,12 +686,18 @@ class OwnItemShield:
             and math.hypot(lw[0] - rw[0], lw[1] - rw[1]) <= 0.55 * geom.torso_w
         )
 
+        recent_far_reach = any(
+            0.0 <= (now - hm.was_far_outside_ts) <= 2.2 for hm in (self.left, self.right)
+        )
         posture_ok = (
             bool(chest_hands)
             and upright_torso
             and not scanning_now
             and not any_rapid_plunge
-            and (gaze_down or two_hand_chest or self.cycle_state == "CEPTEN_CIKTI")
+            and (
+                self.cycle_state == "CEPTEN_CIKTI"
+                or (not recent_far_reach and (gaze_down or two_hand_chest))
+            )
         )
         if posture_ok:
             self.viewing_sec = min(10.0, self.viewing_sec + step_inc)
