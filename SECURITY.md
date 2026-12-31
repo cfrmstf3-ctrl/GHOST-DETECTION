@@ -26,6 +26,7 @@ Ghost Detection Pro is designed as an **Edge-First, Zero-Plaintext-At-Rest** sec
 
 Please **do not** open public GitHub Issues for sensitive security vulnerabilities.
 
-1. Use GitHub's **Private Vulnerability Reporting** under the **Security → Advisories** tab of `cfrmstf3-ctrl/GHOST-DETECTION`.
-2. Include steps to reproduce, affected version/file, and potential impact.
-3. We acknowledge reports within **48 hours** and release verified Ed25519-signed patches promptly.
+1. Submit a private advisory directly at: https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/security/advisories/new
+2. Or contact the maintainer via email: `security@ghostdetection.local` (or GitHub profile `@cfrmstf3-ctrl`).
+3. Include steps to reproduce, affected version/file, and potential impact.
+4. **Disclosure SLA:** We acknowledge reports within **48 hours**, triage severity within **72 hours**, and release verified Ed25519-signed patches promptly.

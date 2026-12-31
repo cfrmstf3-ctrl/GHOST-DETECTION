@@ -14,12 +14,13 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: read-all
 
 jobs:
   setup-exe:
     runs-on: windows-2022
+    permissions:
+      contents: write
     timeout-minutes: 60
     defaults:
       run:

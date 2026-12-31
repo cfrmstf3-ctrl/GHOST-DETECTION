@@ -128,11 +128,13 @@ Her push'ta GitHub Actions üzerinde gerçek TLS + AES-256-GCM şifreli `Ghost C
 
 | k6 Metriği (Resmî GitHub Actions Ölçümü) | Sonuç | SLO Hedefi |
 | --- | ---: | --- |
-| **Toplam İstek & Verim** | **`4.007 istek`** (`180,6 req/sn`) | 20 eşzamanlı VU |
-| **Hata Oranı (`http_req_failed`)** | **`%0,00`** (`0 / 4.007`) | `< %1,0` |
-| **Genel Gecikme (`p50` / `p95`)** | **`40,6 ms` / `43,2 ms`** | `p95 < 350 ms` |
+| **Toplam İstek & Verim** | **`4.022 istek`** (`179,9 req/sn`) | 20 eşzamanlı VU |
+| **Hata Oranı (`http_req_failed`)** | **`%0,00`** (`0 / 4.022`) | `< %1,0` |
+| **Genel Gecikme (`p50` / `p95` / `p99`)** | **`40,5 ms` / `42,5 ms` / `43,9 ms`** | `p95 < 350 ms` |
+| **Mağaza Heartbeat + Pilot Rapor (`p95`)** | **`3,1 ms`** (AES-256-GCM şifreli yazma) | `< 300 ms` |
+| **Admin Overview Şifreli Okuma (`p95`)** | **`44,9 ms`** | `< 400 ms` |
 
-- Canlı k6 sonuç tablosu ve indirilebilir `k6_summary.json` raporu her çalışmada **Actions → k6 Load & Stress Test** sekmesinde yayınlanır.
+- Canlı k6 sonuç tablosu ve indirilebilir `k6_summary.json` raporu her çalışmada **Actions → k6 Load & Stress Test** sekmesinde yayınlanır; ayrıca **SBOM & Code Coverage** iş akışı her push'ta resmî **`CycloneDX v1.6` SBOM** (`15` bağımlılık) ve çekirdek test kapsama raporu (**`%70,1`**) üretir.
 
 ### 3. Gerçek Saha CCTV Holdout Doğrulaması (Şeffaflık Kaydı)
 Aşağıdaki rakamlar eğitimde hiç kullanılmamış gerçek CCTV kliplerinde **yalnızca yerel CPU** (`balanced` profil, bulut Gemini VLM kapalı) ile ölçülmüştür; tam rapor **[GHOST DETECTION/VERIFICATION_REPORT.md](GHOST%20DETECTION/VERIFICATION_REPORT.md)** dosyasındadır:
