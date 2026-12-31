@@ -113,6 +113,15 @@ class SetupScriptTests(unittest.TestCase):
         db.commit()
         db.close()
         self._sh("-c", "systemctl start")
+        # Wait briefly for the simulated OLD_HUB process to bind its port on slower CI runners
+        import time
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                self._health("http")
+                break
+            except OSError:
+                time.sleep(0.1)
 
     @staticmethod
     def _tool(path: Path, line: str) -> None:
