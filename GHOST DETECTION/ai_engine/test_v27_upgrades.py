@@ -211,8 +211,8 @@ def test_central_hub_v3_admin_panel_and_license_telegram_db():
     from hub_ui import ADMIN_DASHBOARD_HTML
     from hub_vault import Vault
 
-    # Web Admin UI v3.0 features
-    for tok in ("v3.0 Pro", "renderQrSvg", "openQrModal", "openStoreModal", "bulkCmd", "extendLic", "exportLicensesCsv", "setVidRate", "stepVid"):
+    # Web Admin UI v3.5 Enterprise features
+    for tok in ("v3.5 Enterprise", "licEditModal", "bulkExtendSelected", "simStores", "dbHealthInfo", "renderQrSvg", "openQrModal", "openStoreModal", "bulkCmd", "extendLic", "exportLicensesCsv", "setVidRate", "stepVid"):
         assert tok in ADMIN_DASHBOARD_HTML, f"Missing {tok} in hub_ui.py"
 
     # Per-license encrypted Telegram isolation + extend + bulk commands
