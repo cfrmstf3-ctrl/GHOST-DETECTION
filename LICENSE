@@ -1,24 +1,21 @@
-Ghost Detection Pro — Proprietary Source-Available License
-Copyright (c) 2025-2026 Ghost Detection Security (cfrmstf3-ctrl). All rights reserved.
+MIT License
 
-1. Public Inspection & Security Auditing Permitted
-   The source code in this repository is made publicly available for transparency,
-   KVKK (Law No. 6698) privacy verification, independent security auditing, and
-   non-commercial academic review.
+Copyright (c) 2025-2026 Ghost Detection Security (cfrmstf3-ctrl)
 
-2. Commercial Use & Redistribution Reserved
-   You may NOT copy, modify, host, sublicense, resell, white-label, or deploy
-   this software (in whole or in part) in any commercial or retail production
-   environment without a valid signed Ghost Detection Pro license key issued
-   by the copyright holder.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-3. Third-Party Components
-   Third-party libraries and model runtimes remain governed by their respective
-   open-source licenses, listed in `GHOST DETECTION/THIRD_PARTY_NOTICES.txt`.
-
-4. Full End-User Product License & KVKK Notice
-   The binding end-user product license terms are published in
-   `GHOST DETECTION/LICENSE.txt`.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED.
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

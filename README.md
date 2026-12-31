@@ -10,6 +10,7 @@
 [![GitHub Pages](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/actions/workflows/pages/pages-build-deployment/badge.svg)](https://cfrmstf3-ctrl.github.io/GHOST-DETECTION/)
 
 [![GitHub Release](https://img.shields.io/github/v/release/cfrmstf3-ctrl/GHOST-DETECTION?style=flat-square&color=0ea5e9)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/releases)
+[![License: MIT](https://img.shields.io/github/license/cfrmstf3-ctrl/GHOST-DETECTION?style=flat-square&color=22c55e)](LICENSE)
 [![Last Commit](https://img.shields.io/github/last-commit/cfrmstf3-ctrl/GHOST-DETECTION?style=flat-square&color=6366f1)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/commits/main)
 [![Dependabot](https://img.shields.io/badge/Dependabot-Enabled-025e8c?style=flat-square&logo=dependabot&logoColor=white)](https://github.com/cfrmstf3-ctrl/GHOST-DETECTION/security/dependabot)
 ![Python](https://img.shields.io/badge/Python-3.12%20(Zero%20PyTorch)-3776AB?style=flat-square&logo=python&logoColor=white)
