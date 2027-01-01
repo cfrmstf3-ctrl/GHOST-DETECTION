@@ -701,8 +701,8 @@ async def api_pilot_finetune(request: Request, dry_run: bool = Query(default=Fal
     if res.get("applied") and state.detector is not None and hasattr(state.detector, "_load_aux_brains"):
         try:
             state.detector._load_aux_brains()
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ValueError) as exc:
+            state.logger.warning("Ince ayar sonrasi model yenileme uyarisi: %s", exc)
     state.audit(request, "pilot.finetune", summary=str(res.get("message") or "")[:120])
     return res
 
