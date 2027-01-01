@@ -64,15 +64,96 @@ def make_license_pair_token(license_id: str = "", hwid: str = "") -> str:
 
 
 def build_telegram_qr_links(bot_username: str, pair_token: str) -> Dict[str, str]:
-    """Build Telegram deep-link URLs for private DM (?start=) and dedicated store group (?startgroup=)."""
+    """Build Telegram deep-link URLs for private DM (?start=), store group (?startgroup=),
+    and admin-ready store group (?startgroup=...&admin=invite_users+manage_chat) so the bot
+    can immediately generate a 1-QR staff invite link for the entire store team."""
     bot = str(bot_username or "").strip().lstrip("@")
     tok = str(pair_token or "").strip().upper()
     if not bot or not tok:
-        return {"private_url": "", "group_url": ""}
+        return {"private_url": "", "group_url": "", "group_admin_url": ""}
     return {
         "private_url": f"https://t.me/{bot}?start={tok}",
         "group_url": f"https://t.me/{bot}?startgroup={tok}",
+        "group_admin_url": f"https://t.me/{bot}?startgroup={tok}&admin=invite_users+manage_chat",
     }
+
+
+def get_or_create_group_invite_link(
+    bot_token: str,
+    chat_id: str,
+    *,
+    store_name: str = "Mağaza",
+    timeout: float = 6.0,
+) -> Dict[str, Any]:
+    """Generate or fetch a Telegram group invite link (`https://t.me/+...`) so unlimited store
+    employees can scan ONE QR code and all join the store's single alert group."""
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or ":" not in tok:
+        return {"ok": False, "invite_link": "", "error": "Telegram Bot Token eksik."}
+    if not cid:
+        return {"ok": False, "invite_link": "", "error": "Önce mağaza grubunu bağlayın."}
+    if not cid.startswith("-"):
+        return {
+            "ok": False,
+            "invite_link": "",
+            "is_private": True,
+            "error": "Bağlı sohbet özel sohbet görünüyor. Tüm personelin tek grupta toplanması için '👥 Mağaza Grubu' QR koduyla bir Telegram grubuna bağlayın.",
+        }
+    try:
+        import requests
+
+        label = f"{str(store_name or 'Magaza').strip()[:20]} Personel QR"
+        # 1) Best: create a dedicated labeled invite link without revoking existing links
+        r1 = requests.post(
+            f"https://api.telegram.org/bot{tok}/createChatInviteLink",
+            json={"chat_id": cid, "name": label},
+            timeout=timeout,
+        )
+        if r1.status_code == 200:
+            d1 = r1.json() or {}
+            link1 = str(((d1.get("result") or {}).get("invite_link")) or "").strip()
+            if d1.get("ok") and link1.startswith("https://t.me/"):
+                return {"ok": True, "invite_link": link1, "source": "createChatInviteLink"}
+
+        # 2) Fallback: export primary invite link
+        r2 = requests.post(
+            f"https://api.telegram.org/bot{tok}/exportChatInviteLink",
+            json={"chat_id": cid},
+            timeout=timeout,
+        )
+        if r2.status_code == 200:
+            d2 = r2.json() or {}
+            link2 = str(d2.get("result") or "").strip()
+            if d2.get("ok") and link2.startswith("https://t.me/"):
+                return {"ok": True, "invite_link": link2, "source": "exportChatInviteLink"}
+
+        # 3) Fallback: read existing invite_link from getChat
+        r3 = requests.get(
+            f"https://api.telegram.org/bot{tok}/getChat",
+            params={"chat_id": cid},
+            timeout=timeout,
+        )
+        if r3.status_code == 200:
+            d3 = r3.json() or {}
+            res3 = d3.get("result") or {}
+            link3 = str(res3.get("invite_link") or "").strip()
+            if d3.get("ok") and link3.startswith("https://t.me/"):
+                return {
+                    "ok": True,
+                    "invite_link": link3,
+                    "chat_title": str(res3.get("title") or ""),
+                    "source": "getChat",
+                }
+
+        return {
+            "ok": False,
+            "invite_link": "",
+            "needs_admin": True,
+            "error": "Botun grupta 'Kullanıcıları bağlantıyla davet et' (Yönetici) yetkisi yok. Botu grupta yönetici yapıp 'Davet QR Yenile'ye basın veya grubun davet linkini aşağıya yapıştırın.",
+        }
+    except Exception as exc:
+        return {"ok": False, "invite_link": "", "error": f"Grup davet linki alınamadı: {redact_secrets(str(exc))}"}
 
 
 def get_telegram_bot_username(bot_token: str, timeout: float = 6.0) -> Dict[str, Any]:
@@ -145,8 +226,8 @@ def poll_telegram_qr_pair(
             lic_note = f" (Lisans: {license_id})" if license_id else ""
             confirm = (
                 f"✅ Ghost Detection Pro — {store_name}{lic_note} Telegram bağlantısı QR ile kuruldu!\n"
-                f"Bu sohbet yalnızca bu lisansın/mağazanın alarmlarına özeldir.\n"
-                f"Komutlar: /durum · /ozet · /sustur 30 · /ac"
+                f"Bu mağazanın tüm alarmları yalnızca bu grupta/sohbette toplanacaktır.\n"
+                f"Komutlar: /durum · /ozet · /davet · /sustur 30 · /ac"
             )
             try:
                 requests.post(
@@ -258,8 +339,14 @@ class TelegramCommandBot:
         self._offset: int = 0
         self._lock = threading.Lock()
         self._muted_until: float = 0.0
+        self._pause_poll_until: float = 0.0
         self._last_poll_ok: float = 0.0
         self._running: bool = False
+
+    def pause_polling(self, seconds: float = 12.0) -> None:
+        """Temporarily pause background getUpdates so active QR pairing never hits HTTP 409 conflict."""
+        with self._lock:
+            self._pause_poll_until = max(self._pause_poll_until, time.time() + max(1.0, float(seconds)))
 
     @property
     def is_running(self) -> bool:
@@ -299,6 +386,10 @@ class TelegramCommandBot:
             "mute_remaining_sec": rem_sec,
             "kvkk_blur_faces": bool(cfg.get("kvkk_blur_faces", True)),
             "last_poll_ok": self._last_poll_ok,
+            "chat_id": cid,
+            "chat_title": str(cfg.get("telegram_chat_title") or ""),
+            "is_group": cid.startswith("-"),
+            "invite_link": str(cfg.get("telegram_group_invite_url") or ""),
         }
 
     def start(self) -> None:
@@ -337,6 +428,11 @@ class TelegramCommandBot:
             allowed = self._allowed_chat_ids(cfg)
             if not tok or not allowed:
                 self._stop.wait(4.0)
+                continue
+            with self._lock:
+                pause_rem = self._pause_poll_until - time.time()
+            if pause_rem > 0.0:
+                self._stop.wait(min(2.0, pause_rem))
                 continue
             try:
                 import requests
@@ -535,10 +631,27 @@ class TelegramCommandBot:
             self.set_mute_minutes(0)
             return "🔔 Telegram bildirimleri yeniden açıldı."
 
+        if cmd in ("/davet", "/link", "/ekip"):
+            inv = str(cfg.get("telegram_group_invite_url") or "").strip()
+            if not inv:
+                tok_c = str(cfg.get("telegram_bot_token") or "").strip()
+                cid_c = str(cfg.get("telegram_chat_id") or "").strip()
+                if tok_c and cid_c.startswith("-"):
+                    res_inv = get_or_create_group_invite_link(tok_c, cid_c, store_name=store)
+                    if res_inv.get("ok") and res_inv.get("invite_link"):
+                        inv = str(res_inv["invite_link"])
+            if inv:
+                return (
+                    f"👥 {store} Personel Grup Katılım Linki:\n{inv}\n\n"
+                    f"Mağazadaki tüm personel bu linkten veya paneldeki QR koddan aynı gruba katılabilir."
+                )
+            return "ℹ️ Grup davet linki alınamadı. Botu bu grupta yönetici yapın ('Kullanıcıları bağlantıyla davet et') veya panelden davet linkini kaydedin."
+
         return (
             f"🤖 Ghost Detection Pro v{APP_VERSION} Komutları:\n"
             "/durum — Anlık kamera, FPS ve sistem durumu\n"
             "/ozet — Günlük vaka özeti\n"
+            "/davet — Personel gruba katılım linkini paylaş\n"
             "/sustur 30 — Mal diziminde 30 dk bildirimi sustur\n"
             "/ac — Susturmayı hemen kapat"
         )

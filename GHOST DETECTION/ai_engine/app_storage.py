@@ -380,6 +380,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "telegram_chat_title": "",
+    "telegram_group_invite_url": "",
     "telegram_pair_token": "",
     "telegram_staff_chat_ids": "",      # Optional cashier/security group Chat ID(s), comma-separated (urgent red alarms ONLY)
     "notify_suspects": True,  # what is not certain (yellow) goes to the owner's Telegram as well, without a sound

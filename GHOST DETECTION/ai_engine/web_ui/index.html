@@ -352,25 +352,46 @@
                 <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
                   <div id="tgPanelQrCanvas" style="background:#fff;padding:6px;border-radius:8px;display:inline-block"></div>
                   <div style="flex:1;min-width:180px">
-                    <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px" id="tgPanelQrTitle">Bu Lisansa Özel Telegram QR</div>
+                    <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px" id="tgPanelQrTitle">1. Adım — Mağaza Grubunu Bağla (1 Kez)</div>
                     <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap">
-                      <button type="button" class="btn btn-primary btn-sm" id="btnPanelQrGrp">👥 Mağaza Grubu</button>
+                      <button type="button" class="btn btn-primary btn-sm" id="btnPanelQrGrp">👥 Tek Mağaza Grubu</button>
                       <button type="button" class="btn btn-ghost btn-sm" id="btnPanelQrPriv">👤 Özel Sohbet</button>
                     </div>
                     <div id="tgPanelQrLink" style="font-family:var(--mono);font-size:0.74rem;word-break:break-all;margin-bottom:6px"></div>
-                    <div id="tgPanelQrStatus" class="card-sub">⏳ QR'ı telefondan okutup Başlat'a basın; otomatik bağlanacak...</div>
+                    <div id="tgPanelQrStatus" class="card-sub">⏳ Yönetici telefonundan okutup mağaza grubunu seçin; tüm bildirimler bu tek gruba gelir.</div>
+                  </div>
+                </div>
+              </div>
+              <div id="tgStaffJoinQrBox" style="display:none;padding:12px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;background:rgba(14,116,144,0.12);margin-bottom:10px">
+                <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+                  <div id="tgStaffJoinQrCanvas" style="background:#fff;padding:6px;border-radius:8px;display:inline-block"></div>
+                  <div style="flex:1;min-width:200px">
+                    <div style="font-weight:700;font-size:0.9rem;margin-bottom:4px;color:var(--cyan)" id="tgStaffJoinTitle">👥 Personel Katılım QR Kodu (Tek Grup)</div>
+                    <div class="card-sub" style="margin-bottom:8px">Mağazadaki tüm kasiyer, güvenlik ve yöneticiler bu QR'ı okutarak <b>aynı mağaza grubuna</b> katılır; tüm alarmlar bu tek gruba gelir.</div>
+                    <div id="tgStaffJoinLink" style="font-family:var(--mono);font-size:0.74rem;word-break:break-all;margin-bottom:8px"></div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                      <button type="button" class="btn btn-primary btn-sm" id="btnCopyStaffInvite">📋 Linki Kopyala</button>
+                      <button type="button" class="btn btn-sm" id="btnPrintStaffQr">🖨️ QR Yazdır</button>
+                      <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshGroupInvite">🔄 Davet QR Yenile</button>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                      <input class="input" id="tgManualInviteInput" placeholder="Veya grup davet linkini yapıştır (https://t.me/+...)" style="flex:1;min-width:160px;font-size:0.78rem">
+                      <button type="button" class="btn btn-sm" id="btnSaveManualInvite">Kaydet</button>
+                    </div>
+                    <div id="tgStaffJoinHint" class="card-sub" style="margin-top:6px"></div>
                   </div>
                 </div>
               </div>
               <div class="set-btns">
                 <button class="btn btn-sm" id="btnPanelTgQr">📱 QR ile Bağla</button>
+                <button class="btn btn-sm" id="btnShowStaffQr">👥 Personel Katılım QR</button>
                 <button class="btn btn-primary btn-sm" id="btnPanelSaveTestTg">Kaydet ve dene</button>
                 <button class="btn btn-sm" id="btnQuickTest">Örnek uyarı gönder</button>
                 <button class="btn btn-sm" id="btnTgMute30">30 dakika sustur</button>
                 <button class="btn btn-success btn-sm" id="btnTgUnmute" style="display:none">Bildirimi aç</button>
               </div>
               <div id="tgPanelMsg"></div>
-              <div class="card-sub">Telegram'dan da yazabilirsiniz: /durum, /ozet, /sustur 30, /ac</div>
+              <div class="card-sub">Telegram'dan da yazabilirsiniz: /durum, /ozet, /davet, /sustur 30, /ac</div>
             </div>
 
             <div class="card">

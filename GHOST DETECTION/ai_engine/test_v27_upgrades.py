@@ -87,6 +87,42 @@ def test_per_license_telegram_qr_isolation_and_pairing():
     assert res_b["paired"] and res_b["chat_id"] == "-100999222" and res_b["chat_title"] == "Market B Grubu"
     assert len(sent_msgs) == 2 and sent_msgs[0][1]["chat_id"] == "-100111888" and sent_msgs[1][1]["chat_id"] == "-100999222"
 
+    # Single Store Group + Unlimited Staff Join QR invite link generation & /davet command
+    from telegram_bot import TelegramCommandBot, get_or_create_group_invite_link
+
+    assert "admin=invite_users" in links_a["group_admin_url"]
+
+    class _InvResp:
+        def __init__(self, code, body):
+            self.status_code = code
+            self._body = body
+        def json(self):
+            return self._body
+
+    with mock.patch(
+        "requests.post",
+        return_value=_InvResp(200, {"ok": True, "result": {"invite_link": "https://t.me/+StorePilotJoin99"}}),
+    ):
+        inv = get_or_create_group_invite_link("123:ABC", "-100111888", store_name="Pilot Market")
+    assert inv["ok"] and inv["invite_link"] == "https://t.me/+StorePilotJoin99"
+
+    # Private chat must clearly instruct to pair a store group instead
+    inv_priv = get_or_create_group_invite_link("123:ABC", "123456789", store_name="Pilot Market")
+    assert not inv_priv["ok"] and inv_priv.get("is_private")
+
+    # /davet slash command replies with the single group invite link
+    bot = TelegramCommandBot(get_config=lambda: {}, get_detector=lambda: None)
+    reply_davet = bot.execute_command("/davet", [], cfg={"store_name": "Pilot Market", "telegram_group_invite_url": "https://t.me/+StorePilotJoin99"})
+    assert "https://t.me/+StorePilotJoin99" in reply_davet
+
+    # UI contains Staff Group Join QR box, print poster button & group-invite endpoint
+    html = (AI_DIR / "web_ui" / "index.html").read_text(encoding="utf-8")
+    js = (AI_DIR / "web_ui" / "app.js").read_text(encoding="utf-8")
+    setup = (AI_DIR / "web_ui" / "setup.html").read_text(encoding="utf-8")
+    assert 'id="tgStaffJoinQrBox"' in html and 'id="btnPrintStaffQr"' in html
+    assert "/api/telegram/group-invite" in js and "renderStaffJoinQr" in js
+    assert 'id="wStaffJoinQrBox"' in setup and "/api/telegram/group-invite" in setup
+
 
 def test_ring_buffer_retention_mirror_flush_and_exact_theft_centered_clip():
     # 1) Ring buffer retains >= 24 seconds even with clip_pre_seconds=5 (never evicts during VLM/ClipAI waits)

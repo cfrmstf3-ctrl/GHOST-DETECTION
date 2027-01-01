@@ -24,6 +24,7 @@ from server_state import state
 from telegram_bot import (
     build_telegram_qr_links,
     discover_telegram_chat_id,
+    get_or_create_group_invite_link,
     get_telegram_bot_username,
     make_license_pair_token,
     poll_telegram_qr_pair,
@@ -764,11 +765,19 @@ class TelegramQrPairPollPayload(BaseModel):
     telegram_bot_token: str = ""
 
 
+class TelegramGroupInvitePayload(BaseModel):
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    manual_invite_url: str = ""
+
+
 @router.post("/api/telegram/qr-pair/start")
 async def api_telegram_qr_pair_start(payload: TelegramQrPairStartPayload, request: Request):
-    """Prepare a per-license isolated Telegram QR deep-link (private DM & dedicated store group)."""
+    """Prepare a per-license isolated Telegram QR deep-link (store group with invite admin + private DM)."""
     if state.config_store is None:
         return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    if state.telegram_bot is not None and hasattr(state.telegram_bot, "pause_polling"):
+        state.telegram_bot.pause_polling(18.0)
     cur = state.config_store.load()
     tok = (
         payload.telegram_bot_token.strip()
@@ -804,6 +813,7 @@ async def api_telegram_qr_pair_start(payload: TelegramQrPairStartPayload, reques
             "error": info.get("error") or "Bot doğrulanamadı.",
         }
     links = build_telegram_qr_links(str(info["bot_username"]), pair_tok)
+    cid_cur = str(cur.get("telegram_chat_id") or "").strip()
     state.audit(request, "telegram.qr_start", summary=f"Lisansa ozel Telegram QR hazirlandi (@{info['bot_username']})")
     return {
         "ok": True,
@@ -812,17 +822,22 @@ async def api_telegram_qr_pair_start(payload: TelegramQrPairStartPayload, reques
         "license_id": lic_id,
         "private_url": links["private_url"],
         "group_url": links["group_url"],
-        "configured": bool(cur.get("telegram_chat_id")),
-        "chat_id": str(cur.get("telegram_chat_id") or ""),
+        "group_admin_url": links["group_admin_url"],
+        "configured": bool(cid_cur),
+        "chat_id": cid_cur,
         "chat_title": str(cur.get("telegram_chat_title") or ""),
+        "is_group": cid_cur.startswith("-"),
+        "invite_link": str(cur.get("telegram_group_invite_url") or ""),
     }
 
 
 @router.post("/api/telegram/qr-pair/poll")
 async def api_telegram_qr_pair_poll(payload: TelegramQrPairPollPayload, request: Request):
-    """Poll Telegram for THIS license's unique QR token and auto-bind its isolated chat/group."""
+    """Poll Telegram for THIS license's unique QR token and auto-bind its isolated store group + staff invite QR."""
     if state.config_store is None:
         return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    if state.telegram_bot is not None and hasattr(state.telegram_bot, "pause_polling"):
+        state.telegram_bot.pause_polling(10.0)
     cur = state.config_store.load()
     tok = (
         payload.telegram_bot_token.strip()
@@ -840,27 +855,107 @@ async def api_telegram_qr_pair_poll(payload: TelegramQrPairPollPayload, request:
         lambda: poll_telegram_qr_pair(tok, pair_tok, store_name=store_name, license_id=lic_id),
     )
     if res.get("paired") and res.get("chat_id"):
-        merged = state.config_store.merge_partial({
+        cid_new = str(res["chat_id"]).strip()
+        is_grp = cid_new.startswith("-") or str(res.get("chat_type") or "") in ("group", "supergroup")
+        invite_link = ""
+        invite_hint = ""
+        if is_grp:
+            inv_res = await asyncio.get_running_loop().run_in_executor(
+                None,
+                lambda: get_or_create_group_invite_link(tok, cid_new, store_name=store_name),
+            )
+            if inv_res.get("ok") and inv_res.get("invite_link"):
+                invite_link = str(inv_res["invite_link"])
+            else:
+                invite_hint = str(inv_res.get("error") or "")
+        patch_pair: Dict[str, Any] = {
             "telegram_bot_token": tok,
-            "telegram_chat_id": str(res["chat_id"]),
+            "telegram_chat_id": cid_new,
             "telegram_chat_title": str(res.get("chat_title") or ""),
-        })
+        }
+        if invite_link:
+            patch_pair["telegram_group_invite_url"] = invite_link
+        elif not is_grp:
+            patch_pair["telegram_group_invite_url"] = ""
+        merged = state.config_store.merge_partial(patch_pair)
         if state.detector is not None:
             state.detector.update_config(state.build_detector_config(merged, alerts_dir=state.detector.config.alerts_dir))
         if state.telegram_bot is not None and os.environ.get("GHOST_NO_AUTOSTART") != "1":
             state.telegram_bot.start()
-        state.audit(request, "telegram.qr_paired", summary=f"Telegram QR ile baglandi: {res.get('chat_title') or res['chat_id']}")
+        state.audit(request, "telegram.qr_paired", summary=f"Telegram QR ile baglandi: {res.get('chat_title') or cid_new}")
         return {
             "ok": True,
             "paired": True,
-            "chat_id": str(res["chat_id"]),
+            "chat_id": cid_new,
             "chat_title": str(res.get("chat_title") or ""),
-            "chat_type": str(res.get("chat_type") or "private"),
+            "chat_type": str(res.get("chat_type") or ("group" if is_grp else "private")),
+            "is_group": is_grp,
+            "invite_link": invite_link,
+            "invite_hint": invite_hint,
         }
     return {
         "ok": bool(res.get("ok", True)),
         "paired": False,
         "error": str(res.get("error") or ""),
+    }
+
+
+@router.post("/api/telegram/group-invite")
+async def api_telegram_group_invite(payload: TelegramGroupInvitePayload, request: Request):
+    """Fetch, generate, or save the store's single Telegram group invite link for unlimited staff QR onboarding."""
+    if state.config_store is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cur = state.config_store.load()
+    manual = payload.manual_invite_url.strip()
+    if manual:
+        if not manual.startswith(("https://t.me/", "http://t.me/")):
+            return JSONResponse(
+                {"ok": False, "error": "Geçerli bir Telegram grup davet linki girin (https://t.me/+... ile başlamalı)."},
+                status_code=400,
+            )
+        manual_clean = manual.replace("http://", "https://", 1)
+        state.config_store.merge_partial({"telegram_group_invite_url": manual_clean})
+        state.audit(request, "telegram.group_invite_manual", summary="Personel grup davet QR linki kaydedildi")
+        return {
+            "ok": True,
+            "invite_link": manual_clean,
+            "chat_id": str(cur.get("telegram_chat_id") or ""),
+            "chat_title": str(cur.get("telegram_chat_title") or ""),
+            "source": "manual",
+        }
+
+    tok = (
+        payload.telegram_bot_token.strip()
+        or str(cur.get("telegram_bot_token") or "").strip()
+        or os.environ.get("GHOST_DEFAULT_TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    cid = payload.telegram_chat_id.strip() or str(cur.get("telegram_chat_id") or "").strip()
+    store_name = str(cur.get("store_name") or "Mağaza 1").strip()
+    res = await asyncio.get_running_loop().run_in_executor(
+        None,
+        lambda: get_or_create_group_invite_link(tok, cid, store_name=store_name),
+    )
+    if res.get("ok") and res.get("invite_link"):
+        patch_inv: Dict[str, Any] = {"telegram_group_invite_url": str(res["invite_link"])}
+        if res.get("chat_title"):
+            patch_inv["telegram_chat_title"] = str(res["chat_title"])
+        state.config_store.merge_partial(patch_inv)
+        state.audit(request, "telegram.group_invite_auto", summary=f"Personel grup davet QR uretildi ({cid})")
+        return {
+            "ok": True,
+            "invite_link": str(res["invite_link"]),
+            "chat_id": cid,
+            "chat_title": str(res.get("chat_title") or cur.get("telegram_chat_title") or ""),
+            "source": str(res.get("source") or "telegram"),
+        }
+    return {
+        "ok": False,
+        "invite_link": str(cur.get("telegram_group_invite_url") or ""),
+        "chat_id": cid,
+        "chat_title": str(cur.get("telegram_chat_title") or ""),
+        "needs_admin": bool(res.get("needs_admin")),
+        "is_private": bool(res.get("is_private")),
+        "error": str(res.get("error") or "Grup davet linki oluşturulamadı."),
     }
 
 
@@ -888,6 +983,10 @@ async def api_telegram_status():
         "muted": False,
         "mute_remaining_sec": 0,
         "kvkk_blur_faces": bool(cfg.get("kvkk_blur_faces", True)),
+        "chat_id": cid,
+        "chat_title": str(cfg.get("telegram_chat_title") or ""),
+        "is_group": cid.startswith("-"),
+        "invite_link": str(cfg.get("telegram_group_invite_url") or ""),
     }
 
 

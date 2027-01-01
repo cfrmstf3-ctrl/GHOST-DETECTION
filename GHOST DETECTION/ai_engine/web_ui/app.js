@@ -962,17 +962,65 @@ $('btnCfgAddCam').onclick = async () => {
 };
 
 /* ---------- Telegram ---------- */
+let currentStaffInviteUrl = '', currentStaffGroupTitle = '';
+function renderStaffJoinQr(link, title, hint) {
+  const box = $('tgStaffJoinQrBox');
+  if (!box) return;
+  currentStaffInviteUrl = (link || '').trim();
+  currentStaffGroupTitle = (title || 'Mağaza Güvenlik Grubu').trim();
+  box.style.display = 'block';
+  if ($('tgStaffJoinTitle')) $('tgStaffJoinTitle').textContent = `👥 Personel Katılım QR — ${currentStaffGroupTitle}`;
+  if ($('tgStaffJoinLink')) {
+    $('tgStaffJoinLink').innerHTML = currentStaffInviteUrl
+      ? `<a href="${esc(currentStaffInviteUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(currentStaffInviteUrl)}</a>`
+      : '<span style="color:var(--amber)">Henüz grup davet linki alınmadı. Botu grupta yönetici yapıp "Davet QR Yenile"ye basın veya linki yapıştırın.</span>';
+  }
+  if ($('tgStaffJoinHint')) $('tgStaffJoinHint').textContent = hint || '';
+  const cEl = $('tgStaffJoinQrCanvas');
+  if (cEl) {
+    if (currentStaffInviteUrl && typeof window.drawQrCode === 'function') {
+      cEl.style.display = 'inline-block';
+      window.drawQrCode(cEl, currentStaffInviteUrl, 176);
+    } else {
+      cEl.innerHTML = '';
+      cEl.style.display = 'none';
+    }
+  }
+}
+
+async function refreshGroupInviteLink(manualUrl = '') {
+  const r = await postJson('/api/telegram/group-invite', {
+    telegram_bot_token: $('tgPanelToken') ? $('tgPanelToken').value.trim() : '',
+    telegram_chat_id: $('tgPanelChatId') ? $('tgPanelChatId').value.trim() : '',
+    manual_invite_url: manualUrl,
+  });
+  const d = r.data || {};
+  if (d.ok && d.invite_link) {
+    renderStaffJoinQr(d.invite_link, d.chat_title || currentStaffGroupTitle, '✅ Tüm personel bu QR kodu okutarak aynı mağaza grubuna katılabilir.');
+    if ($('tgManualInviteInput')) $('tgManualInviteInput').value = '';
+    toast('Personel grup katılım QR kodu hazır!');
+  } else {
+    renderStaffJoinQr(d.invite_link || '', d.chat_title || currentStaffGroupTitle, d.error || 'Davet linki alınamadı.');
+    if (d.error) tgMessage(d.error, 'amber');
+  }
+}
+
 async function loadTelegram() {
   const r = await api('/api/telegram/status');
   const st = r.ok ? (r.data || {}) : {};
   const left = Math.max(1, Math.ceil((st.mute_remaining_sec || 0) / 60));
   const fine = Boolean(st.configured && !st.muted);
   $('tgPanelPill').className = `pill ${fine ? 'pill-green' : 'pill-amber'}`;
-  $('tgPanelPill').textContent = fine ? 'Bağlı' : (st.configured ? `Sessizde, ${left} dk kaldı` : 'Bağlı değil');
+  $('tgPanelPill').textContent = fine ? (st.is_group ? 'Mağaza Grubu Bağlı' : 'Bağlı') : (st.configured ? `Sessizde, ${left} dk kaldı` : 'Bağlı değil');
   $('btnTgMute30').style.display = fine ? 'inline-flex' : 'none';
   $('btnTgUnmute').style.display = st.configured && st.muted ? 'inline-flex' : 'none';
   $('tgStatusPill').style.display = fine ? 'none' : 'inline-flex';  // only a problem is worth a place in the header
   $('tgStatusPill').textContent = st.configured ? `Telegram: sessizde (${left} dk)` : 'Telegram bağlı değil';
+  if (st.invite_link) {
+    renderStaffJoinQr(st.invite_link, st.chat_title || 'Mağaza Grubu', '✅ Tüm personel bu QR kodu okutarak aynı gruba katılabilir.');
+  } else if (st.is_group && st.configured) {
+    renderStaffJoinQr('', st.chat_title || 'Mağaza Grubu', 'Personel QR oluşturmak için "🔄 Davet QR Yenile"ye basın.');
+  }
 }
 
 function tgMessage(text, color) {
@@ -983,7 +1031,7 @@ function tgMessage(text, color) {
 let panelQrData = null, panelQrMode = 'group', panelQrTimer = null;
 function renderPanelTgQr() {
   if (!panelQrData) return;
-  const url = panelQrMode === 'group' ? (panelQrData.group_url || panelQrData.private_url) : panelQrData.private_url;
+  const url = panelQrMode === 'group' ? (panelQrData.group_admin_url || panelQrData.group_url || panelQrData.private_url) : panelQrData.private_url;
   if ($('btnPanelQrGrp')) $('btnPanelQrGrp').className = 'btn btn-sm ' + (panelQrMode === 'group' ? 'btn-primary' : 'btn-ghost');
   if ($('btnPanelQrPriv')) $('btnPanelQrPriv').className = 'btn btn-sm ' + (panelQrMode === 'private' ? 'btn-primary' : 'btn-ghost');
   if ($('tgPanelQrLink')) $('tgPanelQrLink').innerHTML = url ? `<a href="${esc(url)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(url)}</a>` : '';
@@ -991,17 +1039,44 @@ function renderPanelTgQr() {
 }
 if ($('btnPanelQrGrp')) $('btnPanelQrGrp').onclick = () => { panelQrMode = 'group'; renderPanelTgQr(); };
 if ($('btnPanelQrPriv')) $('btnPanelQrPriv').onclick = () => { panelQrMode = 'private'; renderPanelTgQr(); };
+if ($('btnShowStaffQr')) $('btnShowStaffQr').onclick = () => refreshGroupInviteLink('');
+if ($('btnRefreshGroupInvite')) $('btnRefreshGroupInvite').onclick = () => refreshGroupInviteLink('');
+if ($('btnSaveManualInvite')) {
+  $('btnSaveManualInvite').onclick = () => {
+    const v = ($('tgManualInviteInput')?.value || '').trim();
+    if (!v) { toast('Önce https://t.me/+... davet linkini yapıştırın.'); return; }
+    refreshGroupInviteLink(v);
+  };
+}
+if ($('btnCopyStaffInvite')) {
+  $('btnCopyStaffInvite').onclick = async () => {
+    if (!currentStaffInviteUrl) { toast('Henüz davet linki yok.'); return; }
+    try { await navigator.clipboard.writeText(currentStaffInviteUrl); toast('Personel grup davet linki kopyalandı!'); }
+    catch { prompt('Grup davet linkini kopyalayın:', currentStaffInviteUrl); }
+  };
+}
+if ($('btnPrintStaffQr')) {
+  $('btnPrintStaffQr').onclick = () => {
+    if (!currentStaffInviteUrl) { toast('Önce personel davet QR kodunu oluşturun.'); return; }
+    const svg = $('tgStaffJoinQrCanvas')?.innerHTML || '';
+    const w = window.open('', '_blank', 'width=520,height=660');
+    if (!w) return;
+    w.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Personel Telegram Katılım QR</title><style>body{font-family:system-ui,sans-serif;text-align:center;padding:32px;color:#0f172a}.card{border:2px solid #0ea5e9;border-radius:16px;padding:28px;max-width:420px;margin:0 auto}.qr{margin:18px auto;display:inline-block}code{display:block;word-break:break-all;background:#f1f5f9;padding:8px;border-radius:8px;font-size:12px;margin-top:12px}</style></head><body><div class="card"><h2>🛡️ Ghost Detection Pro</h2><h3>${esc(currentStaffGroupTitle)}</h3><p>Mağaza güvenlik bildirim grubuna katılmak için telefon kameranızla bu QR kodu okutun:</p><div class="qr">${svg}</div><code>${esc(currentStaffInviteUrl)}</code><p style="font-size:13px;color:#475569;margin-top:14px">Tüm alarmlar, 15 sn videolar ve "Ben İlgileniyorum" butonları bu tek grupta paylaşılır.</p></div><script>window.onload=()=>window.print();<\/script></body></html>`);
+    w.document.close();
+  };
+}
 if ($('btnPanelTgQr')) {
   $('btnPanelTgQr').onclick = async () => {
-    tgMessage('Lisansa özel QR hazırlanıyor…', 'text-soft');
+    tgMessage('Lisansa özel mağaza grubu QR kodu hazırlanıyor…', 'text-soft');
     const r = await postJson('/api/telegram/qr-pair/start', { telegram_bot_token: $('tgPanelToken').value.trim() });
     const d = r.data || {};
     if (!d.ok) { tgMessage(d.error || 'QR hazırlanamadı.', 'red'); return; }
     panelQrData = d;
     $('tgPanelQrBox').style.display = 'block';
-    $('tgPanelQrTitle').textContent = `Bu Lisansa Özel Telegram QR (@${d.bot_username})`;
+    $('tgPanelQrTitle').textContent = `1. Adım — Mağaza Grubunu Bağla (@${d.bot_username})`;
     renderPanelTgQr();
-    tgMessage('QR hazır! Telefonunuzdan okutup Başlat deyin; otomatik bağlanacak.', 'green');
+    if (d.invite_link) renderStaffJoinQr(d.invite_link, d.chat_title || 'Mağaza Grubu', '✅ Personel bu QR ile aynı gruba katılabilir.');
+    tgMessage('QR hazır! Yönetici telefonundan okutup mağaza grubunu seçin; ardından personel katılım QR otomatik açılacak.', 'green');
     clearInterval(panelQrTimer);
     panelQrTimer = setInterval(async () => {
       const pr = await postJson('/api/telegram/qr-pair/poll', { telegram_bot_token: $('tgPanelToken').value.trim() });
@@ -1010,8 +1085,13 @@ if ($('btnPanelTgQr')) {
         clearInterval(panelQrTimer);
         $('tgPanelChatId').value = pd.chat_id;
         $('tgPanelQrStatus').innerHTML = `<b style="color:var(--green)">✅ Bağlandı: ${esc(pd.chat_title || pd.chat_id)}</b>`;
-        tgMessage(`QR ile bağlandı: ${pd.chat_title || pd.chat_id}`, 'green');
-        toast('Telegram QR bağlantısı tamamlandı!');
+        tgMessage(`Mağaza grubu bağlandı: ${pd.chat_title || pd.chat_id}`, 'green');
+        toast('Telegram mağaza grubu bağlantısı tamamlandı!');
+        if (pd.invite_link) {
+          renderStaffJoinQr(pd.invite_link, pd.chat_title || 'Mağaza Grubu', '✅ Hazır! Tüm personel bu QR kodu okutup aynı gruba katılabilir.');
+        } else if (pd.is_group) {
+          renderStaffJoinQr('', pd.chat_title || 'Mağaza Grubu', pd.invite_hint || 'Botu grupta yönetici yapıp "Davet QR Yenile"ye basın.');
+        }
         loadTelegram();
       }
     }, 3000);

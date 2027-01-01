@@ -242,13 +242,29 @@
           <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
             <div id="wTgQrCanvas" style="background:#fff;padding:8px;border-radius:10px;display:inline-block"></div>
             <div style="flex:1;min-width:220px">
-              <div style="font-weight:700;margin-bottom:6px" id="wTgQrTitle">Bu Lisansa Özel Telegram QR</div>
+              <div style="font-weight:700;margin-bottom:6px" id="wTgQrTitle">1. Adım — Mağaza Grubunu Bağla (1 Kez)</div>
               <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
-                <button type="button" class="btn btn-primary btn-sm" id="btnWTgQrGrp">👥 Mağaza Grubu (Önerilen)</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnWTgQrGrp">👥 Tek Mağaza Grubu (Önerilen)</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="btnWTgQrPriv">👤 Patron Özel Sohbet</button>
               </div>
               <div id="wTgQrLink" style="font-family:var(--mono);font-size:0.78rem;word-break:break-all;color:var(--cyan);margin-bottom:8px"></div>
-              <div id="wTgQrStatus" class="card-sub">⏳ Telefonunuzla QR'ı okutup Telegram'da Başlat'a basın; otomatik bağlanacak...</div>
+              <div id="wTgQrStatus" class="card-sub">⏳ Yönetici telefonundan okutup mağaza grubunu seçin; tüm bildirimler bu tek gruba gelir.</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="wStaffJoinQrBox" style="display:none;padding:14px;border:1px solid rgba(56,189,248,0.4);border-radius:12px;background:rgba(14,116,144,0.14)">
+          <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+            <div id="wStaffJoinQrCanvas" style="background:#fff;padding:8px;border-radius:10px;display:inline-block"></div>
+            <div style="flex:1;min-width:220px">
+              <div style="font-weight:700;color:var(--cyan);margin-bottom:4px" id="wStaffJoinTitle">2. Adım — Tüm Personel Bu QR ile Aynı Gruba Katılsın!</div>
+              <div class="card-sub" style="margin-bottom:8px">Kasiyer, güvenlik ve yöneticilerin hepsi tek tek bu QR'ı okutarak aynı mağaza grubuna girer.</div>
+              <div id="wStaffJoinLink" style="font-family:var(--mono);font-size:0.76rem;word-break:break-all;margin-bottom:8px"></div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary btn-sm" id="btnWCopyStaffInvite">📋 Linki Kopyala</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnWRefreshStaffInvite">🔄 Davet QR Yenile</button>
+              </div>
+              <div id="wStaffJoinHint" class="card-sub" style="margin-top:6px"></div>
             </div>
           </div>
         </div>
@@ -698,9 +714,27 @@
       };
     }
 
+    let wStaffInviteUrl = '';
+    function renderWizStaffJoinQr(link, title, hint) {
+      wStaffInviteUrl = (link || '').trim();
+      $('wStaffJoinQrBox').style.display = 'block';
+      $('wStaffJoinTitle').textContent = `2. Adım — Tüm Personel Aynı Gruba Katılsın (${title || 'Mağaza Grubu'})`;
+      $('wStaffJoinLink').innerHTML = wStaffInviteUrl
+        ? `<a href="${esc(wStaffInviteUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(wStaffInviteUrl)}</a>`
+        : '<span style="color:var(--amber)">Botu grupta yönetici yapıp "🔄 Davet QR Yenile"ye basın.</span>';
+      $('wStaffJoinHint').textContent = hint || '';
+      if (wStaffInviteUrl && typeof window.drawQrCode === 'function') {
+        $('wStaffJoinQrCanvas').style.display = 'inline-block';
+        window.drawQrCode($('wStaffJoinQrCanvas'), wStaffInviteUrl, 180);
+      } else {
+        $('wStaffJoinQrCanvas').innerHTML = '';
+        $('wStaffJoinQrCanvas').style.display = 'none';
+      }
+    }
+
     function renderWizTgQr() {
       if (!wTgQrData) return;
-      const url = wTgQrMode === 'group' ? (wTgQrData.group_url || wTgQrData.private_url) : wTgQrData.private_url;
+      const url = wTgQrMode === 'group' ? (wTgQrData.group_admin_url || wTgQrData.group_url || wTgQrData.private_url) : wTgQrData.private_url;
       $('btnWTgQrGrp').className = 'btn btn-sm ' + (wTgQrMode === 'group' ? 'btn-primary' : 'btn-ghost');
       $('btnWTgQrPriv').className = 'btn btn-sm ' + (wTgQrMode === 'private' ? 'btn-primary' : 'btn-ghost');
       $('wTgQrLink').innerHTML = url ? `<a href="${esc(url)}" target="_blank" rel="noopener" style="color:var(--cyan)">${esc(url)}</a>` : '';
@@ -714,8 +748,13 @@
         clearInterval(wTgQrTimer);
         $('wTgChatId').value = d.chat_id;
         $('wTgQrStatus').innerHTML = `<b style="color:var(--green)">✅ Bağlandı: ${esc(d.chat_title || d.chat_id)} (Chat ID: ${esc(d.chat_id)})</b>`;
-        banner('step6Msg', 'ok', `Telegram QR ile bağlandı! Sohbet: ${d.chat_title || d.chat_id}`);
-        toast('Telegram QR bağlantısı tamamlandı!');
+        banner('step6Msg', 'ok', `Mağaza grubu bağlandı: ${d.chat_title || d.chat_id}. Şimdi tüm personel aşağıdaki QR'ı okutarak aynı gruba katılabilir!`);
+        toast('Telegram mağaza grubu bağlandı!');
+        if (d.invite_link) {
+          renderWizStaffJoinQr(d.invite_link, d.chat_title || 'Mağaza Grubu', '✅ Tüm personel bu QR kodu okutarak aynı mağaza grubuna katılabilir.');
+        } else if (d.is_group) {
+          renderWizStaffJoinQr('', d.chat_title || 'Mağaza Grubu', d.invite_hint || 'Botu grupta yönetici yapıp "Davet QR Yenile"ye basın.');
+        }
         refreshMobileStep();
       }
     }
@@ -730,22 +769,41 @@
       }
       wTgQrData = d;
       $('wTgQrBox').style.display = 'block';
-      $('wTgQrTitle').textContent = `Bu Lisansa Özel Telegram QR (@${d.bot_username})`;
+      $('wTgQrTitle').textContent = `1. Adım — Mağaza Grubunu Bağla (@${d.bot_username})`;
       renderWizTgQr();
+      if (d.invite_link) renderWizStaffJoinQr(d.invite_link, d.chat_title || 'Mağaza Grubu', '✅ Personel bu QR ile aynı gruba katılabilir.');
       clearInterval(wTgQrTimer);
       wTgQrTimer = setInterval(pollWizTgQr, 3000);
-      if (!silent) banner('step6Msg', 'info', 'QR hazır! Telefonunuzdan okutup Telegram\'da Başlat\'a basın.');
+      if (!silent) banner('step6Msg', 'info', 'QR hazır! Yönetici telefonundan okutup mağaza grubunu seçin.');
     }
 
     $('btnStartTgQr').onclick = () => startWizTgQr(false);
     $('btnWTgQrGrp').onclick = () => { wTgQrMode = 'group'; renderWizTgQr(); };
     $('btnWTgQrPriv').onclick = () => { wTgQrMode = 'private'; renderWizTgQr(); };
+    if ($('btnWCopyStaffInvite')) {
+      $('btnWCopyStaffInvite').onclick = async () => {
+        if (!wStaffInviteUrl) return;
+        try { await navigator.clipboard.writeText(wStaffInviteUrl); toast('Personel grup davet linki kopyalandı!'); }
+        catch { prompt('Davet linkini kopyalayın:', wStaffInviteUrl); }
+      };
+    }
+    if ($('btnWRefreshStaffInvite')) {
+      $('btnWRefreshStaffInvite').onclick = async () => {
+        const r = await postJson('/api/telegram/group-invite', {
+          telegram_bot_token: ($('wTgToken').value || '').trim(),
+          telegram_chat_id: ($('wTgChatId').value || '').trim(),
+        });
+        const d = r.data || {};
+        renderWizStaffJoinQr(d.invite_link || '', d.chat_title || 'Mağaza Grubu', d.ok ? '✅ Personel davet QR hazır!' : (d.error || 'Davet linki alınamadı.'));
+      };
+    }
 
     async function refreshMobileStep() {
       const [cfgRes, stRes] = await Promise.all([api('/config'), api('/api/telegram/status')]);
       const cfg = cfgRes.data || {};
       const st = stRes.data || {};
       if (cfg.telegram_chat_id && !$('wTgChatId').value) $('wTgChatId').value = cfg.telegram_chat_id;
+      if (st.invite_link) renderWizStaffJoinQr(st.invite_link, st.chat_title || cfg.telegram_chat_title || 'Mağaza Grubu', '✅ Tüm personel bu QR ile aynı gruba katılabilir.');
       const badge = $('wTgBadge');
       if (st.configured) {
         badge.className = 'pill pill-green';
