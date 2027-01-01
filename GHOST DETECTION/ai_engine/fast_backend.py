@@ -61,12 +61,47 @@ def _dev_ultralytics_enabled() -> bool:
     return os.environ.get(DEV_ULTRALYTICS_ENV, "0").strip() == "1"
 
 
+def detect_gpu_accelerators() -> Dict[str, Any]:
+    """Detect available GPU acceleration backends without importing AGPL ultralytics or PyTorch."""
+    ort_providers: List[str] = []
+    try:
+        import onnxruntime as ort
+
+        ort_providers = list(ort.get_available_providers() or [])
+    except Exception:
+        ort_providers = []
+    ov_devices: List[str] = []
+    try:
+        import openvino as ov
+
+        ov_devices = list(ov.Core().available_devices or [])
+    except Exception:
+        ov_devices = []
+    has_trt = "TensorrtExecutionProvider" in ort_providers
+    has_cuda = "CUDAExecutionProvider" in ort_providers
+    has_dml = "DmlExecutionProvider" in ort_providers
+    preferred = (
+        "tensorrt-fp16"
+        if has_trt
+        else ("cuda" if has_cuda else ("directml" if has_dml else ("openvino-gpu" if any(d.startswith("GPU") for d in ov_devices) else "openvino-cpu")))
+    )
+    return {
+        "preferred": preferred,
+        "tensorrt": has_trt,
+        "cuda": has_cuda,
+        "directml": has_dml,
+        "ort_providers": ort_providers,
+        "openvino_devices": ov_devices,
+    }
+
+
 def cuda_available() -> bool:
     if not _dev_ultralytics_enabled():
         try:
             import onnxruntime as ort
 
-            return "CUDAExecutionProvider" in ort.get_available_providers()
+            avail = ort.get_available_providers()
+            return "TensorrtExecutionProvider" in avail or "CUDAExecutionProvider" in avail
         except Exception:
             return False
     try:
@@ -110,6 +145,15 @@ def resolve_weights(model_path: str, target_imgsz: Optional[int] = None) -> Tupl
 
     stem = p.stem if p.suffix else p.name
     onnx_fp = p.with_suffix(".onnx")
+
+    # -1) Automatic NVIDIA TensorRT / CUDA GPU acceleration when ONNX Runtime GPU is installed
+    #     (zero ultralytics / PyTorch dependency; 50-camera high-FPS hypermarket mode!)
+    if os.environ.get("GHOST_FORCE_CPU", "0").strip() != "1" and onnx_fp.is_file() and cuda_available():
+        gpu_info = detect_gpu_accelerators()
+        if gpu_info["tensorrt"]:
+            return str(onnx_fp), "onnxruntime-tensorrt-fp16", True
+        if gpu_info["cuda"]:
+            return str(onnx_fp), "onnxruntime-cuda", True
 
     # 0) The quantized INT8 OpenVINO IR directory, if wanted (OpenVINO reshapes it to target_imgsz!)
     if _int8_wanted():
@@ -455,9 +499,28 @@ class NativeYOLOModel:
                 opts.intra_op_num_threads = cores
                 opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                providers = ["CPUExecutionProvider"]
-                if "CUDAExecutionProvider" in ort.get_available_providers():
-                    providers.insert(0, "CUDAExecutionProvider")
+                avail = list(ort.get_available_providers() or [])
+                providers: List[Any] = []
+                if os.environ.get("GHOST_FORCE_CPU", "0").strip() != "1":
+                    if "TensorrtExecutionProvider" in avail:
+                        trt_cache = str(Path(self._cache_dir or ".") / "trt_cache")
+                        try:
+                            Path(trt_cache).mkdir(parents=True, exist_ok=True)
+                        except OSError:
+                            pass
+                        providers.append((
+                            "TensorrtExecutionProvider",
+                            {
+                                "trt_fp16_enable": True,
+                                "trt_engine_cache_enable": True,
+                                "trt_engine_cache_path": trt_cache,
+                            },
+                        ))
+                    if "CUDAExecutionProvider" in avail:
+                        providers.append("CUDAExecutionProvider")
+                    elif "DmlExecutionProvider" in avail:
+                        providers.append("DmlExecutionProvider")
+                providers.append("CPUExecutionProvider")
                 sess = ort.InferenceSession(str(self.artifact_path), sess_options=opts, providers=providers)
                 self._ort_session = sess
                 in0 = sess.get_inputs()[0]

@@ -208,7 +208,7 @@ class UpdateRollbackManager:
                 p_local = Path(url)
                 if p_local.is_file():
                     return p_local.read_bytes()
-                if url.startswith("http://") and hub_link.HUB.is_safe(url):
+                if url.startswith(("http://", "https://")) and hub_link.HUB.is_safe(url):
                     req = urllib.request.Request(url, headers={"User-Agent": f"GhostDetection-OTA/{APP_VERSION}"})
                     with hub_link.urlopen(req, timeout=45.0, private=True) as resp:
                         return resp.read()

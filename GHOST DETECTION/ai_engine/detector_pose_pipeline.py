@@ -1409,9 +1409,11 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     bulge_baseline_frame = bulge_ev.baseline_frame
                     alert_feats["bulge_ratio"] = float(bulge_ev.ratio)
 
-            # --- Open-Carry Walk-Out Detector & Cashier Payment Clearance ---
+            # --- Open-Carry Walk-Out Detector & Cashier / POS Barcode Payment Clearance ---
             walkout_triggered = False
             checkout_cleared = False
+            pos_bridge = getattr(self, "pos_bridge", None)
+            pos_paid_now = bool(pos_bridge is not None and pos_bridge.was_recently_paid(cam_active_name, now=now))
             wo_mon = getattr(self, "walkout_monitor", None)
             if wo_mon is not None and not chest_only:
                 wo_ev, checkout_cleared = wo_mon.update(
@@ -1420,15 +1422,18 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     now,
                     bbox,
                     (fh, fw),
-                    in_cashier=bool(in_cashier_roi),
+                    in_cashier=bool(in_cashier_roi or pos_paid_now),
                     in_exit_zone=bool(in_exit_roi),
                     holding_item=obj_holding_now,
                     hold_sec=obj_hold_sec,
                     had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
                 )
+                if pos_paid_now:
+                    checkout_cleared = True
+                    alert_feats["pos_paid_match"] = 1.0
                 if checkout_cleared and hasattr(self, "cross_camera"):
                     self.cross_camera.mark_cashier_visit(cam_active_name, tid)
-                if wo_ev is not None and own_clear_all and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
+                if wo_ev is not None and not pos_paid_now and own_clear_all and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
                     walkout_triggered = True
                     alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 

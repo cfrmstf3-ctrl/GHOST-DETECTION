@@ -286,6 +286,8 @@ class ShopliftingDetector(
         self.shelf_sweep = ShelfSweepTracker()
         self.team_detector = TeamBehaviorDetector(cooldown_sec=12.0)
         self.cross_camera = CrossCameraTracker(ttl_sec=90.0)
+        from pos_integration import PosCheckoutBridge
+        self.pos_bridge = PosCheckoutBridge(clear_window_sec=18.0)
         self._default_preprocessor = FramePreprocessor(
             max_width=config.preprocess_max_width,
             enable_clahe=config.legacy_enhance,

@@ -665,3 +665,111 @@ async def api_executive_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+class PosTransactionPayload(BaseModel):
+    register_id: str = "Kasa 1"
+    camera_name: str = ""
+    receipt_id: str = ""
+    items_count: int = 1
+    total_tl: float = 0.0
+    barcodes: List[str] = []
+    event_kind: str = "paid"
+
+
+@router.get("/api/pilot/finetune/status")
+async def api_pilot_finetune_status():
+    from pilot_finetune import finetune_status
+
+    alerts = list(state.detector.alerts_history) if state.detector is not None else []
+    return finetune_status(Path(__file__).resolve().parents[1], alerts)
+
+
+@router.post("/api/pilot/finetune")
+async def api_pilot_finetune(request: Request, dry_run: bool = Query(default=False)):
+    """Run store-specific domain fine-tuning on labeled Confirmed vs False-Alarm alerts (with rollback snapshot)."""
+    from pilot_finetune import run_store_domain_finetune
+
+    alerts = list(state.detector.alerts_history) if state.detector is not None else []
+    res = await asyncio.to_thread(
+        run_store_domain_finetune,
+        alerts,
+        Path(__file__).resolve().parents[1],
+        update_mgr=state.update_mgr,
+        apply=not dry_run,
+    )
+    if res.get("applied") and state.detector is not None and hasattr(state.detector, "_load_aux_brains"):
+        try:
+            state.detector._load_aux_brains()
+        except Exception:
+            pass
+    state.audit(request, "pilot.finetune", summary=str(res.get("message") or "")[:120])
+    return res
+
+
+@router.get("/api/pos/status")
+async def api_pos_status():
+    pb = getattr(state.detector, "pos_bridge", None) if state.detector is not None else None
+    if pb is None:
+        return {"ok": False, "active": False}
+    return {"ok": True, **pb.status(), "recent": pb.recent(10)}
+
+
+@router.post("/api/pos/transaction")
+async def api_pos_transaction(payload: PosTransactionPayload, request: Request):
+    """Receive a POS / barcode checkout event from any retail cash register (Logo/Nebim/Mikro/Ingenico/Hugin)."""
+    cfg = state.config_store.load() if state.config_store else {}
+    want_key = str(cfg.get("pos_webhook_key") or "").strip()
+    if want_key:
+        got_key = str(request.headers.get("X-POS-Key") or "").strip()
+        import secrets as _sec
+        if not got_key or not _sec.compare_digest(got_key, want_key):
+            return JSONResponse({"ok": False, "error": "Gecersiz X-POS-Key"}, status_code=401)
+    pb = getattr(state.detector, "pos_bridge", None) if state.detector is not None else None
+    if pb is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    rec = pb.record_transaction(
+        register_id=payload.register_id,
+        camera_name=payload.camera_name,
+        receipt_id=payload.receipt_id,
+        items_count=payload.items_count,
+        total_tl=payload.total_tl,
+        barcodes=payload.barcodes,
+        event_kind=payload.event_kind,
+    )
+    return {"ok": True, "transaction": rec, "status": pb.status()}
+
+
+@router.post("/api/pos/test")
+async def api_pos_test(request: Request):
+    """Simulate a local POS barcode receipt scan to verify POS checkout clearance end-to-end."""
+    pb = getattr(state.detector, "pos_bridge", None) if state.detector is not None else None
+    if pb is None:
+        return JSONResponse({"ok": False, "error": "Motor hazir degil"}, status_code=503)
+    cam = state.detector.config.camera_name if state.detector is not None else "Kamera 1"
+    rec = pb.record_transaction(
+        register_id="Kasa 1 (Test)",
+        camera_name=cam,
+        receipt_id=f"TEST-{int(time.time()) % 100000}",
+        items_count=2,
+        total_tl=149.90,
+        barcodes=["8690000000001"],
+        event_kind="paid",
+    )
+    state.audit(request, "pos.test", summary="POS barkod test fisi kaydedildi")
+    return {"ok": True, "transaction": rec, "status": pb.status()}
+
+
+@router.get("/api/hardware/accelerators")
+async def api_hardware_accelerators():
+    """Report TensorRT / CUDA / DirectML / OpenVINO GPU readiness + Multi-PC camera shard info."""
+    from fast_backend import detect_gpu_accelerators
+
+    cfg = state.config_store.load() if state.config_store else {}
+    return {
+        "ok": True,
+        "accelerators": detect_gpu_accelerators(),
+        "cluster_node_index": int(cfg.get("cluster_node_index", 0) or 0),
+        "cluster_node_total": int(cfg.get("cluster_node_total", 1) or 1),
+        "active_cameras": len(getattr(state.detector, "slots", ()) or ()) if state.detector is not None else 0,
+    }

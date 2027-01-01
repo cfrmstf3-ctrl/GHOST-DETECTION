@@ -120,6 +120,8 @@ class DetectorConfig:
     basket_color: str = "auto"
     avg_item_value_tl: float = 350.0
     extra_cameras: str = ""
+    cluster_node_index: int = 0   # Multi-PC sharding: 0-based index of this PC (0..cluster_node_total-1)
+    cluster_node_total: int = 1   # Multi-PC sharding: total PCs sharing the store's cameras (1 = single PC)
     mirror_cameras: str = ""  # camera names shown flipped left-right, one per line
     performance_profile: str = "balanced"
     focus_zoom_enabled: bool = True
@@ -201,6 +203,15 @@ class DetectorConfig:
             entries.append((source, name))
         if self.max_cameras > 0:
             entries = entries[: self.max_cameras]
+        # Deterministic Multi-PC Camera Sharding (e.g. 50-100 cameras split cleanly across 2-4 PCs)
+        total_nodes = max(1, int(getattr(self, "cluster_node_total", 1) or 1))
+        if total_nodes > 1 and len(entries) > 1:
+            node_idx = max(0, min(total_nodes - 1, int(getattr(self, "cluster_node_index", 0) or 0)))
+            n_tot = len(entries)
+            base_q, rem = divmod(n_tot, total_nodes)
+            start = node_idx * base_q + min(node_idx, rem)
+            end = start + base_q + (1 if node_idx < rem else 0)
+            entries = entries[start:end]
         return entries
 
 

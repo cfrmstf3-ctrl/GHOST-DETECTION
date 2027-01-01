@@ -124,6 +124,98 @@ def test_per_license_telegram_qr_isolation_and_pairing():
     assert 'id="wStaffJoinQrBox"' in setup and "/api/telegram/group-invite" in setup
 
 
+def test_delta_ota_packager_and_ssl_codesign_scripts_present():
+    import importlib.util
+
+    ota_script = AI_DIR.parent / "scripts" / "push_delta_ota.py"
+    sign_script = AI_DIR.parent / "scripts" / "sign_and_build.ps1"
+    ssl_script = REPO_ROOT / "central_hub" / "enable_domain_ssl.sh"
+    assert ota_script.is_file() and sign_script.is_file() and ssl_script.is_file()
+
+    spec = importlib.util.spec_from_file_location("push_delta_ota", str(ota_script))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    files = mod.collect_delta_files(AI_DIR, explicit_files=["version.py", "pos_integration.py", "web_ui/manifest.json"])
+    raw, sha, packed = mod.build_delta_zip(files)
+    assert len(packed) == 3 and len(sha) == 64 and 100 < len(raw) < 200_000
+
+
+def test_store_domain_finetuning_with_rollback_snapshot(tmp_path: Path):
+    from pilot_finetune import finetune_status, run_store_domain_finetune
+    from update_manager import UpdateRollbackManager
+
+    alerts = []
+    # 5 confirmed thefts (strong visual + pocket signals) vs 5 false alarms (weak signals)
+    for i in range(5):
+        alerts.append({
+            "id": f"pos{i}",
+            "status": "confirmed",
+            "confidence": 0.90,
+            "calib_features": {"yolo_shop": 0.85, "t_shop": 0.80, "skel_prob": 0.72, "mm_prob": 0.82, "pocket_dwell": 2.4, "obj_tracked_conceal": 1.0, "raw_conf": 0.88},
+        })
+        alerts.append({
+            "id": f"neg{i}",
+            "status": "false_alarm",
+            "confidence": 0.55,
+            "calib_features": {"yolo_shop": 0.15, "t_shop": 0.10, "skel_prob": 0.12, "mm_prob": 0.18, "pocket_dwell": 0.2, "obj_tracked_conceal": 0.0, "raw_conf": 0.45},
+        })
+    mgr = UpdateRollbackManager(models_dir=tmp_path, data_root=tmp_path / "data")
+    st0 = finetune_status(tmp_path, alerts)
+    assert st0["ready"] and st0["labeled_counts"]["total"] == 10
+    res = run_store_domain_finetune(alerts, tmp_path, update_mgr=mgr, apply=True)
+    assert res["ok"] and res["applied"] and res["after"]["f1_pct"] >= 90.0 and res["snapshot_id"]
+    assert (tmp_path / "fusion_weights.json").is_file()
+
+
+def test_gpu_accelerator_probe_and_multipc_50cam_sharding():
+    from detector_models import DetectorConfig
+    from fast_backend import detect_gpu_accelerators
+
+    gpu = detect_gpu_accelerators()
+    assert "preferred" in gpu and isinstance(gpu["ort_providers"], list)
+
+    extra = "\n".join(f"Kamera {i} | rtsp://10.0.0.10:554/ch{i}" for i in range(2, 51))
+    cfg0 = DetectorConfig(source="rtsp://10.0.0.10:554/ch1", camera_name="Kamera 1", extra_cameras=extra, cluster_node_index=0, cluster_node_total=2)
+    cfg1 = DetectorConfig(source="rtsp://10.0.0.10:554/ch1", camera_name="Kamera 1", extra_cameras=extra, cluster_node_index=1, cluster_node_total=2)
+    e0, e1 = cfg0.camera_entries(), cfg1.camera_entries()
+    assert len(e0) == 25 and len(e1) == 25
+    assert set(n for _, n in e0).isdisjoint(set(n for _, n in e1))
+
+
+def test_pos_barcode_bridge_whatsapp_webhook_and_pwa_assets():
+    from alert_channels import send_webhook_alert, send_whatsapp_alert
+    from pos_integration import PosCheckoutBridge
+
+    pb = PosCheckoutBridge(clear_window_sec=18.0)
+    assert not pb.was_recently_paid("Kasa 1", now=1000.0)
+    pb.record_transaction(register_id="Kasa 1", camera_name="Kasa 1", receipt_id="FIS-9", items_count=3, total_tl=210.0, barcodes=["8690123456789"], ts=1000.0)
+    assert pb.was_recently_paid("Kasa 1", now=1010.0)
+    assert not pb.was_recently_paid("Kasa 1", now=1025.0)
+    assert pb.status()["walkout_alarms_cleared"] == 1
+
+    captured = []
+    class _OkResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"ok":true}'
+
+    def _fake_open(req, timeout=8.0):
+        captured.append((req.full_url, dict(req.header_items()), req.data))
+        return _OkResp()
+
+    ev = {"id": "a99", "camera_name": "Reyon 3", "timestamp": "12:00", "confidence": 0.92, "reason": "Test alarm"}
+    with mock.patch("urllib.request.urlopen", side_effect=_fake_open):
+        r_wa = send_whatsapp_alert("WA_TOK", "123456789", "905551112233", ev, store_name="Pilot")
+        r_wh = send_webhook_alert("https://hooks.example.test/ghost", ev, secret="mysecret", store_name="Pilot")
+    assert r_wa["ok"] and r_wa["sent"] == 1
+    assert r_wh["ok"] and any("X-ghost-signature" in h or "X-Ghost-Signature" in h for _, h, _ in captured)
+    assert (AI_DIR / "web_ui" / "manifest.json").is_file()
+    assert (AI_DIR / "web_ui" / "sw.js").is_file()
+    kasa = (AI_DIR / "web_ui" / "kasa.html").read_text(encoding="utf-8")
+    assert "/sw.js" in kasa and 'id="btnPwaPush"' in kasa
+
+
 def test_ring_buffer_retention_mirror_flush_and_exact_theft_centered_clip():
     # 1) Ring buffer retains >= 24 seconds even with clip_pre_seconds=5 (never evicts during VLM/ClipAI waits)
     cam = LegacyCameraAdapter(source="0", pre_seconds=5, buffer_fps=8, compressed_buffer=False)

@@ -163,7 +163,17 @@ async def lifespan(app: FastAPI):
         cfg.max_cameras = int(shard_max)
     graphics.allow(bool(saved.get("graphics_boost", True)))
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)
-    state.detector = ShopliftingDetector(cfg, on_alert=state.broadcast_alert_sync)
+    def _on_alert_all(ev: dict) -> None:
+        state.broadcast_alert_sync(ev)
+        try:
+            from alert_channels import dispatch_extra_channels_async
+
+            cfg_now = state.config_store.load() if state.config_store else {}
+            dispatch_extra_channels_async(cfg_now, ev, logger=state.logger)
+        except Exception as exc:  # noqa: BLE001
+            state.logger.warning("Ek bildirim kanali hatasi: %s", exc)
+
+    state.detector = ShopliftingDetector(cfg, on_alert=_on_alert_all)
     state.detector.on_video_ready = state.broadcast_video_ready_sync
     state.detector.on_verdict = state.on_verdict
     state.detector.on_alerts_gone = state.on_alerts_gone
@@ -305,6 +315,19 @@ async def lifespan(app: FastAPI):
                     time.sleep(1.5)
                     restart_engine()
             threading.Thread(target=_run_ota, daemon=True, name="ghost-ota-check").start()
+        elif name == "run_finetune":
+            def _run_ft() -> None:
+                try:
+                    from pilot_finetune import run_store_domain_finetune
+
+                    alerts = list(state.detector.alerts_history) if state.detector else []
+                    res = run_store_domain_finetune(alerts, Path(__file__).resolve().parent, update_mgr=state.update_mgr, apply=True)
+                    state.logger.info("Hub uzaktan ince ayar sonucu: %s", res.get("message"))
+                    if res.get("applied") and state.detector is not None and hasattr(state.detector, "_load_aux_brains"):
+                        state.detector._load_aux_brains()
+                except Exception as exc:  # noqa: BLE001
+                    state.logger.warning("Hub uzaktan ince ayar hatasi: %s", exc)
+            threading.Thread(target=_run_ft, daemon=True, name="ghost-remote-finetune").start()
         elif name == "restart_service":
             state.logger.info("Hub uzaktan komut: servis yeniden baslatiliyor")
             def _delayed_restart() -> None:
@@ -520,6 +543,14 @@ async def web_manifest():
     if p.is_file():
         return FileResponse(str(p), media_type="application/manifest+json")
     return JSONResponse({"name": "Ghost Detection Pro"}, status_code=200)
+
+
+@app.get("/sw.js")
+async def web_service_worker():
+    p = WEB_UI_DIR / "sw.js"
+    if p.is_file():
+        return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+    return JSONResponse({"ok": False}, status_code=404)
 
 
 @app.get("/web_assets/{filename}")

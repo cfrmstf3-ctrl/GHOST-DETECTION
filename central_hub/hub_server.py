@@ -840,6 +840,13 @@ def make_handler(ctx: HubContext):
                     "ota": ota_info,
                     "backup": bk_status,
                     "public_domain": os.environ.get("HUB_PUBLIC_DOMAIN", "").strip(),
+                    "tls_status": {
+                        "enabled": bool(os.environ.get("HUB_TLS_CERT", "").strip() or os.environ.get("HUB_PUBLIC_DOMAIN", "").strip()),
+                        "domain": os.environ.get("HUB_PUBLIC_DOMAIN", "").strip() or os.environ.get("HUB_PUBLIC_HOST", "93.177.102.28"),
+                        "trusted_ca": bool(os.environ.get("HUB_PUBLIC_DOMAIN", "").strip()),
+                        "self_signed": not bool(os.environ.get("HUB_PUBLIC_DOMAIN", "").strip()),
+                        "ssl_script": "/opt/ghost-hub/enable_domain_ssl.sh",
+                    },
                     "vlm_ready": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
                     "vlm_model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
                     "telegram_ready": bool(tg_tok and tg_chat),
@@ -1550,7 +1557,7 @@ def make_handler(ctx: HubContext):
                 sid = str(body.get("store_id") or "").strip().upper()
                 cmd = str(body.get("command") or "").strip()
                 pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial"}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial", "run_finetune"}
                 if not sid or cmd not in allowed_cmds:
                     self._send_json(400, {"ok": False, "error": "invalid_store_or_command"})
                     return
@@ -1562,7 +1569,7 @@ def make_handler(ctx: HubContext):
             if path == "/admin/api/store/command-bulk":
                 cmd = str(body.get("command") or "").strip()
                 pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial"}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial", "run_finetune"}
                 if cmd not in allowed_cmds:
                     self._send_json(400, {"ok": False, "error": "invalid_command"})
                     return
@@ -1594,7 +1601,9 @@ def make_handler(ctx: HubContext):
                 (ctx.ota_dir / fname).write_bytes(raw_zip)
                 sha = hashlib.sha256(raw_zip).hexdigest()
                 pub_dom = os.environ.get("HUB_PUBLIC_DOMAIN", "").strip()
-                base_origin = f"https://{pub_dom}" if pub_dom else f"http://{os.environ.get('HUB_PUBLIC_HOST', '93.177.102.28')}"
+                has_tls = bool(pub_dom or os.environ.get("HUB_TLS_CERT", "").strip())
+                scheme = "https" if has_tls else "http"
+                base_origin = f"{scheme}://{pub_dom or os.environ.get('HUB_PUBLIC_HOST', '93.177.102.28')}"
                 manifest = {
                     "version": ver,
                     "release_notes": notes,

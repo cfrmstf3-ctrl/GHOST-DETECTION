@@ -235,6 +235,8 @@ class ServerRuntimeState:
             avg_item_value_tl=float(saved.get("avg_item_value_tl", 350.0) or 350.0),
             alerts_dir=alerts_dir,
             extra_cameras=str(saved.get("extra_cameras", "")),
+            cluster_node_index=max(0, int(saved.get("cluster_node_index", 0) or 0)),
+            cluster_node_total=max(1, min(16, int(saved.get("cluster_node_total", 1) or 1))),
             mirror_cameras=str(saved.get("mirror_cameras", "") or ""),
             performance_profile=str(saved.get("performance_profile", "balanced")),
             focus_zoom_enabled=bool(saved.get("focus_zoom_enabled", True)),

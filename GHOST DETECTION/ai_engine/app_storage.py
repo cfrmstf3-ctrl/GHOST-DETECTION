@@ -377,6 +377,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "setup_completed": False,
     "panel_login": False,               # the panel asks for a password on the shop's computer too; the set-up switches it on
     "extra_cameras": "",
+    "cluster_node_index": 0,            # Multi-PC sharding: 0-based PC index (0..cluster_node_total-1)
+    "cluster_node_total": 1,            # Multi-PC sharding: total PCs sharing store cameras (1 = single PC)
+    "pos_webhook_key": "",              # Optional X-POS-Key for POS/barcode checkout integration
+    "whatsapp_token": "",               # Optional Meta WhatsApp Business Cloud API token
+    "whatsapp_phone_id": "",            # Optional WhatsApp Cloud phone_number_id
+    "whatsapp_recipients": "",          # Optional comma-separated E.164 numbers (e.g. 905551234567)
+    "webhook_url": "",                  # Optional custom HTTPS/LAN JSON webhook (Slack/Teams/NVR/SIEM)
+    "webhook_secret": "",               # Optional HMAC-SHA256 signing secret for webhook_url
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "telegram_chat_title": "",
@@ -402,7 +410,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 # Default of earlier versions, stored in their settings files; paid licences show advertisements too.
 _OLD_AD_FOOTER = "Ghost Detection Ücretsiz Sürüm • Reklamsız PRO için yükseltin."
 
-_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token", "license_key")
+_SECRET_FIELDS = ("source", "extra_cameras", "telegram_bot_token", "email_password", "cloudflare_tunnel_token", "heartbeat_token", "license_key", "whatsapp_token", "webhook_secret", "pos_webhook_key")
 _CAMERA_FIELDS = ("source", "extra_cameras")  # an address may hold a password; the number of a webcam does not
 
 
