@@ -512,8 +512,17 @@ class ShopliftingDetector(
     def _open_queues(self) -> None:
         from multi_thief import ConcurrentVLMDispatcher
 
-        self.clip_queue = ClipRecorderQueue(max_workers=2, max_pending=8, max_writers=1)
-        self._vlm_dispatcher = ConcurrentVLMDispatcher(max_workers=6, max_queued=16)
+        n_cams = len(self.config.camera_entries())
+        large_store = n_cams >= 12
+        self.clip_queue = ClipRecorderQueue(
+            max_workers=3 if large_store else 2,
+            max_pending=16 if large_store else 8,
+            max_writers=2 if large_store else 1,
+        )
+        self._vlm_dispatcher = ConcurrentVLMDispatcher(
+            max_workers=8 if large_store else 6,
+            max_queued=32 if large_store else 16,
+        )
         self.event_bus = EventBusPublisher()
         self._queues_closed = False
 
@@ -535,23 +544,43 @@ class ShopliftingDetector(
             self._latest_jpeg = None
             self._latest_raw_frame = None
         cam_entries = list(self.config.camera_entries())
+        n_cams = len(cam_entries)
         rtsp_count = sum(1 for src, _ in cam_entries if str(src).strip().lower().startswith("rtsp://"))
         auto_dual = (rtsp_count >= 4) or (os.environ.get("GHOST_DUAL_STREAM", "0").strip() == "1")
-        for source, name in cam_entries:
+        # 50-camera RAM/CPU auto-tuning: keeps total ring buffer < 150 MB & avoids NVR SYN storms on startup
+        if n_cams >= 24:
+            eff_buf_fps = max(4, min(int(self.config.clip_fps), 5))
+            eff_buf_q = 62
+            eff_pre_sec = max(3, min(int(self.config.clip_pre_seconds), 4))
+            eff_pre_w = min(int(self.config.preprocess_max_width), 640)
+        elif n_cams >= 12:
+            eff_buf_fps = max(5, min(int(self.config.clip_fps), 6))
+            eff_buf_q = 70
+            eff_pre_sec = max(3, min(int(self.config.clip_pre_seconds), 5))
+            eff_pre_w = min(int(self.config.preprocess_max_width), 768)
+        else:
+            eff_buf_fps = int(self.config.clip_fps)
+            eff_buf_q = 78
+            eff_pre_sec = int(self.config.clip_pre_seconds)
+            eff_pre_w = int(self.config.preprocess_max_width)
+        for cam_idx, (source, name) in enumerate(cam_entries):
             cam = LegacyCameraAdapter(
                 source,
-                pre_seconds=self.config.clip_pre_seconds,
-                buffer_fps=self.config.clip_fps,
+                pre_seconds=eff_pre_sec,
+                buffer_fps=eff_buf_fps,
                 logger=self._logger,
                 loop_file=False,
                 compressed_buffer=True,
+                buffer_jpeg_quality=eff_buf_q,
                 frame_filter=partial(self._hide_private, name),
                 auto_sub_stream=auto_dual,
             )
             cam.mirror = name in self.config.mirror_names()
             cam.start()
+            if n_cams >= 12 and cam_idx + 1 < n_cams and str(source).strip().lower().startswith("rtsp://"):
+                time.sleep(0.04)  # gentle stagger prevents 50-cam simultaneous NVR handshake burst
             pre = FramePreprocessor(
-                max_width=self.config.preprocess_max_width,
+                max_width=eff_pre_w,
                 enable_clahe=self.config.legacy_enhance,
                 enable_denoise=self.config.denoise,
             )
@@ -900,14 +929,19 @@ class ShopliftingDetector(
                 self._analysis_busy = False
 
     def _target_preview_fps(self) -> float:
-        """Adaptive dashboard preview FPS cap (20 FPS single-cam, 15 FPS multi-cam) -> ~3x less render CPU."""
+        """Adaptive dashboard preview FPS cap (20 single, 15 small multi, 10 for 16+ cams, 8 for 32+ cams)."""
         env = os.environ.get("GHOST_PREVIEW_FPS", "").strip()
         if env:
             try:
                 return max(5.0, min(60.0, float(env)))
             except ValueError:
                 pass
-        return 15.0 if len(self.slots) > 1 else 20.0
+        n = len(self.slots)
+        if n >= 32:
+            return 8.0
+        if n >= 16:
+            return 10.0
+        return 15.0 if n > 1 else 20.0
 
     def _render_loop(self) -> None:
         """Consumer stage: JPEG encoding off inference thread, capped to smooth adaptive preview FPS."""
@@ -994,6 +1028,8 @@ class ShopliftingDetector(
                 self.stats["camera_statuses"] = self.get_camera_statuses()
                 self.stats["visitors_today"] = len(self._seen_visitors_today)
                 self.stats["vlm_calls_today"] = int(getattr(self.vlm_verifier, "calls_today", 0) or 0)
+                self.stats["vlm_no_answer"] = str(getattr(self.vlm_verifier, "no_answer", "") or "")
+                self.stats["active_tracks_total"] = sum(len(s.tracks) for s in self.slots)
                 self.stats["recording_clips"] = self.clip_queue.active_count
                 self.stats["clip_queue_pending"] = self.clip_queue.pending_count
                 self.stats["clip_ai"] = self.clip_checks.state

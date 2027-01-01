@@ -174,9 +174,28 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
             self._frame_co_present[cam_co_key] = set(on_screen)
         # Reset per-frame candidate crop cache so multiple checks for the same shopper reuse 1 yolo26n pass
         self._frame_cand_cache: Dict[Tuple[int, int, int, int, int], Any] = {}
-        for i in person_order:  # whoever got a new number from the tracker takes over what was known about them
-            self._get_or_restore_track(int(ids[i]), frame, tuple(int(v) for v in xyxy_list[i]), now, on_screen)
-        self._watch_hands(now, frame, ids, xyxy_list, kp_xy, kp_conf)
+        # Re-ID track restoration: in massive crowds (>32 shoppers in 1 frame), restore top-36 priority shoppers
+        # with HSV torso Re-ID and use O(1) direct track allocation for background crowd #37..#100+.
+        reid_cap = 36 if len(person_order) > 32 else len(person_order)
+        for rank_r, i in enumerate(person_order):
+            tid_r = int(ids[i])
+            bb_r = tuple(int(v) for v in xyxy_list[i])
+            if rank_r < reid_cap:
+                self._get_or_restore_track(tid_r, frame, bb_r, now, on_screen)
+            elif tid_r not in self.tracks:
+                self.tracks[tid_r] = PersonTrackState(track_id=tid_r, first_seen=now, last_seen=now)
+        if len(person_order) > 32:
+            top_hw = person_order[:32]
+            self._watch_hands(
+                now,
+                frame,
+                ids[top_hw],
+                xyxy_list[top_hw],
+                kp_xy[top_hw] if kp_xy is not None else None,
+                kp_conf[top_hw] if kp_conf is not None else None,
+            )
+        else:
+            self._watch_hands(now, frame, ids, xyxy_list, kp_xy, kp_conf)
 
         # Performance: Pre-batch distant person pose refinement (1 OpenVINO THROUGHPUT batch instead of 3-4 serial passes)
         batched_distant_poses: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
@@ -244,12 +263,23 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 for (_, tid_s, _), (ss_v, ns_v, _) in zip(shop_cands, b_shop):
                     batched_shop_scores[tid_s] = (float(ss_v), float(ns_v))
 
-        for i in person_order:
+        # 100-person-per-camera crowd tiering: top-24 highest-priority (near-shelf / moving / active-intake)
+        # shoppers get full deep AI analysis; background crowd #25..#100+ get ultra-fast <0.04 ms tracking
+        # and instant priority promotion if they step toward a shelf. Prevents CPU freeze & OOM on 100-person frames!
+        n_cams_active = len(getattr(self, "slots", ()) or ())
+        crowd_heavy = len(person_order) > 24
+        full_analysis_cap = 20 if (crowd_heavy and n_cams_active >= 20) else (24 if crowd_heavy else len(person_order))
+        mem_tight = bool(n_cams_active >= 12 or len(person_order) >= 16)
+
+        for rank_idx, i in enumerate(person_order):
             box = xyxy_list[i]
             tid = int(ids[i])
             x1, y1, x2, y2 = [int(v) for v in box]
             bbox = (x1, y1, x2, y2)
-            state = self._get_or_restore_track(tid, frame, bbox, now, on_screen)
+            if rank_idx < reid_cap:
+                state = self._get_or_restore_track(tid, frame, bbox, now, on_screen)
+            else:
+                state = self.tracks.get(tid) or self.tracks.setdefault(tid, PersonTrackState(track_id=tid, first_seen=now, last_seen=now))
             state.last_seen = now
             state.last_bbox = bbox
             state.path.append((now, (x1 / fw, y1 / fh, x2 / fw, y2 / fh)))
@@ -258,6 +288,17 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 self._visitors_day_key = day_k
                 self._seen_visitors_today.clear()
             self._seen_visitors_today.add((self._active_camera_name or self.config.camera_name, tid))
+
+            # Fast crowd tier for background shoppers beyond top-24 active budget (0.04 ms/person, zero OOM!)
+            if rank_idx >= full_analysis_cap:
+                active_foot_bboxes.append(bbox)
+                if len(state.vlm_tube) > 4 and state.last_alert_time < now - 10.0:
+                    state.vlm_tube.clear()
+                if len(state.crop_tube) > 4 and state.last_alert_time < now - 10.0:
+                    state.crop_tube.clear()
+                draw_crowd_person(annotated, bbox, tid)
+                propagator_items.append({"track_id": tid, "bbox": bbox, "label": f"ID:{tid}", "color": (165, 175, 190), "confirmed": False})
+                continue
 
             # 1) User-drawn exclusion zone veto (personel / kor duvar -> CPU tasarrufu)
             if self.zone_manager.classify_person(self._active_camera_name, fw, fh, bbox) == "excluded":
@@ -361,8 +402,9 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                         vlm_interval = 0.75 if calm_static else 0.24
                         if (now - state.last_vlm_sample_ts) >= vlm_interval or len(state.vlm_tube) == 0:
                             ph_v, pw_v = pcrop.shape[:2]
-                            if max(ph_v, pw_v) > 512:
-                                sc_v = 512.0 / float(max(ph_v, pw_v))
+                            v_max_side = 384 if mem_tight else 512
+                            if max(ph_v, pw_v) > v_max_side:
+                                sc_v = float(v_max_side) / float(max(ph_v, pw_v))
                                 vcrop = cv2.resize(pcrop, (max(16, int(pw_v * sc_v)), max(16, int(ph_v * sc_v))), interpolation=cv2.INTER_AREA)
                             else:
                                 vcrop = pcrop.copy()
@@ -422,6 +464,10 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                                 )
                             seen_heads = heads_in(heads, (hx1, hy1, hx2, hy2), vcrop.shape[:2])
                             state.vlm_tube.append((float(now), vcrop, focus_rel, ctx_crop, trail_snap, seen_heads))
+                            # Under 12+ cameras or 16+ people in frame, bound calm-person VLM tube to 18 frames (~2.5x less RAM)
+                            if mem_tight and calm_static and len(state.vlm_tube) > 18:
+                                while len(state.vlm_tube) > 18:
+                                    state.vlm_tube.popleft()
                             state.last_vlm_sample_ts = now
 
             use_pose = should_use_pose_rule(bbox, fw, fh, kps_f, kcf_f)

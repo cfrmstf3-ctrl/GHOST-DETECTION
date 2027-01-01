@@ -251,14 +251,51 @@ async def lifespan(app: FastAPI):
             threading.Thread(target=state.ops_scheduler.send_heartbeat, daemon=True, name="ghost-pilot-push").start()
             state.logger.info("Hub uzaktan komut: canli pilot raporu gonderiliyor")
         elif name == "pull_logs" and state.ops_scheduler is not None:
-            max_ln = max(20, min(400, int(pl.get("max_lines", 160) or 160)))
-            threading.Thread(
-                target=state.ops_scheduler.push_diagnostic_logs,
-                kwargs={"max_lines": max_ln},
-                daemon=True,
-                name="ghost-logs-push",
-            ).start()
-            state.logger.info("Hub uzaktan komut: anonim tani logu gonderiliyor (%d satir)", max_ln)
+            max_ln = max(20, min(400, int(pl.get("max_lines", 260) or 260)))
+            def _push_diag() -> None:
+                state.ops_scheduler.push_diagnostic_logs(max_lines=max_ln)
+                if pl.get("include_problems"):
+                    state.ops_scheduler.send_heartbeat()
+            threading.Thread(target=_push_diag, daemon=True, name="ghost-logs-push").start()
+            state.logger.info("Hub uzaktan komut: anonim tani logu & sorun raporu gonderiliyor (%d satir)", max_ln)
+        elif name == "extend_trial" and state.config_store is not None:
+            try:
+                from datetime import datetime, timedelta, timezone
+                cur = state.config_store.load()
+                new_exp = str(pl.get("expires_ymd") or "").strip()
+                add_days = int(pl.get("days") or 0)
+                if (len(new_exp) != 8 or not new_exp.isdigit()) and add_days > 0:
+                    base_dt = datetime.now(timezone.utc)
+                    cur_exp = str(cur.get("license_expires_ymd") or "").strip()
+                    if len(cur_exp) == 8 and cur_exp.isdigit() and cur_exp != "20991231":
+                        try:
+                            parsed = datetime.strptime(cur_exp, "%Y%m%d").replace(tzinfo=timezone.utc)
+                            if parsed > base_dt:
+                                base_dt = parsed
+                        except ValueError:
+                            pass
+                    new_exp = "20991231" if add_days >= 30000 else (base_dt + timedelta(days=min(36500, add_days))).strftime("%Y%m%d")
+                changed = False
+                if len(new_exp) == 8 and new_exp.isdigit() and new_exp != str(cur.get("license_expires_ymd") or ""):
+                    cur["license_expires_ymd"] = new_exp
+                    if not cur.get("license_edition"):
+                        cur["license_edition"] = "Ghost Detection Pro (Uzaktan Pilot / Deneme)"
+                    if not cur.get("license_tier"):
+                        cur["license_tier"] = str(pl.get("tier") or "TRL").upper()
+                    cur["license_revoked"] = False
+                    changed = True
+                new_cams = int(pl.get("max_cameras") or 0)
+                if new_cams > 0 and new_cams != int(cur.get("license_max_cameras") or 0):
+                    cur["license_max_cameras"] = min(99, new_cams)
+                    changed = True
+                if changed:
+                    saved_cfg = state.config_store.save(cur)
+                    state.apply_license_state()
+                    if state.detector is not None and new_cams > 0 and state.detector.config.max_cameras != int(saved_cfg.get("license_max_cameras") or 0):
+                        state.detector.update_config(state.build_detector_config(saved_cfg, alerts_dir=state.detector.config.alerts_dir))
+                    state.logger.info("Hub uzaktan deneme/lisans guncellendi: bitis=%s, maks_kamera=%s", saved_cfg.get("license_expires_ymd"), saved_cfg.get("license_max_cameras"))
+            except Exception as exc:  # noqa: BLE001
+                state.logger.warning("Hub extend_trial komutu uygulanamadi: %s", exc)
         elif name == "ota_check" and state.ops_scheduler is not None:
             def _run_ota() -> None:
                 res = state.ops_scheduler.check_silent_update(update_mgr=state.update_mgr, allow_hub_default=True)

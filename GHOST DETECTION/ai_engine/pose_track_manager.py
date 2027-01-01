@@ -127,7 +127,9 @@ class PoseTrackManagerMixin:
         return created
 
     def _save_and_prune_tracks(self, now: float) -> None:
-        stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > 8.0]
+        n_cams = len(getattr(self, "slots", ()) or ())
+        stale_sec = 5.0 if n_cams >= 16 else 8.0
+        stale = [tid for tid, st in self.tracks.items() if now - st.last_seen > stale_sec]
         for tid in stale:
             st = self.tracks.pop(tid, None)
             if st is not None and (
@@ -136,16 +138,22 @@ class PoseTrackManagerMixin:
                 or len(st.crop_tube) >= 3
                 or len(st.vlm_tube) >= 2
             ):
+                # In large 12+ camera deployments, release heavy frame arrays on vanished tracks to cap RAM
+                if n_cams >= 12 and (now - st.last_alert_time) > 15.0:
+                    st.vlm_tube.clear()
+                    st.crop_tube.clear()
                 self._lost_tracks[tid] = st
             self._focus_until.pop((self._active_camera_name, tid), None)
         for lid in list(self._lost_tracks.keys()):
             if (now - self._lost_tracks[lid].last_seen) > 10.0:
                 self._lost_tracks.pop(lid, None)
-        if len(self._lost_tracks) > 16:
-            oldest = sorted(self._lost_tracks.items(), key=lambda kv: kv[1].last_seen)[: len(self._lost_tracks) - 16]
+        max_lost = 12 if n_cams >= 16 else 16
+        if len(self._lost_tracks) > max_lost:
+            oldest = sorted(self._lost_tracks.items(), key=lambda kv: kv[1].last_seen)[: len(self._lost_tracks) - max_lost]
             for lid, _ in oldest:
                 self._lost_tracks.pop(lid, None)
-        max_tracks = 60 if self._profile_key == "eco" else 100
+        # Support up to 160 simultaneous people in one crowded camera without ID thrashing while freeing inactive tubes
+        max_tracks = 90 if self._profile_key == "eco" else 160
         if len(self.tracks) > max_tracks:
             ranked = sorted(
                 self.tracks.items(),

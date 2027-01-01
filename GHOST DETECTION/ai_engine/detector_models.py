@@ -394,9 +394,17 @@ class IoUTracker:
             (float(det_arr[j, 0]), float(det_arr[j, 1]), float(det_arr[j, 2]), float(det_arr[j, 3]))
             for j in range(n_det)
         ]
-        det_hists: List[Optional[np.ndarray]] = (
-            [self._extract_torso_hist(frame, b) for b in cur_boxes] if frame is not None else [None] * n_det
-        )
+        if frame is not None:
+            if n_det > 32:
+                # In dense 50-100 person crowds, skip HSV calcHist on tiny background silhouettes (<18x28)
+                det_hists = [
+                    self._extract_torso_hist(frame, b) if ((b[2] - b[0]) >= 18.0 and (b[3] - b[1]) >= 28.0) else None
+                    for b in cur_boxes
+                ]
+            else:
+                det_hists = [self._extract_torso_hist(frame, b) for b in cur_boxes]
+        else:
+            det_hists = [None] * n_det
 
         if self._tracks:
             pred_boxes_list = [self._predict_box(tm) for tm in self._tracks]
@@ -483,6 +491,11 @@ class IoUTracker:
         for k, tm in enumerate(self._tracks):
             if k not in used and tm.missed < self._max_missed:
                 fresh.append(_TrackMem(tm.tid, tm.box, tm.vx * 0.85, tm.vy * 0.85, tm.missed + 1, tm.hist))
+        # Bound dead track memory under heavy 100-person crowd churn (prevents O(N^2) slowdown)
+        max_mem = max(140, n_det + 30)
+        if len(fresh) > max_mem:
+            fresh.sort(key=lambda t: t.missed)
+            fresh = fresh[:max_mem]
         self._tracks = fresh
         return np.asarray(ids, dtype=int)
 

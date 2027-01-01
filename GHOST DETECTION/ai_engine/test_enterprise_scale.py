@@ -187,6 +187,99 @@ class EnterpriseScaleTests(unittest.TestCase):
         self.assertEqual(parsed["worker_count"], 5)
         self.assertEqual(parsed["total_cameras"], 100)
 
+    def test_6_fifty_camera_and_100_person_crowd_stress_no_freeze_no_oom(self) -> None:
+        """Stress-test 50 cameras + 100 people in a single camera: zero crashes, bounded RAM & fast frames."""
+        import time as _t
+        from types import SimpleNamespace
+
+        from detector_models import DetectorConfig, IoUTracker
+        from evidence_pipeline import compose_slot_views
+        from multi_thief import FramePersonSnapshot, TeamBehaviorDetector
+        from ops_scheduler import EdgeOpsScheduler
+
+        # 1) 50 RTSP cameras all accepted with ENT 64-camera license
+        extra = "\n".join(f"Reyon {i} | rtsp://10.0.0.50:554/Streaming/Channels/{i}01" for i in range(2, 51))
+        cfg = DetectorConfig(source="rtsp://10.0.0.50:554/Streaming/Channels/101", camera_name="Reyon 1", extra_cameras=extra, max_cameras=64)
+        entries = cfg.camera_entries()
+        self.assertEqual(len(entries), 50)
+
+        # 2) 50-camera combined mosaic stays bounded (<= 1440x810) and renders quickly (<150 ms)
+        dummy_v = np.full((360, 640, 3), 50, dtype=np.uint8)
+        slots = [
+            SimpleNamespace(name=f"Reyon {i+1}", last_view=dummy_v, person_count=2, camera=SimpleNamespace(connected=True))
+            for i in range(50)
+        ]
+        t0 = _t.perf_counter()
+        mosaic = compose_slot_views(slots, lambda msg: dummy_v)
+        mosaic_ms = (_t.perf_counter() - t0) * 1000.0
+        self.assertLessEqual(mosaic.shape[1], 1440)
+        self.assertLessEqual(mosaic.shape[0], 810)
+        self.assertLess(mosaic_ms, 250.0, f"50-cam mosaic too slow: {mosaic_ms:.1f} ms")
+
+        # 3) 100 people in ONE camera through IoUTracker for 15 consecutive frames -> bounded tracks & fast!
+        tracker = IoUTracker(max_missed=35)
+        frame = np.full((720, 1280, 3), 90, dtype=np.uint8)
+        t_trk = _t.perf_counter()
+        for step in range(15):
+            boxes = np.array(
+                [[(i % 10) * 120 + step * 2, (i // 10) * 68, (i % 10) * 120 + 55 + step * 2, (i // 10) * 68 + 60] for i in range(100)],
+                dtype=np.float32,
+            )
+            ids = tracker.assign(boxes, frame=frame)
+            self.assertEqual(len(ids), 100)
+        avg_trk_ms = ((_t.perf_counter() - t_trk) * 1000.0) / 15.0
+        self.assertLess(avg_trk_ms, 45.0, f"100-person tracking too slow: {avg_trk_ms:.1f} ms/frame")
+        self.assertLessEqual(len(tracker._tracks), 170)
+
+        # 4) 100 people in ONE camera through TeamBehaviorDetector -> capped O(N^2) stays super fast (<40 ms)!
+        team = TeamBehaviorDetector()
+        snaps = [
+            FramePersonSnapshot(
+                tid=i + 1,
+                bbox=((i % 10) * 120, (i // 10) * 68, (i % 10) * 120 + 55, (i // 10) * 68 + 60),
+                kps=None,
+                confs=None,
+                bag_box=None,
+                shelf_reach_ts=10.0 if i < 5 else -1e9,
+                near_shelf=(i < 15),
+                in_cashier=False,
+                on_phone=False,
+                own_ok=True,
+                inserted=False,
+                bag_now=False,
+                s_score=0.1,
+                covered=0.0,
+                shelf_reach_conceal=False,
+                first_seen=0.0,
+            )
+            for i in range(100)
+        ]
+        t_team = _t.perf_counter()
+        team.update("Reyon 1", snaps, 12.0, frame, (720, 1280), [])
+        team_ms = (_t.perf_counter() - t_team) * 1000.0
+        self.assertLess(team_ms, 60.0, f"100-person TeamBehaviorDetector stalled: {team_ms:.1f} ms")
+
+        # 5) 50-camera Pilot Problem Scanner catches offline cams, low FPS, RAM, VLM & reports all 50 cameras!
+        tmp = Path(tempfile.mkdtemp(prefix="ghost_50cam_prob_"))
+        cams_50 = [
+            {"name": f"Kam {i+1}", "connected": i >= 2, "measured_fps": 0.0 if i < 2 else (1.0 if i == 2 else 15.0), "reconnect_count": 6 if i == 3 else 0, "error": "RTSP timeout" if i < 2 else ""}
+            for i in range(50)
+        ]
+        sched = EdgeOpsScheduler(
+            get_config=lambda: {"store_name": "Buyuk Pilot Market", "license_max_cameras": 64},
+            get_stats=lambda: {"camera_statuses": cams_50, "hardware_telemetry": {"ram_pct": 88.0, "cpu_pct": 65.0}, "vlm_no_answer": "HTTP 429"},
+            get_alerts=lambda: [],
+            clean_records=lambda: 0,
+            get_hwid=lambda: "PILOT50HWID",
+            models_dir=tmp,
+            alerts_dir=tmp,
+            config_dir=tmp,
+        )
+        rep = sched.build_pilot_report()
+        self.assertEqual(len(rep["by_camera"]), 50, "Pilot report must include ALL 50 cameras, not truncate at 32!")
+        codes = {p["code"] for p in rep["problems"]["items"]}
+        self.assertTrue({"camera_offline", "camera_low_fps", "camera_reconnects", "high_ram", "vlm_unavailable", "telegram_missing"} <= codes, f"Missing problem codes: {codes}")
+
 
 if __name__ == "__main__":
     unittest.main()

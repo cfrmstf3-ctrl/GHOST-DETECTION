@@ -47,7 +47,7 @@ RENEW_DAYS = 14  # from then on the panel warns that the licence ends
 BILLING_PLANS: List[Dict[str, Any]] = [
     {"tier": "STD", "name": "Standart Mağaza", "max_cameras": 4, "price_try_month": 1490, "price_try_year": 14300, "price_usd_month": 39},
     {"tier": "PRO", "name": "Ghost Detection Pro", "max_cameras": 8, "price_try_month": 2490, "price_try_year": 23900, "price_usd_month": 69, "popular": True},
-    {"tier": "ENT", "name": "Kurumsal (Çoklu Şube)", "max_cameras": 32, "price_try_month": 5990, "price_try_year": 57500, "price_usd_month": 159},
+    {"tier": "ENT", "name": "Kurumsal (Çoklu Şube)", "max_cameras": 64, "price_try_month": 5990, "price_try_year": 57500, "price_usd_month": 159},
     {"tier": "LFT", "name": "Pro Ömür Boyu", "max_cameras": 16, "price_try_lifetime": 49900, "price_usd_lifetime": 1390},
 ]
 

@@ -298,15 +298,26 @@ class TeamBehaviorDetector:
         events: List[TeamEvent] = []
         seen_overlap: set[Tuple[str, int, int]] = set()
 
-        n = len(people)
+        # Crowd O(N^2) protection: on 50-100 people in one camera, filter to the top-20 eligible
+        # near-shelf / active-reach shoppers (<= 190 pairs instead of 4,950 pairs per frame!)
+        eligible_people = [p for p in people if not p.in_cashier and not p.on_phone]
+        if len(eligible_people) > 20:
+            eligible_people.sort(
+                key=lambda p: (
+                    1 if (0.0 <= (now - p.shelf_reach_ts) <= 6.5) else 0,
+                    1 if p.near_shelf else 0,
+                    1 if (p.inserted or p.bag_now or p.shelf_reach_conceal) else 0,
+                    float(p.s_score),
+                ),
+                reverse=True,
+            )
+            eligible_people = eligible_people[:20]
+
+        n = len(eligible_people)
         for i in range(n):
-            a = people[i]
-            if a.in_cashier or a.on_phone:
-                continue
+            a = eligible_people[i]
             for j in range(i + 1, n):
-                b = people[j]
-                if b.in_cashier or b.on_phone:
-                    continue
+                b = eligible_people[j]
                 lo, hi = (a, b) if a.tid < b.tid else (b, a)
                 pkey = (str(camera_name), int(lo.tid), int(hi.tid))
 

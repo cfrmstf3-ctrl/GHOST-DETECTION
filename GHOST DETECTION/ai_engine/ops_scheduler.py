@@ -386,7 +386,7 @@ class EdgeOpsScheduler:
 
         by_camera: List[Dict[str, Any]] = []
         seen_cams = set()
-        for c in cams[:32]:
+        for c in cams[:100]:
             cname = str(c.get("name") or "Kamera 1")[:48]
             seen_cams.add(cname)
             ca = cam_alerts.get(cname) or {}
@@ -396,21 +396,24 @@ class EdgeOpsScheduler:
                 "fps": round(float(c.get("measured_fps") or c.get("fps") or 0.0), 1),
                 "reconnects": int(c.get("reconnect_count") or 0),
                 "downtime_sec": round(float(c.get("downtime_sec") or 0.0), 1),
+                "error": _scrub_log_line(str(c.get("error") or ""))[:140] if c.get("error") else "",
                 "alerts_7d": int(ca.get("alerts_7d", 0)),
                 "confirmed_7d": int(ca.get("confirmed_7d", 0)),
                 "false_7d": int(ca.get("false_7d", 0)),
             })
         for cname, ca in cam_alerts.items():
-            if cname not in seen_cams and len(by_camera) < 32:
+            if cname not in seen_cams and len(by_camera) < 100:
                 by_camera.append({
-                    "name": cname, "connected": False, "fps": 0.0, "reconnects": 0, "downtime_sec": 0.0,
+                    "name": cname, "connected": False, "fps": 0.0, "reconnects": 0, "downtime_sec": 0.0, "error": "",
                     "alerts_7d": ca["alerts_7d"], "confirmed_7d": ca["confirmed_7d"], "false_7d": ca["false_7d"],
                 })
 
         top_fa = sorted(fa_reasons.items(), key=lambda x: x[1], reverse=True)[:8]
         cal = st.get("calibration") if isinstance(st.get("calibration"), dict) else {}
+        problems = self.detect_store_problems(cfg=cfg, st=st)
         return {
             "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "problems": problems,
             "today": {
                 "date": today_str,
                 "total": t_tot,
@@ -457,8 +460,136 @@ class EdgeOpsScheduler:
                 "sector": str(cfg.get("sector") or "market")[:24],
                 "uptime_hours": round((time.time() - self._started_at) / 3600.0, 1),
                 "cal_offset": round(float(cal.get("threshold_offset") or 0.0), 3) if cal else 0.0,
+                "license_expires_ymd": str(cfg.get("license_expires_ymd") or ""),
+                "license_max_cameras": int(cfg.get("license_max_cameras") or 0),
+                "ring_buffer_mb": round(float(st.get("ring_buffer_mb") or 0.0), 1),
+                "active_tracks": int(st.get("active_tracks_total") or 0),
+                "vlm_no_answer": str(st.get("vlm_no_answer") or "")[:90],
             },
         }
+
+    def detect_store_problems(
+        self,
+        *,
+        cfg: Optional[Dict[str, Any]] = None,
+        st: Optional[Dict[str, Any]] = None,
+        log_err_cnt: int = 0,
+    ) -> Dict[str, Any]:
+        """Automatic zero-cost (<1 ms) pilot store health & problem scanner (ZERO PII/media)."""
+        cfg = cfg if cfg is not None else (self._get_config() or {})
+        st = st if st is not None else (self._get_stats() or {})
+        hw = st.get("hardware_telemetry") or {}
+        cams = st.get("camera_statuses") or []
+        items: List[Dict[str, str]] = []
+
+        # 1) Disconnected cameras
+        offline_cams = [c for c in cams if not c.get("connected")]
+        if offline_cams:
+            sample = ", ".join(
+                f"{str(c.get('name') or 'Kam')[:24]}" + (f" ({_scrub_log_line(str(c.get('error') or ''))[:40]})" if c.get("error") else "")
+                for c in offline_cams[:5]
+            )
+            more = f" (+{len(offline_cams) - 5} kamera daha)" if len(offline_cams) > 5 else ""
+            items.append({
+                "severity": "critical",
+                "code": "camera_offline",
+                "title": f"{len(offline_cams)}/{len(cams)} kamera bağlantısı kopuk",
+                "detail": f"{sample}{more}",
+            })
+
+        # 2) Freezing / ultra-low FPS cameras
+        slow_cams = [c for c in cams if c.get("connected") and 0.0 < float(c.get("measured_fps") or c.get("fps") or 0.0) < 2.0]
+        if slow_cams:
+            names = ", ".join(f"{str(c.get('name') or 'Kam')[:24]} ({float(c.get('measured_fps') or c.get('fps') or 0.0):.1f} FPS)" for c in slow_cams[:5])
+            items.append({
+                "severity": "warning",
+                "code": "camera_low_fps",
+                "title": f"{len(slow_cams)} kamerada düşük FPS / donma",
+                "detail": names,
+            })
+
+        # 3) Camera reconnect storms
+        flaky_cams = [c for c in cams if int(c.get("reconnect_count") or 0) >= 5]
+        if flaky_cams:
+            names = ", ".join(f"{str(c.get('name') or 'Kam')[:24]} ({int(c.get('reconnect_count') or 0)}x)" for c in flaky_cams[:5])
+            items.append({
+                "severity": "warning",
+                "code": "camera_reconnects",
+                "title": f"{len(flaky_cams)} kamerada sık kopma/yeniden bağlanma",
+                "detail": names,
+            })
+
+        # 4) Slow AI analysis / frame drops
+        afps = float(st.get("analyze_fps") or 0.0)
+        if bool(st.get("too_slow")) or (cams and any(c.get("connected") for c in cams) and 0.0 < afps < 1.5 and (time.time() - self._started_at) > 45.0):
+            items.append({
+                "severity": "warning",
+                "code": "engine_slow",
+                "title": "AI analiz hızı düşük (donanım yükü yüksek)",
+                "detail": f"Analiz: {afps:.1f} FPS • Gecikme: {float(st.get('latency_ms') or 0.0):.0f} ms • Kamera: {len(cams)}",
+            })
+
+        # 5) High RAM / CPU / Low Disk
+        ram_pct = float(hw.get("ram_pct") or 0.0)
+        cpu_pct = float(hw.get("cpu_pct") or 0.0)
+        if ram_pct >= 85.0:
+            items.append({
+                "severity": "critical" if ram_pct >= 93.0 else "warning",
+                "code": "high_ram",
+                "title": f"Yüksek RAM kullanımı (%{ram_pct:.0f})",
+                "detail": f"Ring tamponu: {float(st.get('ring_buffer_mb') or 0.0):.1f} MB • Aktif takip: {int(st.get('active_tracks_total') or 0)}",
+            })
+        if cpu_pct >= 92.0:
+            items.append({
+                "severity": "warning",
+                "code": "high_cpu",
+                "title": f"Yüksek CPU yükü (%{cpu_pct:.0f})",
+                "detail": f"Profil: {st.get('performance_profile', 'balanced')} • {len(cams)} kamera",
+            })
+        try:
+            disk_gb = round(shutil.disk_usage(str(self._alerts_dir)).free / (1024.0 ** 3), 1)
+            if disk_gb < 10.0:
+                items.append({
+                    "severity": "critical" if disk_gb < 3.0 else "warning",
+                    "code": "low_disk",
+                    "title": f"Disk alanı azaldı ({disk_gb:.1f} GB boş)",
+                    "detail": "KVKK otomatik temizlik süresini kısaltmanız önerilir.",
+                })
+        except OSError:
+            pass
+
+        # 6) Cloud Gemini VLM error / quota block
+        vlm_err = str(st.get("vlm_no_answer") or "").strip()
+        if vlm_err:
+            items.append({
+                "severity": "warning",
+                "code": "vlm_unavailable",
+                "title": "Bulut Gemini VLM geçici olarak yanıt vermiyor",
+                "detail": _scrub_log_line(vlm_err)[:140],
+            })
+
+        # 7) Missing Telegram setup
+        if not (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")):
+            items.append({
+                "severity": "warning",
+                "code": "telegram_missing",
+                "title": "Telegram bildirimi bağlı değil",
+                "detail": "Lisanslar sekmesinden QR ile mağazaya özel Telegram grubu bağlayın.",
+            })
+
+        # 8) Recent runtime errors in log
+        err_tot = max(int(log_err_cnt), int(st.get("analyze_errors") or 0))
+        if err_tot >= 3:
+            items.append({
+                "severity": "warning",
+                "code": "runtime_errors",
+                "title": f"Motor logunda {err_tot} hata kaydı tespit edildi",
+                "detail": "Canlı log çekerek ayrıntılı traceback satırlarını inceleyin.",
+            })
+
+        crit = sum(1 for x in items if x["severity"] == "critical")
+        warn = sum(1 for x in items if x["severity"] == "warning")
+        return {"count": len(items), "critical": crit, "warning": warn, "items": items[:15]}
 
     # ------------------------------------------------------------------
     # 3. 5-Minute Text-Only Remote Health Heartbeat (ZERO media!)
@@ -536,6 +667,7 @@ class EdgeOpsScheduler:
                         warn_cnt += 1
             except OSError as exc:
                 tail_lines = [f"[log read error: {exc}]"]
+        problems = self.detect_store_problems(cfg=cfg, st=st, log_err_cnt=err_cnt)
         return {
             "collected_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "app_version": APP_VERSION,
@@ -545,8 +677,15 @@ class EdgeOpsScheduler:
             "backend": str(st.get("backend") or st.get("inference_backend") or "unknown")[:32],
             "latency_ms": round(float(st.get("latency_ms") or 0.0), 1),
             "analyze_fps": round(float(st.get("analyze_fps") or 0.0), 1),
+            "ring_buffer_mb": round(float(st.get("ring_buffer_mb") or 0.0), 1),
+            "active_tracks": int(st.get("active_tracks_total") or 0),
+            "vlm_calls_today": int(st.get("vlm_calls_today") or 0),
+            "vlm_no_answer": str(st.get("vlm_no_answer") or "")[:120],
+            "license_expires_ymd": str(cfg.get("license_expires_ymd") or ""),
+            "license_max_cameras": int(cfg.get("license_max_cameras") or 0),
             "error_count": err_cnt,
             "warn_count": warn_cnt,
+            "problems": problems,
             "cameras": [
                 {
                     "name": str(c.get("name") or "Kamera")[:48],
@@ -558,7 +697,7 @@ class EdgeOpsScheduler:
                     "reconnects": int(c.get("reconnect_count") or 0),
                     "error": _scrub_log_line(str(c.get("error") or "")) if c.get("error") else "",
                 }
-                for c in cams[:32]
+                for c in cams[:100]
             ],
             "lines": tail_lines,
         }
@@ -622,6 +761,24 @@ class EdgeOpsScheduler:
                     if ok and safe and self._on_remote_command is not None:
                         try:
                             resp_data = json.loads(resp.read().decode("utf-8", "ignore"))
+                            # Automatic remote trial/license extension sync over TLS-verified Hub heartbeat
+                            hub_exp = str(resp_data.get("license_expires_ymd") or "").strip()
+                            hub_cams = int(resp_data.get("license_max_cameras") or 0)
+                            hub_status = str(resp_data.get("license_status") or "").strip().lower()
+                            cur_exp = str(cfg.get("license_expires_ymd") or "").strip()
+                            cur_cams = int(cfg.get("license_max_cameras") or 0)
+                            if hub_status == "active" and (
+                                (len(hub_exp) == 8 and hub_exp.isdigit() and (not cur_exp or hub_exp > cur_exp))
+                                or (hub_cams > 0 and hub_cams != cur_cams and hub_cams > cur_cams)
+                            ):
+                                self._on_remote_command({
+                                    "command": "extend_trial",
+                                    "payload": {
+                                        "expires_ymd": hub_exp if len(hub_exp) == 8 else "",
+                                        "max_cameras": hub_cams if hub_cams > 0 else 0,
+                                        "tier": str(resp_data.get("license_tier") or ""),
+                                    },
+                                })
                             for cmd in (resp_data.get("commands") or []):
                                 if isinstance(cmd, dict) and cmd.get("command"):
                                     self._on_remote_command(cmd)

@@ -136,18 +136,30 @@ def compose_slot_views(slots: List[Any], placeholder_fn: Callable[[str], np.ndar
     if len(slots) == 1:
         v = slots[0].last_view
         return v if v is not None else placeholder_fn(f"{slots[0].name} baglaniyor...")
-    cols = 2 if len(slots) <= 4 else 3
-    rows = int(math.ceil(len(slots) / cols))
-    tw, th = 480, 270
+    # Scale mosaic cleanly for 2..64+ cameras so a 50-camera store never builds a 20 MB mosaic frame!
+    shown = slots[:36]
+    n = len(shown)
+    if n <= 4:
+        cols, tw, th = 2, 480, 270
+    elif n <= 9:
+        cols, tw, th = 3, 420, 236
+    elif n <= 16:
+        cols, tw, th = 4, 340, 192
+    elif n <= 25:
+        cols, tw, th = 5, 280, 158
+    else:
+        cols, tw, th = 6, 240, 135
+    rows = int(math.ceil(n / cols))
     grid = np.full((rows * th, cols * tw, 3), 18, dtype=np.uint8)
-    for idx, slot in enumerate(slots):
+    f_scale = 0.50 if tw >= 340 else 0.40
+    for idx, slot in enumerate(shown):
         r, c = divmod(idx, cols)
         v = slot.last_view if slot.last_view is not None else placeholder_fn(f"{slot.name} baglaniyor...")
-        tile = cv2.resize(v, (tw, th))
+        tile = cv2.resize(v, (tw, th), interpolation=cv2.INTER_AREA)
         cv2.rectangle(tile, (0, 0), (tw - 1, th - 1), (55, 65, 85), 1)
-        cv2.rectangle(tile, (6, 6), (220, 28), (15, 20, 30), -1)
+        cv2.rectangle(tile, (4, 4), (min(tw - 4, 210), 24), (15, 20, 30), -1)
         col = (60, 230, 120) if slot.camera.connected else (70, 90, 255)
-        cv2.putText(tile, f"{slot.name} ({slot.person_count})", (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
+        cv2.putText(tile, f"{slot.name[:18]} ({slot.person_count})", (8, 19), cv2.FONT_HERSHEY_SIMPLEX, f_scale, col, 1, cv2.LINE_AA)
         grid[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = tile
     return grid
 

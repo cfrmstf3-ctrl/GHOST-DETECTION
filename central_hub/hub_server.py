@@ -968,14 +968,20 @@ def make_handler(ctx: HubContext):
                 rec = ctx.db.get_license(license_id=row.get("license_id", ""), hwid=row.get("store_id", ""))
                 lic_status = rec["status"] if rec else "active"
                 # A command that anybody on the way could have written ("say nothing for twelve hours") waits for a safe line.
-                cmds = ctx.db.pop_pending_commands(row["store_id"]) if self._is_private_line() else []
-                self._send_json(200, {
+                private_line = self._is_private_line()
+                cmds = ctx.db.pop_pending_commands(row["store_id"]) if private_line else []
+                hb_out: Dict[str, Any] = {
                     "ok": True,
                     "store_id": row["store_id"],
                     "license_status": lic_status,
                     "revoke_reason": (rec or {}).get("revoke_reason", ""),
                     "commands": cmds,
-                })
+                }
+                if private_line and rec is not None:
+                    hb_out["license_expires_ymd"] = str(rec.get("expires_ymd") or "")
+                    hb_out["license_max_cameras"] = int(rec.get("max_cameras") or 0)
+                    hb_out["license_tier"] = str(rec.get("tier") or "")
+                self._send_json(200, hb_out)
                 return
 
             if path == "/api/license/sync":
@@ -1213,7 +1219,7 @@ def make_handler(ctx: HubContext):
 
             if path == "/admin/api/license/create":
                 tier = str(body.get("tier") or "PRO").upper()
-                max_cams_map = {"STD": 4, "PRO": 8, "ENT": 32, "LFT": 16, "TRL": 4}
+                max_cams_map = {"STD": 4, "PRO": 8, "ENT": 64, "LFT": 16, "TRL": 4}
                 max_cams = int(body.get("max_cameras") or max_cams_map.get(tier, 8))
                 days = int(body.get("duration_days") or (36500 if tier == "LFT" else 31))
                 quota = int(body.get("daily_vlm_limit") if body.get("daily_vlm_limit") is not None else (250 if tier != "TRL" else 60))
@@ -1361,6 +1367,127 @@ def make_handler(ctx: HubContext):
                 self._send_json(200, {"ok": True, "extended_count": cnt})
                 return
 
+            if path == "/admin/api/store/extend-trial":
+                sid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("store_id") or "")).upper()[:64]
+                if not sid:
+                    self._send_json(400, {"ok": False, "error": "store_id_required"})
+                    return
+                days = int(body.get("days") or 0)
+                exact_ymd = re.sub(r"[^0-9]", "", str(body.get("expires_ymd") or ""))[:8]
+                max_cams = int(body.get("max_cameras") or 0)
+                stores_all = ctx.db.list_stores(offline_sec=999999.0)
+                st_match = next((s for s in stores_all if str(s.get("store_id") or "").upper() == sid), None)
+                store_name = str(body.get("store_name") or (st_match or {}).get("store_name") or sid)
+                rec = ctx.db.get_license(license_id=str((st_match or {}).get("license_id") or ""), hwid=sid)
+                if rec is None:
+                    lid_new = f"TRL-{sid[-6:]}" if len(sid) >= 6 else f"TRL-{secrets.token_hex(3).upper()}"
+                    base_days = days if days > 0 else 30
+                    init_ymd = exact_ymd if len(exact_ymd) == 8 else (
+                        "20991231" if base_days >= 30000 else time.strftime("%Y%m%d", time.gmtime(time.time() + base_days * 86400))
+                    )
+                    rec = ctx.db.upsert_license(
+                        license_id=lid_new,
+                        store_name=store_name,
+                        tier="ENT" if max_cams >= 32 else "TRL",
+                        max_cameras=max_cams if max_cams > 0 else 64,
+                        expires_ymd=init_ymd,
+                        hwid=sid,
+                        status="active",
+                        daily_vlm_limit=int(body.get("daily_vlm_limit") or 250),
+                    )
+                else:
+                    upd_kw: Dict[str, Any] = {"status": "active", "revoke_reason": ""}
+                    if len(exact_ymd) == 8:
+                        upd_kw["expires_ymd"] = exact_ymd
+                    if max_cams > 0:
+                        upd_kw["max_cameras"] = min(99, max_cams)
+                    if body.get("daily_vlm_limit") is not None:
+                        upd_kw["daily_vlm_limit"] = max(0, int(body["daily_vlm_limit"]))
+                    rec = ctx.db.update_license(rec["license_id"], **upd_kw) or rec
+                    if len(exact_ymd) != 8 and days > 0:
+                        rec = ctx.db.extend_license(rec["license_id"], days) or rec
+                cmd_pl = {
+                    "expires_ymd": str(rec["expires_ymd"]),
+                    "max_cameras": int(rec["max_cameras"]),
+                    "tier": str(rec["tier"]),
+                    "days": days,
+                }
+                ctx.db.enqueue_command(sid, "extend_trial", cmd_pl)
+                ctx.db.add_audit("admin", "store_extend_trial", sid, f"lic={rec['license_id']} exp={rec['expires_ymd']} cams={rec['max_cameras']}")
+                self._send_json(200, {"ok": True, "license": rec, "command_payload": cmd_pl, "vlm_pool": ctx.vlm_pool_status()})
+                return
+
+            if path == "/admin/api/vlm/allocate":
+                mode = str(body.get("mode") or "exact").strip().lower()
+                lid = str(body.get("license_id") or "").strip().upper()
+                sid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("store_id") or "")).upper()[:64]
+                if "global_limit" in body and body["global_limit"] is not None:
+                    ctx.db.set_setting("gemini_global_daily_limit", str(max(0, min(500000, int(body["global_limit"])))))
+                pool_now = ctx.vlm_pool_status()
+                g_lim = max(0, int(pool_now.get("global_limit") or 1500))
+
+                if mode == "reset_all_auto":
+                    ctx.db.set_setting("gemini_auto_split", "1")
+                    ctx.db.set_setting("gemini_pinned_licenses", "")
+                    ctx.db.add_audit("admin", "vlm_allocate", "ALL", f"reset_all_auto pool={g_lim}")
+                    self._send_json(200, {"ok": True, "vlm_pool": ctx.vlm_pool_status()})
+                    return
+
+                rec = ctx.db.get_license(license_id=lid, hwid=sid)
+                if rec is None and sid:
+                    stores_all = ctx.db.list_stores(offline_sec=999999.0)
+                    st_match = next((s for s in stores_all if str(s.get("store_id") or "").upper() == sid), None)
+                    lid_new = lid or (f"TRL-{sid[-6:]}" if len(sid) >= 6 else f"TRL-{secrets.token_hex(3).upper()}")
+                    rec = ctx.db.upsert_license(
+                        license_id=lid_new,
+                        store_name=str((st_match or {}).get("store_name") or sid),
+                        tier="TRL",
+                        max_cameras=64,
+                        expires_ymd=time.strftime("%Y%m%d", time.gmtime(time.time() + 30 * 86400)),
+                        hwid=sid,
+                        status="active",
+                        daily_vlm_limit=g_lim or 250,
+                    )
+                if rec is None:
+                    self._send_json(404, {"ok": False, "error": "license_or_store_not_found"})
+                    return
+
+                target_lid = str(rec["license_id"]).upper()
+                raw_pins = ctx.db.get_setting("gemini_pinned_licenses") or os.environ.get("VLM_PINNED_LICENSES", "")
+                pin_set = {p.strip().upper() for p in re.split(r"[,;\s]+", raw_pins) if p.strip()}
+
+                if mode == "give_all":
+                    alloc = max(1, g_lim)
+                    ctx.db.set_license_quota(target_lid, alloc)
+                    ctx.db.set_setting("gemini_global_daily_limit", str(alloc))
+                    ctx.db.set_setting("gemini_auto_split", "1")
+                    ctx.db.set_setting("gemini_pinned_licenses", target_lid)  # Exclusive 100% of global pool!
+                    detail = f"give_all 100% ({alloc}/{alloc})"
+                elif mode == "percent":
+                    pct = max(1, min(100, int(body.get("percent") or 50)))
+                    alloc = max(1, int(round(g_lim * pct / 100.0)))
+                    ctx.db.set_license_quota(target_lid, alloc)
+                    pin_set.add(target_lid)
+                    ctx.db.set_setting("gemini_auto_split", "1")
+                    ctx.db.set_setting("gemini_pinned_licenses", ",".join(sorted(pin_set)))
+                    detail = f"percent {pct}% -> {alloc}/{g_lim}"
+                elif mode == "reset_auto":
+                    pin_set.discard(target_lid)
+                    ctx.db.set_setting("gemini_auto_split", "1")
+                    ctx.db.set_setting("gemini_pinned_licenses", ",".join(sorted(pin_set)))
+                    detail = "reset_auto"
+                else:
+                    alloc = max(0, min(500000, int(body.get("daily_limit") or 0)))
+                    ctx.db.set_license_quota(target_lid, alloc)
+                    pin_set.add(target_lid)
+                    ctx.db.set_setting("gemini_pinned_licenses", ",".join(sorted(pin_set)))
+                    detail = f"exact={alloc}"
+
+                updated_rec = ctx.db.get_license(license_id=target_lid)
+                ctx.db.add_audit("admin", "vlm_allocate", target_lid, detail)
+                self._send_json(200, {"ok": True, "license": updated_rec, "vlm_pool": ctx.vlm_pool_status()})
+                return
+
             if path == "/admin/api/license/telegram-pair":
                 lid = str(body.get("license_id") or "").strip().upper()
                 rotate = bool(body.get("rotate"))
@@ -1423,7 +1550,7 @@ def make_handler(ctx: HubContext):
                 sid = str(body.get("store_id") or "").strip().upper()
                 cmd = str(body.get("command") or "").strip()
                 pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check"}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial"}
                 if not sid or cmd not in allowed_cmds:
                     self._send_json(400, {"ok": False, "error": "invalid_store_or_command"})
                     return
@@ -1435,7 +1562,7 @@ def make_handler(ctx: HubContext):
             if path == "/admin/api/store/command-bulk":
                 cmd = str(body.get("command") or "").strip()
                 pl = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check"}
+                allowed_cmds = {"set_sensitivity", "mute_alerts", "unmute_alerts", "restart_service", "request_summary", "push_pilot_report", "pull_logs", "ota_check", "extend_trial"}
                 if cmd not in allowed_cmds:
                     self._send_json(400, {"ok": False, "error": "invalid_command"})
                     return

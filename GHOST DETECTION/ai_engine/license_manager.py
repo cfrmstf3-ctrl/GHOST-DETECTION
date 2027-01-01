@@ -30,7 +30,7 @@ LICENSE_TIERS: Dict[str, Dict[str, Any]] = {
     "TRL": {"label": "14 Günlük Mağaza Deneme", "default_cameras": 2, "default_days": 14},
     "STD": {"label": "Ghost Detection Standart", "default_cameras": 4, "default_days": 365},
     "PRO": {"label": "Ghost Detection Pro", "default_cameras": 8, "default_days": 365},
-    "ENT": {"label": "Ghost Detection Kurumsal (Çoklu Mağaza)", "default_cameras": 32, "default_days": 365},
+    "ENT": {"label": "Ghost Detection Kurumsal (Çoklu Mağaza)", "default_cameras": 64, "default_days": 365},
     "LFT": {"label": "Ghost Detection Pro — Ömür Boyu", "default_cameras": 16, "default_days": 36500},
 }
 

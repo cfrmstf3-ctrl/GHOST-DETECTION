@@ -531,6 +531,43 @@ class EverythingHasAnEndTests(HubTestCase):
         self.assertIsNone(self.db.get_license("LIC-UPD1"))
         self.assertNotIn("LIC-UPD1", data_d["vlm_pool"]["pinned_ids"])
 
+    def test_remote_trial_extend_and_100pct_gemini_vlm_allocation(self) -> None:
+        # 1) Unlicensed trial pilot store sends heartbeat (HWID only)
+        self._req("/api/heartbeat", "POST", {"hwid": "PILOT50HWID01", "store_name": "Buyuk Pilot Market", "cameras_total": 50, "cameras_online": 50})
+        # 2) Admin extends trial by +45 days AND unlocks 64 cameras remotely!
+        st_t, dt_t = self._req(
+            "/admin/api/store/extend-trial",
+            "POST",
+            {"store_id": "PILOT50HWID01", "days": 45, "max_cameras": 64},
+            headers=ADMIN,
+        )
+        self.assertEqual(st_t, 200)
+        self.assertTrue(dt_t["ok"])
+        self.assertEqual(dt_t["license"]["max_cameras"], 64)
+        # Next heartbeat over TLS receives both the queued `extend_trial` command AND synced `license_max_cameras=64`!
+        st_hb, hb = self._req("/api/heartbeat", "POST", {"hwid": "PILOT50HWID01", "store_name": "Buyuk Pilot Market"})
+        self.assertEqual(st_hb, 200)
+        self.assertEqual(hb["license_max_cameras"], 64)
+        self.assertTrue(any(c["command"] == "extend_trial" for c in hb["commands"]))
+
+        # 3) Admin gives 100% of the 1500/day Gemini pool exclusively to this pilot store!
+        st_a, da = self._req(
+            "/admin/api/vlm/allocate",
+            "POST",
+            {"mode": "give_all", "store_id": "PILOT50HWID01", "global_limit": 1500},
+            headers=ADMIN,
+        )
+        self.assertEqual(st_a, 200)
+        self.assertTrue(da["ok"])
+        self.assertEqual(da["license"]["daily_vlm_limit"], 1500)
+        self.assertEqual(da["vlm_pool"]["pinned_ids"], [da["license"]["license_id"]])
+        self.assertEqual(da["vlm_pool"]["per_auto_license"], 0)
+
+        # 4) Reset all back to equal auto-split
+        st_r, dr = self._req("/admin/api/vlm/allocate", "POST", {"mode": "reset_all_auto"}, headers=ADMIN)
+        self.assertEqual(st_r, 200)
+        self.assertEqual(dr["vlm_pool"]["pinned_ids"], [])
+
 
 class SettingsTests(unittest.TestCase):
     """What `kur.sh` and `ayar.sh` do to the settings."""
