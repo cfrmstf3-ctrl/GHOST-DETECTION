@@ -229,7 +229,7 @@ def _project_palm_center(
     confs: Optional[np.ndarray],
     wrist_idx: int,
     elbow_idx: int,
-    min_conf: float = 0.14,
+    min_conf: float = 0.35,
 ) -> Optional[Tuple[float, float, float]]:
     """Project from elbow->wrist forward by +0.32 forearm length to lock onto the exact palm/fingers!
 
@@ -408,7 +408,7 @@ def render_dual_hand_zooms(
     aspect = pip_w / float(max(1, pip_h))
 
     for i, (side_key, tag, w_idx, e_idx, fb_x, fb_y) in enumerate(hand_specs):
-        proj = _project_palm_center(kps, confs, w_idx, e_idx, min_conf=0.14)
+        proj = _project_palm_center(kps, confs, w_idx, e_idx, min_conf=0.35)
         locked = proj is not None
         key = (int(track_id), side_key)
         if locked:
@@ -476,7 +476,7 @@ def _pick_zoom_target(items: Sequence[Dict[str, Any]], now: float) -> Optional[T
     """
     ranked = []
     for it in items:
-        if it.get("group") == "crowd" or not it.get("bbox"):
+        if it.get("group") == "crowd" or it.get("crowd_visual") or not it.get("bbox"):
             continue
         ovz = it.get("overlay") or {}
         stz = str(ovz.get("state") or "")
@@ -500,17 +500,22 @@ def _pick_zoom_target(items: Sequence[Dict[str, Any]], now: float) -> Optional[T
     return best[0], best[2]
 
 
+CROWD_HAND_ZOOM_MIN_PEOPLE = 8  # on busy 8..50+ person cameras, only show hand zooms for suspicious/alerting people
+
+
 def render_best_dual_hand_zooms(
     raw_frame: np.ndarray,
     annotated: np.ndarray,
     items: Sequence[Dict[str, Any]],
     now: float = 0.0,
 ) -> None:
-    """Draw the 2-hand zooms of the person picked by `_pick_zoom_target`."""
+    """Draw the 2-hand zooms of the person picked by `_pick_zoom_target` (suppressed for normal crowds >= 8 people)."""
     picked = _pick_zoom_target(items, float(now))
     if picked is None:
         return
     rank, it = picked
+    if len(items) >= CROWD_HAND_ZOOM_MIN_PEOPLE and rank < 1:
+        return
     oz = it.get("overlay") or {}
     render_dual_hand_zooms(
         raw_frame=raw_frame,

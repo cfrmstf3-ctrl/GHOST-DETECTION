@@ -296,8 +296,17 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     state.vlm_tube.clear()
                 if len(state.crop_tube) > 4 and state.last_alert_time < now - 10.0:
                     state.crop_tube.clear()
-                draw_crowd_person(annotated, bbox, tid)
-                propagator_items.append({"track_id": tid, "bbox": bbox, "label": f"ID:{tid}", "color": (165, 175, 190), "confirmed": False})
+                draw_crowd_person(annotated, bbox, "")
+                propagator_items.append(
+                    {
+                        "track_id": tid,
+                        "bbox": bbox,
+                        "label": "",
+                        "color": (90, 195, 110),
+                        "confirmed": False,
+                        "crowd_visual": True,
+                    }
+                )
                 continue
 
             # 1) User-drawn exclusion zone veto (personel / kor duvar -> CPU tasarrufu)
@@ -1102,7 +1111,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
 
             anchor_wall_ts = (
                 float(state.last_conceal_wall_ts)
-                if (state.last_conceal_wall_ts > 0.0 and 0.0 <= (wall_now - float(state.last_conceal_wall_ts)) <= 7.0)
+                if (state.last_conceal_wall_ts > 0.0 and 0.0 <= (wall_now - float(state.last_conceal_wall_ts)) <= 15.0)
                 else wall_now
             )
             now_seen = {  # of the alert, if there is one
@@ -1220,27 +1229,42 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 if is_fallen
                 else (ALERT_MESSAGE if show_alert else ("Normal" if silent_vlm_pending else disp_lbl))
             )
-            draw_person_overlay(
-                annotated,
-                bbox=bbox,
-                track_id=tid,
-                activity_label="Normal" if silent_vlm_pending else disp_lbl,
-                status_label=overlay_status,
-                alert_state=overlay_state,
-                mask=None,
-                kps=kps_f if self.config.draw_skeleton else None,
-                confs=kcf_f if self.config.draw_skeleton else None,
-                pocket_box=state.intake.candidate_bag_box,
+            # Crowd visual declutter: when 8-50+ shoppers are on camera, do NOT draw skeletons/hands on
+            # every normal shopper — keep normal shoppers as calm minimal boxes and highlight only active suspects.
+            total_people_vis = len(person_order)
+            hide_crowd_visual = bool(
+                overlay_state == "normal"
+                and not is_fallen
+                and not show_alert
+                and (total_people_vis >= 12 or (total_people_vis >= 8 and rank_idx >= 4))
             )
+            if hide_crowd_visual:
+                draw_crowd_person(annotated, bbox, "")
+            else:
+                draw_person_overlay(
+                    annotated,
+                    bbox=bbox,
+                    track_id=tid,
+                    activity_label="Normal" if silent_vlm_pending else disp_lbl,
+                    status_label=overlay_status,
+                    alert_state=overlay_state,
+                    mask=None,
+                    kps=kps_f if self.config.draw_skeleton else None,
+                    confs=kcf_f if self.config.draw_skeleton else None,
+                    pocket_box=state.intake.candidate_bag_box,
+                )
             zone_people.append((tid, bbox, kps_f, kcf_f))
             propagator_items.append(
                 {
                     "track_id": tid,
                     "bbox": bbox,
-                    "label": label,
+                    "label": "" if hide_crowd_visual else label,
                     "color": color,
                     "confirmed": show_alert or is_fallen,
-                    "overlay": {
+                    "crowd_visual": hide_crowd_visual,
+                    "overlay": None
+                    if hide_crowd_visual
+                    else {
                         "activity": "Normal" if silent_vlm_pending else disp_lbl,
                         "status": overlay_status,
                         "state": overlay_state,
@@ -1251,7 +1275,8 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 }
             )
 
-            # Focus circle & Auto-Crop Zoom priority selection (+ Multi-Focus list for simultaneous thieves)
+            # Focus circle & Auto-Crop Zoom priority selection (+ Multi-Focus list ONLY for real confirmed/emergency alerts;
+            # never draw flickering yellow TAKIP brackets on normal/holding shoppers!)
             if self.config.focus_zoom_enabled:
                 if is_fall_alert:
                     self._focus_until[self._active_camera_name, tid] = now + 5.0
@@ -1259,10 +1284,9 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     tag_m = "ACIL ODAK" if is_fallen else "ODAK"
                     focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, tag_m)
                     multi_focus_items.append((tid, bbox, tag_m))
-                elif disp_lbl == "Elinde" and not silent_vlm_pending:
+                elif disp_lbl == "Elinde" and not silent_vlm_pending and detailed:
                     if focus_candidate is None:
                         focus_candidate = (tid, bbox, kps_f, kcf_f, state.intake.candidate_bag_box, "TAKIP")
-                    multi_focus_items.append((tid, bbox, "TAKIP"))
 
             # --- Upgrade #4: "Shelf Reach -> Hand to Waist/Pocket/Bag" physical chain tracker ---
             if now < state.shelf_reach_ts:
@@ -1355,8 +1379,8 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     alert_feats["obj_tracked_conceal"] = 1.0
                     alert_feats["obj_conceal_conf"] = float(obj_upd.concealment.confidence)
                     alert_feats["obj_frames_tracked"] = float(obj_upd.concealment.frames_tracked)
-                if obj_upd.active_items or obj_upd.concealment is not None:
-                    draw_tracked_items(annotated, obj_upd.active_items, obj_upd.concealment)
+                # Object tracking runs 100% internally for theft detection; skip drawing raw AI-tick-only
+                # yellow item boxes/trails onto live preview so yellow sticks never flicker on/off between frames.
 
             own_clear_all = bool(dec_in.own_ok and not own_state_active and not shield_active and not obj_own_holding and not wrist_in_store_basket)
             if not own_clear_all:
@@ -1923,12 +1947,14 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     else ("Shopper scanned left/right around aisle before concealment" if head_scanning else "")
                 )
                 if (
-                    object_conceal_triggered
+                    shelf_reach_conceal
+                    or object_conceal_triggered
                     or open_bag_drop_triggered
                     or bool(waist_or_crouch_kind)
                     or back_turn_triggered
                     or item_vanish_triggered
                     or bulge_triggered
+                    or grab_and_run_triggered
                 ):
                     state.last_conceal_wall_ts = time.time()
                 extra_base = bulge_baseline_frame if bulge_baseline_frame is not None else back_turn_baseline_frame

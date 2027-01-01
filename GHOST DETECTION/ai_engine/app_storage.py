@@ -327,8 +327,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "vlm_consent_utc": "",
     "vlm_consent_by": "",
     "cloud_vlm_url": "",                # empty: vlm_verifier's own address
-    "clip_pre_seconds": 5,
-    "clip_post_seconds": 5,
+    "clip_pre_seconds": 9,
+    "clip_post_seconds": 6,
     "clip_fps": 8,
     "retention_hours": 48,              # pictures and videos of alerts nobody has confirmed: 24-168 h (alert_store.py)
     "confirmed_retention_days": 180,    # ... of confirmed ones: 7-365 days; those kept on purpose stay until deleted by hand

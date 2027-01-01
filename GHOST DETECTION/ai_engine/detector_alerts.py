@@ -1070,7 +1070,7 @@ class DetectorAlertDispatchMixin:
         )
         now_wall = time.time()
         c_ts = float(getattr(state, "last_conceal_wall_ts", 0.0) or 0.0)
-        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 7.0) else now_wall
+        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 15.0) else now_wall
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
         memory = self.calibrator.memory
@@ -1281,7 +1281,7 @@ class DetectorAlertDispatchMixin:
         frame_copy = frame.copy()
         now_wall = time.time()
         c_ts = max((float(getattr(p, "last_conceal_wall_ts", 0.0) or 0.0) for p in persons), default=0.0)
-        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 7.0) else now_wall
+        at_ts = c_ts if (c_ts > 0.0 and 0.0 <= (now_wall - c_ts) <= 15.0) else now_wall
         cam_ref = self.camera
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
 
@@ -1537,9 +1537,23 @@ class DetectorAlertDispatchMixin:
             if cam_ref is not None
             else []
         )
-        # Prefer whichever pre-window has fuller, fresher coverage around the exact theft anchor `alert_ts`
+        # Merge earlier `before` snapshot + fresh `ring_pre` so the full [alert_ts - pre_sec_cfg, alert_ts] window
+        # is covered without missing early shelf pickup frames even if the alert waited for VLM verification.
         if before and ring_pre:
-            pre_pairs = ring_pre if (len(ring_pre) >= len(before) and ring_pre[0][0] <= before[0][0] + 0.5) else before
+            if float(before[0][0]) <= float(ring_pre[0][0]) + 0.15 and len(before) >= len(ring_pre):
+                pre_pairs = before
+            else:
+                cutoff_pre = alert_ts - pre_sec_cfg - 0.15
+                combined_pre = sorted(list(before) + list(ring_pre), key=lambda p: float(p[0]))
+                pre_pairs = []
+                for p_ts, p_fr in combined_pre:
+                    if float(p_ts) < cutoff_pre or float(p_ts) > alert_ts + 0.05:
+                        continue
+                    if pre_pairs and abs(float(p_ts) - float(pre_pairs[-1][0])) < 0.02:
+                        continue
+                    pre_pairs.append((p_ts, p_fr))
+                if not pre_pairs:
+                    pre_pairs = ring_pre if len(ring_pre) >= len(before) else before
         else:
             pre_pairs = before or ring_pre or [(alert_ts, frame_copy)]
         if not pre_pairs:
@@ -1630,6 +1644,7 @@ class DetectorAlertDispatchMixin:
             out_path=clip_file,
             alert_ts=alert_ts,
             post_seconds=float(self.config.clip_post_seconds),
+            pre_seconds=pre_sec_cfg,
             clip_fps=float(self.config.clip_fps),
             get_post_frames=_since if after or cam_ref is not None else None,
             on_finish=_update_db,
@@ -1637,7 +1652,7 @@ class DetectorAlertDispatchMixin:
             logger=self._logger,
             focus_norm=focus_norm,
             quick_path=self.alerts_path / f"tg_clip_{ts_str}_{alert_id}.mp4" if to_telegram else None,
-            quick_post_seconds=float(self.config.clip_post_seconds) if after else 2.0,  # all of it is there already
+            quick_post_seconds=float(self.config.clip_post_seconds),
             on_quick=_send_telegram if to_telegram else None,
             kvkk_blur=kvkk_blur,
             head_norm=head_norm,

@@ -422,8 +422,9 @@ class LightweightBoxPropagator:
                 if k < 5:
                     continue
                 body = 0.5 * (known[(k - 1) // 2] + known[k // 2])  # the median
-                # A joint may move on its own (a hand), but not tear away from the body.
-                reach = 0.30 * max(8.0, float(st["bbox"][3] - st["bbox"][1]) * scale)
+                # Tight anatomical residual cap (8% of body height): prevents a joint from snagging
+                # on background shelf textures and bending skeleton limbs crookedly between AI frames.
+                reach = 0.08 * max(8.0, float(st["bbox"][3] - st["bbox"][1]) * scale)
                 own = d - body
                 good &= (own * own).sum(axis=1) < reach * reach
                 self._flow[tid] = fl = {**fl, "pts": fl["pts"] + np.where(good[:, None], d, body), "ts": now, "gray": gray,
@@ -456,8 +457,11 @@ class LightweightBoxPropagator:
             kp_v = None
             ov_new = d.get("overlay")
             kps_new = None
+            kcf_new = None
             if ov_new is not None and ov_new.get("kps") is not None:
-                kps_new = np.asarray(ov_new["kps"], dtype=np.float32).reshape(-1, 2)
+                kps_new = np.asarray(ov_new["kps"], dtype=np.float32).reshape(-1, 2).copy()
+                if ov_new.get("kcf") is not None:
+                    kcf_new = np.asarray(ov_new["kcf"], dtype=np.float32).reshape(-1).copy()
             if prev is not None:
                 dt = max(0.015, now - float(prev["ts"]))
                 if dt <= 1.0:
@@ -469,18 +473,38 @@ class LightweightBoxPropagator:
                     vy = 0.60 * raw_vy + 0.40 * float(prev["vy"])
                     prev_ov = prev.get("overlay")
                     prev_kps = None if (prev_ov is None or prev_ov.get("kps") is None) else np.asarray(prev_ov["kps"], dtype=np.float32).reshape(-1, 2)
+                    prev_kcf = None if (prev_ov is None or prev_ov.get("kcf") is None) else np.asarray(prev_ov["kcf"], dtype=np.float32).reshape(-1)
                     if kps_new is not None and prev_kps is not None and kps_new.shape == prev_kps.shape:
-                        # Independent per-joint velocity (critical so wrists glide at 60 FPS even while torso stands still!)
+                        # 1-tick joint hysteresis: if a solid joint momentarily drops below draw threshold
+                        # for <=0.35s while the person moves normally, shift the previous joint instead of blinking.
+                        bw_c = max(12.0, bbox[2] - bbox[0])
+                        bh_c = max(20.0, bbox[3] - bbox[1])
+                        body_shift_x, body_shift_y = cx - pcx, cy - pcy
+                        if dt <= 0.35 and (body_shift_x * body_shift_x + body_shift_y * body_shift_y) <= (0.35 * max(bw_c, bh_c)) ** 2:
+                            if kcf_new is not None and prev_kcf is not None and len(kcf_new) == len(prev_kcf):
+                                drop_mask = (
+                                    (kcf_new < 0.38)
+                                    & (prev_kcf >= 0.42)
+                                    & (prev_kps[:, 0] > 1.0)
+                                    & (prev_kps[:, 1] > 1.0)
+                                )
+                                if np.any(drop_mask):
+                                    kps_new[drop_mask, 0] = prev_kps[drop_mask, 0] + body_shift_x
+                                    kps_new[drop_mask, 1] = prev_kps[drop_mask, 1] + body_shift_y
+                                    kcf_new[drop_mask] = prev_kcf[drop_mask] * 0.90
+                                    ov_new = {**ov_new, "kps": kps_new, "kcf": kcf_new}
+                        # Independent per-joint velocity (clamped to anatomical speed to prevent crooked overshoot)
                         raw_kv = (kps_new - prev_kps) / dt
-                        # Clamp wild outlier keypoint jumps (> 2.2x body diagonal per second)
-                        max_spd = max(120.0, 2.2 * float(np.hypot(bbox[2] - bbox[0], bbox[3] - bbox[1])))
+                        max_spd = max(80.0, 1.4 * float(np.hypot(bw_c, bh_c)))
                         raw_kv = np.clip(raw_kv, -max_spd, max_spd)
-                        # Zero velocity on missing (<=1px) keypoints
+                        # Zero velocity on missing/low-conf keypoints so limbs never jump from (0, 0)
                         bad = (kps_new[:, 0] <= 1.0) | (kps_new[:, 1] <= 1.0) | (prev_kps[:, 0] <= 1.0) | (prev_kps[:, 1] <= 1.0)
+                        if kcf_new is not None and prev_kcf is not None and len(kcf_new) == len(prev_kcf):
+                            bad |= (kcf_new < 0.35) | (prev_kcf < 0.35)
                         raw_kv[bad] = 0.0
                         prev_kv = prev.get("kp_v")
                         if prev_kv is not None and prev_kv.shape == raw_kv.shape:
-                            kp_v = 0.62 * raw_kv + 0.38 * prev_kv
+                            kp_v = 0.50 * raw_kv + 0.50 * prev_kv
                         else:
                             kp_v = raw_kv
             fresh[tid] = {
@@ -493,6 +517,7 @@ class LightweightBoxPropagator:
                 "color": tuple(d.get("color", (40, 220, 120))),
                 "confirmed": bool(d.get("confirmed", False)),
                 "thin": bool(d.get("thin", False)),
+                "crowd_visual": bool(d.get("crowd_visual", False)),
                 "ts": now,
                 "overlay": ov_new,
                 "group": group,
@@ -561,15 +586,19 @@ class LightweightBoxPropagator:
             target = np.array([nx1, ny1, min(float(frame_w), nx1 + bw), min(float(frame_h), ny1 + bh)], dtype=np.float32)
             if base_kps is not None:
                 kv = st.get("kp_v")
+                body_shift = np.array([nx1 - x1, ny1 - y1], dtype=np.float32)
                 if moved is not None:
                     kps_t = moved[0]
                 elif kv is not None and kv.shape == base_kps.shape and dt_x > 0.0:
-                    # Extrapolate each joint independently (hands track smoothly at 60 FPS even if body is still)
-                    kps_t = base_kps + kv * (dt_x * damp * 0.72)
+                    # Gently extrapolate each joint around body shift, tightly bounded so sticks never distort
+                    step_k = kv * (dt_x * damp * 0.35)
+                    max_rel = max(6.0, 0.10 * bh)
+                    rel = np.clip(step_k - body_shift, -max_rel, max_rel)
+                    kps_t = base_kps + body_shift + rel
                 if kps_t is None:
-                    kps_t = base_kps + np.array([nx1 - x1, ny1 - y1], dtype=np.float32)
+                    kps_t = base_kps + body_shift
                 else:
-                    # Missing joints stay at zero
+                    # Missing joints stay strictly at zero
                     kps_t = np.where((base_kps > 1.0).all(axis=1)[:, None], np.minimum(np.maximum(kps_t, 0.0), corner), base_kps)
 
             shown = self._shown.get(tid) if smooth else None
@@ -583,7 +612,14 @@ class LightweightBoxPropagator:
                     a = 1.0
                 box_s = sb + a * (target - sb)
                 if kps_t is not None and sk is not None and sk.shape == kps_t.shape and a < 1.0:
-                    kps_s = sk + a * (kps_t - sk)
+                    # NEVER blend a real joint with a missing (0, 0) coordinate (prevents sticks flying from top-left!)
+                    both_valid = (
+                        (sk[:, 0] > 1.0) & (sk[:, 1] > 1.0) & (kps_t[:, 0] > 1.0) & (kps_t[:, 1] > 1.0)
+                    )
+                    # Also snap if a single joint jumped abruptly (> 0.35 * body height) to prevent mid-air crooked lines
+                    joint_jump = np.hypot(kps_t[:, 0] - sk[:, 0], kps_t[:, 1] - sk[:, 1])
+                    both_valid &= joint_jump <= max(18.0, 0.35 * bh)
+                    kps_s = np.where(both_valid[:, None], sk + a * (kps_t - sk), kps_t)
                 else:
                     kps_s = kps_t
             else:
@@ -598,6 +634,7 @@ class LightweightBoxPropagator:
                 "color": st["color"],
                 "confirmed": st["confirmed"],
                 "thin": st.get("thin", False),
+                "crowd_visual": bool(st.get("crowd_visual", False)),
                 "group": st.get("group", "pose"),
             }
             if ov is not None:

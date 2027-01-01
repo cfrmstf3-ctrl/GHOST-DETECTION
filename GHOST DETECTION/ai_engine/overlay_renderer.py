@@ -19,9 +19,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-# COCO-17 skeleton limb pairs
+# COCO-17 skeleton limb pairs (clean body torso + arms + legs; excludes tiny noisy face triangles that distort on CCTV)
 SKELETON_EDGES: Tuple[Tuple[int, int], ...] = (
-    (0, 1), (0, 2), (1, 3), (2, 4),          # Head
     (5, 6), (5, 11), (6, 12), (11, 12),      # Torso
     (5, 7), (7, 9),                          # Left arm
     (6, 8), (8, 10),                         # Right arm
@@ -29,6 +28,7 @@ SKELETON_EDGES: Tuple[Tuple[int, int], ...] = (
     (12, 14), (14, 16),                      # Right leg
 )
 ARM_EDGES = {(5, 7), (7, 9), (6, 8), (8, 10)}
+LEG_EDGES = {(11, 13), (13, 15), (12, 14), (14, 16)}
 
 # Distinct calm normal mask colors per person ID (BGR)
 NORMAL_MASK_PALETTE: Tuple[Tuple[int, int, int], ...] = (
@@ -123,54 +123,88 @@ def draw_skeleton(
     confs: Optional[np.ndarray],
     alert_state: str = "normal",
     pocket_box: Optional[Tuple[int, int, int, int]] = None,
-    min_conf: float = 0.08,
+    min_conf: float = 0.38,
     thin: bool = False,
+    bbox: Optional[Tuple[int, int, int, int]] = None,
 ) -> None:
-    """Draw COCO-17 skeleton limbs, joints, and active hand-pocket interaction link (`thin`: sade style)."""
+    """Draw geometrically validated COCO-17 body skeleton (zero crooked/flickering low-conf limbs)."""
     if kps is None or len(kps) < 13:
         return
     cf = confs if confs is not None else np.ones(len(kps), dtype=np.float32)
 
-    # Orange skeleton while watching, red while the hands are concealing, matching a store alert clip.
-    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (20, 140, 255))
-    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (40, 170, 255))
+    # Calm emerald-green skeleton for normal shoppers (eliminates flickering yellow/orange clutter),
+    # amber only when suspicious, vivid RED only on confirmed alert.
+    base_bone = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (85, 210, 110))
+    arm_highlight = COLOR_RED if alert_state == "alert" else (COLOR_AMBER if alert_state == "suspicious" else (105, 225, 130))
 
-    # Optional subtle pocket interaction band when hand is near/in pocket
-    if pocket_box is not None and alert_state in ("alert", "suspicious"):
+    # Reference body scale & bounding envelope to reject hallucinated / crooked outlier limbs
+    fh, fw = canvas.shape[:2]
+    if bbox is not None:
+        bx1, by1, bx2, by2 = bbox
+        bw = float(max(12, bx2 - bx1))
+        bh = float(max(20, by2 - by1))
+        ref_h = bh
+        env_x1, env_x2 = bx1 - 0.25 * bw, bx2 + 0.25 * bw
+        env_y1, env_y2 = by1 - 0.15 * bh, by2 + 0.18 * bh
+    else:
+        valid_ys = [
+            float(kps[i][1])
+            for i in range(5, min(17, len(kps)))
+            if float(cf[i]) >= min_conf and float(kps[i][0]) > 1.0 and float(kps[i][1]) > 1.0
+        ]
+        ref_h = max(48.0, (max(valid_ys) - min(valid_ys)) * 1.35) if len(valid_ys) >= 2 else float(min(fw, fh)) * 0.45
+        env_x1, env_y1, env_x2, env_y2 = 0.0, 0.0, float(fw), float(fh)
+
+    def _valid_pt(idx: int) -> Optional[Tuple[int, int]]:
+        if idx >= len(kps) or float(cf[idx]) < min_conf:
+            return None
+        fx, fy = float(kps[idx][0]), float(kps[idx][1])
+        if fx <= 1.0 or fy <= 1.0 or fx < env_x1 or fx > env_x2 or fy < env_y1 or fy > env_y2:
+            return None
+        return int(round(fx)), int(round(fy))
+
+    # Optional subtle pocket interaction band when hand is near/in pocket (detayli mode only)
+    if pocket_box is not None and alert_state == "alert":
         px1, py1, px2, py2 = pocket_box
-        cv2.rectangle(canvas, (px1, py1), (px2, py2), COLOR_RED if alert_state == "alert" else COLOR_AMBER, 1, cv2.LINE_AA)
+        cv2.rectangle(canvas, (px1, py1), (px2, py2), COLOR_RED, 1, cv2.LINE_AA)
 
+    drawn_joints: set[int] = set()
     for a, b in SKELETON_EDGES:
-        if a >= len(kps) or b >= len(kps):
+        pa = _valid_pt(a)
+        pb = _valid_pt(b)
+        if pa is None or pb is None:
             continue
-        if float(cf[a]) < min_conf or float(cf[b]) < min_conf:
-            continue
-        xa, ya = int(round(float(kps[a][0]))), int(round(float(kps[a][1])))
-        xb, yb = int(round(float(kps[b][0]))), int(round(float(kps[b][1])))
-        if xa <= 1 or ya <= 1 or xb <= 1 or yb <= 1:
+        xa, ya = pa
+        xb, yb = pb
+        seg_len = float(np.hypot(xb - xa, yb - ya))
+        max_len = (0.68 if (a, b) in LEG_EDGES else 0.56) * ref_h
+        if seg_len > max_len:
             continue
         col = arm_highlight if (a, b) in ARM_EDGES else base_bone
-        thick = 2 if thin else (4 if (a, b) in ARM_EDGES else 3)
+        thick = 2 if thin else (3 if (a, b) in ARM_EDGES else 2)
         cv2.line(canvas, (xa, ya), (xb, yb), col, thick, cv2.LINE_AA)
+        drawn_joints.add(a)
+        drawn_joints.add(b)
 
-    for idx in range(min(17, len(kps))):
-        if float(cf[idx]) < min_conf:
+    for idx in range(5, min(17, len(kps))):
+        if idx not in drawn_joints:
             continue
-        x, y = int(round(float(kps[idx][0]))), int(round(float(kps[idx][1])))
-        if x <= 1 or y <= 1:
+        pt = _valid_pt(idx)
+        if pt is None:
             continue
+        x, y = pt
         is_wrist = idx in (9, 10)
         if thin:
-            if is_wrist and alert_state in ("alert", "suspicious"):
-                draw_glow(canvas, x, y, 34, COLOR_RED if alert_state == "alert" else COLOR_AMBER)
+            if is_wrist and alert_state == "alert":
+                draw_glow(canvas, x, y, 30, COLOR_RED)
             cv2.circle(canvas, (x, y), 3 if is_wrist else 2, base_bone, -1, cv2.LINE_AA)
             continue
-        r = 5 if is_wrist else 2
-        jcol = COLOR_RED if (is_wrist and alert_state == "alert") else (COLOR_AMBER if is_wrist else COLOR_WHITE)
+        r = 4 if is_wrist else 2
+        jcol = COLOR_RED if (is_wrist and alert_state == "alert") else (arm_highlight if is_wrist else COLOR_WHITE)
         cv2.circle(canvas, (x, y), r, jcol, -1, cv2.LINE_AA)
-        if is_wrist:
-            ring_col = COLOR_RED if alert_state == "alert" else (70, 220, 80)
-            cv2.circle(canvas, (x, y), 11, ring_col, 2, cv2.LINE_AA)
+        if is_wrist and alert_state in ("alert", "suspicious"):
+            ring_col = COLOR_RED if alert_state == "alert" else COLOR_AMBER
+            cv2.circle(canvas, (x, y), 9, ring_col, 2, cv2.LINE_AA)
 
 
 def _draw_pill(
@@ -354,20 +388,21 @@ def _sv_label(sv: Any, text: str, bg: Tuple[int, int, int], fsize: int) -> Tuple
     return out
 
 
-def draw_crowd_person(canvas: np.ndarray, bbox: Tuple[int, int, int, int], label: str) -> None:
-    """Light marker for a tracked-only person from the crowd scan: thin box + small tag.
+def draw_crowd_person(canvas: np.ndarray, bbox: Tuple[int, int, int, int], label: Any = "") -> None:
+    """Light marker for a tracked-only person from the crowd scan: subtle thin box + optional tiny tag.
 
     Plain OpenCV (no anti-aliasing, no TrueType pill): about 20 us each, so 50+ people per frame
     cost nothing next to the 40 ms frame budget, and new IDs never fill the label cache.
     """
     x1, y1, x2, y2 = bbox
-    cv2.rectangle(canvas, (x1, y1), (x2, y2), COLOR_GREEN, 1)
-    if not label:
+    cv2.rectangle(canvas, (x1, y1), (x2, y2), (90, 195, 110), 1)
+    txt = str(label) if label else ""
+    if not txt:
         return
-    (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
+    (tw, th), base = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
     ty2 = max(th + base + 2, y1)
     cv2.rectangle(canvas, (x1, ty2 - th - base - 2), (x1 + tw + 4, ty2), (40, 155, 65), -1)
-    cv2.putText(canvas, label, (x1 + 2, ty2 - base - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.36, COLOR_WHITE, 1)
+    cv2.putText(canvas, txt, (x1 + 2, ty2 - base - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.36, COLOR_WHITE, 1)
 
 
 def _paste_label(canvas: np.ndarray, label: Tuple[np.ndarray, np.ndarray], x: int, y_bottom: int) -> int:
@@ -423,7 +458,7 @@ def draw_person_overlay(
 
     if overlay_style() == "sade":
         if kps is not None:
-            draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=None, thin=True)
+            draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=None, thin=True, bbox=bbox)
         else:
             cv2.rectangle(canvas, (x1, y1), (x2, y2), box_color, 1, cv2.LINE_AA)
         if alert_state == "alert":
@@ -439,7 +474,7 @@ def draw_person_overlay(
 
     # 2) Skeleton lines & wrist-pocket highlight
     if kps is not None:
-        draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=pocket_box)
+        draw_skeleton(canvas, kps, confs, alert_state=alert_state, pocket_box=pocket_box, bbox=bbox)
 
     # 3) Bounding box with crisp corner accents
     thick = 3 if alert_state == "alert" else 2

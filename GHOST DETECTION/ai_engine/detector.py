@@ -547,16 +547,17 @@ class ShopliftingDetector(
         n_cams = len(cam_entries)
         rtsp_count = sum(1 for src, _ in cam_entries if str(src).strip().lower().startswith("rtsp://"))
         auto_dual = (rtsp_count >= 4) or (os.environ.get("GHOST_DUAL_STREAM", "0").strip() == "1")
-        # 50-camera RAM/CPU auto-tuning: keeps total ring buffer < 150 MB & avoids NVR SYN storms on startup
+        # 50-camera RAM/CPU auto-tuning: keeps full 15s (9s pre + 6s post) clip buffer (~110 MB total across 50 cams)
+        # while avoiding NVR SYN storms on startup
         if n_cams >= 24:
             eff_buf_fps = max(4, min(int(self.config.clip_fps), 5))
             eff_buf_q = 62
-            eff_pre_sec = max(3, min(int(self.config.clip_pre_seconds), 4))
+            eff_pre_sec = int(self.config.clip_pre_seconds)
             eff_pre_w = min(int(self.config.preprocess_max_width), 640)
         elif n_cams >= 12:
             eff_buf_fps = max(5, min(int(self.config.clip_fps), 6))
             eff_buf_q = 70
-            eff_pre_sec = max(3, min(int(self.config.clip_pre_seconds), 5))
+            eff_pre_sec = int(self.config.clip_pre_seconds)
             eff_pre_w = min(int(self.config.preprocess_max_width), 768)
         else:
             eff_buf_fps = int(self.config.clip_fps)
@@ -1333,7 +1334,7 @@ class ShopliftingDetector(
         draw_kps = bool(self.config.draw_skeleton)
         for item in carried:
             bx1, by1, bx2, by2 = item["bbox"]
-            if item.get("group") == "crowd":
+            if item.get("group") == "crowd" or item.get("crowd_visual"):
                 draw_crowd_person(preview, (bx1, by1, bx2, by2), str(item.get("label", "")))
                 continue
             ov = item.get("overlay")

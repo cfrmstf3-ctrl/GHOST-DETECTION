@@ -179,9 +179,9 @@ class LegacyCameraAdapter:
         self.pre_seconds = max(1, int(pre_seconds))
         self.compressed_buffer = bool(compressed_buffer)
         self.buffer_jpeg_quality = max(45, min(95, int(buffer_jpeg_quality)))
-        # Retain at least 24s (or pre_seconds + 18s) of compressed JPEGs (~6.5 MB/cam) so even after
-        # LastLook/ClipAI/Cloud-VLM waits, the exact [theft - pre, theft + post] window is NEVER evicted.
-        self._ring_retention_sec = max(24, self.pre_seconds + 18)
+        # Retain at least 34s (or pre_seconds + 24s) of compressed JPEGs so even after slow
+        # LastLook/ClipAI/Cloud-VLM waits, the full 15s [theft - 9s, theft + 6s] window is NEVER evicted.
+        self._ring_retention_sec = max(34, self.pre_seconds + 24)
         self.ring_buffer: Deque[Tuple[float, Any]] = collections.deque(
             maxlen=max(32, self._ring_retention_sec * self.buffer_fps)
         )

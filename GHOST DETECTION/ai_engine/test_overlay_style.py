@@ -91,3 +91,120 @@ def test_every_camera_stream_is_fresh_with_several_cameras() -> None:
     det.slots[1].last_view, det.slots[1].drawn_seq = np.full((540, 960, 3), 200, np.uint8), 2
     assert level(det.get_latest_jpeg("Kamera 2")) == (960, 200)
     assert level(det.get_camera_view_jpeg(0)[0]) == (640, 40)  # grid tile: small, own cache entry
+
+
+def test_crowd_50_people_hides_normal_hand_zooms_and_draws_safely() -> None:
+    from overlay_renderer import draw_crowd_person
+
+    raw = np.full((540, 960, 3), 120, dtype=np.uint8)
+    kps = np.zeros((17, 2), dtype=np.float32)
+    kps[7], kps[9] = (140, 180), (150, 220)
+    kps[8], kps[10] = (180, 180), (190, 220)
+    conf = np.full(17, 0.9, dtype=np.float32)
+    items = [
+        {
+            "track_id": i,
+            "bbox": (20 + (i % 10) * 85, 40 + (i // 10) * 90, 80 + (i % 10) * 85, 220 + (i // 10) * 90),
+            "confirmed": False,
+            "overlay": {"state": "normal", "kps": kps, "kcf": conf},
+        }
+        for i in range(1, 51)
+    ]
+    SA._HAND_SEEN.clear()
+    SA._ZOOM_TARGET.update({"tid": None, "since": 0.0})
+    canvas = np.zeros_like(raw)
+    SA.render_best_dual_hand_zooms(raw, canvas, items, now=10.0)
+    assert not canvas.any(), "50 normal shoppers must NOT show hand zoom insets"
+
+    # Once 1 of the 50 shoppers triggers an alert, ONLY that suspect's hands zoom in
+    items[12]["confirmed"] = True
+    items[12]["overlay"]["state"] = "alert"
+    canvas2 = np.zeros_like(raw)
+    SA.render_best_dual_hand_zooms(raw, canvas2, items, now=10.2)
+    assert canvas2.any(), "Alerting suspect among 50 shoppers should show hand zooms"
+
+    # Crowd box safely accepts both empty string and int without raising
+    draw_crowd_person(canvas2, (10, 10, 60, 120), "")
+    draw_crowd_person(canvas2, (70, 10, 120, 120), 42)
+
+
+def test_skeleton_rejects_crooked_outlier_and_propagator_never_blends_zero_joint() -> None:
+    from overlay_renderer import draw_skeleton
+    from pipeline_utils import LightweightBoxPropagator
+
+    canvas = np.zeros((400, 600, 3), dtype=np.uint8)
+    bbox = (100, 100, 200, 300)
+    kps = np.zeros((17, 2), dtype=np.float32)
+    conf = np.zeros(17, dtype=np.float32)
+    # Valid left shoulder & elbow inside bbox, but wild crooked wrist hallucinated far across the room
+    kps[5], conf[5] = (130, 140), 0.85
+    kps[7], conf[7] = (125, 195), 0.85
+    kps[9], conf[9] = (540, 60), 0.90  # far outside bbox -> MUST be rejected
+    # Low-confidence noisy right arm (0.20 < 0.38) -> MUST be rejected
+    kps[6], conf[6] = (170, 140), 0.20
+    kps[8], conf[8] = (185, 210), 0.20
+    draw_skeleton(canvas, kps, conf, alert_state="normal", thin=True, bbox=bbox)
+    # Upper arm (5->7) is drawn inside bbox; nothing is drawn near x=540 or low-conf right arm
+    assert canvas[140:200, 120:136].any()
+    assert not canvas[:, 300:].any(), "Crooked outlier stick must never stretch across the frame"
+
+    # Propagator must NEVER slide a newly-detected joint from (0, 0) across the screen
+    prop = LightweightBoxPropagator()
+    k1 = np.zeros((17, 2), dtype=np.float32)
+    k1[5], k1[6] = (300, 150), (350, 150)
+    c1 = np.zeros(17, dtype=np.float32)
+    c1[[5, 6]] = 0.9
+    prop.update([{"track_id": 1, "bbox": (280, 120, 370, 320), "overlay": {"kps": k1, "kcf": c1, "state": "normal"}}], now=1.0)
+    prop.propagate(1.02, 640, 480)
+
+    k2 = k1.copy()
+    k2[9] = (310, 230)  # wrist just appeared (was (0, 0) before!)
+    c2 = c1.copy()
+    c2[9] = 0.9
+    prop.update([{"track_id": 1, "bbox": (280, 120, 370, 320), "overlay": {"kps": k2, "kcf": c2, "state": "normal"}}], now=1.05)
+    out = prop.propagate(1.07, 640, 480)
+    wrist = out[0]["overlay"]["kps"][9]
+    assert abs(float(wrist[0]) - 310.0) < 12.0 and abs(float(wrist[1]) - 230.0) < 12.0, f"Wrist drifted from (0,0): {wrist}"
+
+
+def test_default_clip_duration_is_15_seconds_and_single_pass_writes_full_clip() -> None:
+    import tempfile
+    import time
+
+    from detector_models import DetectorConfig
+    from ops_runtime import ClipRecorderQueue
+
+    cfg = DetectorConfig()
+    assert cfg.clip_pre_seconds == 9 and cfg.clip_post_seconds == 6
+    assert cfg.clip_pre_seconds + cfg.clip_post_seconds == 15
+
+    q = ClipRecorderQueue(max_workers=1)
+    frame = np.full((120, 160, 3), 85, dtype=np.uint8)
+    with tempfile.TemporaryDirectory() as td:
+        act = time.time() - 7.0
+        pre = [(act - 9.0 + i * 0.2, frame) for i in range(46)]
+        post = [(act + i * 0.2, frame) for i in range(1, 32)]
+        done = {}
+        tg_got = []
+        q.submit(
+            event={"id": "c15", "timestamp": "t", "camera_name": "K1"},
+            pre_frames=pre,
+            out_path=Path(td) / "full15.mp4",
+            alert_ts=act,
+            pre_seconds=9.0,
+            post_seconds=6.0,
+            clip_fps=8.0,
+            get_post_frames=lambda _ts: post,
+            on_finish=lambda ev: done.update(ev),
+            quick_path=Path(td) / "tg15.mp4",
+            quick_post_seconds=6.0,
+            on_quick=lambda p: tg_got.append(bool(p and p.is_file())),
+        )
+        deadline = time.time() + 15.0
+        while "video_status" not in done and time.time() < deadline:
+            time.sleep(0.05)
+        q.stop()
+        assert done.get("video_status") == "ready", done
+        assert abs(float(done.get("video_duration_sec", 0.0)) - 15.0) <= 0.3, done
+        assert tg_got == [True], tg_got
+        assert (Path(td) / "full15.mp4").is_file() and (Path(td) / "tg15.mp4").is_file()

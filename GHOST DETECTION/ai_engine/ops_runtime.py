@@ -590,6 +590,7 @@ class ClipRecorderQueue:
         kvkk_blur: bool = False,
         head_norm: Optional[Tuple[float, float, float, float]] = None,
         person_paths: Optional[Callable[[], List[List[Tuple[float, Tuple[float, float, float, float]]]]]] = None,
+        pre_seconds: Optional[float] = None,
     ) -> None:
         """`on_quick` receives a shorter clip (written to `quick_path`) soon after the alert, or None if it failed.
         `person_paths`: asked when the clip is written, since people also walk about after the alert."""
@@ -604,6 +605,7 @@ class ClipRecorderQueue:
                     "out_path": Path(out_path),
                     "alert_ts": float(alert_ts),
                     "post_seconds": float(post_seconds),
+                    "pre_seconds": None if pre_seconds is None else max(1.0, float(pre_seconds)),
                     "clip_fps": max(4.0, float(clip_fps)),
                     "get_post_frames": get_post_frames,
                     "on_finish": on_finish,
@@ -678,9 +680,11 @@ class ClipRecorderQueue:
         """Write pre + post frames as an H.264 MP4 with dynamic head-tracking KVKK blur when enabled."""
         event, fps = job["event"], job["clip_fps"]
         pre_pairs = list(job["pre_frames"])
-        pre_sec = job["post_seconds"]
+        pre_cfg = job.get("pre_seconds")
+        pre_sec = float(pre_cfg) if pre_cfg is not None else float(job["post_seconds"])
         if len(pre_pairs) >= 2:
-            pre_sec = max(1.0, job["alert_ts"] - pre_pairs[0][0])
+            span_pre = max(1.0, float(job["alert_ts"]) - float(pre_pairs[0][0]))
+            pre_sec = min(float(pre_cfg), span_pre) if pre_cfg is not None else span_pre
         ref_pair = pre_pairs[-1] if pre_pairs else (post_pairs[0] if post_pairs else None)
         if ref_pair is None:
             return 0, "none"
@@ -792,21 +796,41 @@ class ClipRecorderQueue:
         seen: List[Tuple[float, np.ndarray]] = []
         try:
             # The camera thread fills the ring buffer meanwhile (never calls cap.read here)
-            if job["on_quick"] is not None and job["quick_path"] is not None:
-                self._wait_until(alert_ts + job["quick_post"])
-                seen = self._post_pairs(job)
-                quick = [p for p in seen if p[0] <= alert_ts + job["quick_post"] + 0.2]
-                with self._writers:  # blurring faces for the phone (in `on_quick`) is as heavy as writing
-                    wrote, _ = self._write_clip(job, Path(job["quick_path"]), quick, job["quick_post"])
-                    self._report_quick(job, Path(job["quick_path"]) if wrote else None)
-            self._wait_until(alert_ts + post_sec)
-            post_pairs = self._post_pairs(job)
-            # Written late (busy computer, or the alert waited): the camera has forgotten the first of these seconds by now
-            # and also holds some from after the end.
-            post_pairs = [p for p in seen if not post_pairs or p[0] < post_pairs[0][0]] + post_pairs
-            post_pairs = [p for p in post_pairs if p[0] <= alert_ts + post_sec + 0.2] or post_pairs
-            with self._writers:
-                count, codec = self._write_clip(job, job["out_path"], post_pairs, post_sec)
+            # When Telegram quick clip has the same duration as the full panel clip (e.g. full 15s clip),
+            # write + KVKK-blur + H.264 encode ONCE and share a copy to Telegram (2x faster, half CPU!).
+            if (
+                job["on_quick"] is not None
+                and job["quick_path"] is not None
+                and float(job["quick_post"]) >= float(post_sec) - 0.05
+            ):
+                self._wait_until(alert_ts + post_sec)
+                post_pairs = self._post_pairs(job)
+                post_pairs = [p for p in post_pairs if p[0] <= alert_ts + post_sec + 0.2] or post_pairs
+                with self._writers:
+                    count, codec = self._write_clip(job, job["out_path"], post_pairs, post_sec)
+                    if count and Path(job["out_path"]).is_file():
+                        qpath = Path(job["quick_path"])
+                        qpath.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(job["out_path"], qpath)
+                        self._report_quick(job, qpath)
+                    else:
+                        self._report_quick(job, None)
+            else:
+                if job["on_quick"] is not None and job["quick_path"] is not None:
+                    self._wait_until(alert_ts + job["quick_post"])
+                    seen = self._post_pairs(job)
+                    quick = [p for p in seen if p[0] <= alert_ts + job["quick_post"] + 0.2]
+                    with self._writers:  # blurring faces for the phone (in `on_quick`) is as heavy as writing
+                        wrote, _ = self._write_clip(job, Path(job["quick_path"]), quick, job["quick_post"])
+                        self._report_quick(job, Path(job["quick_path"]) if wrote else None)
+                self._wait_until(alert_ts + post_sec)
+                post_pairs = self._post_pairs(job)
+                # Written late (busy computer, or the alert waited): the camera has forgotten the first of these seconds by now
+                # and also holds some from after the end.
+                post_pairs = [p for p in seen if not post_pairs or p[0] < post_pairs[0][0]] + post_pairs
+                post_pairs = [p for p in post_pairs if p[0] <= alert_ts + post_sec + 0.2] or post_pairs
+                with self._writers:
+                    count, codec = self._write_clip(job, job["out_path"], post_pairs, post_sec)
             if not count:
                 event["video_status"] = "failed"
                 return

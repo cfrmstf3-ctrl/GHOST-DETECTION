@@ -610,7 +610,7 @@ def test_hands_that_seemed_empty_get_a_second_opinion():
             det._settle_waiting(5.0, "cam")
             assert not det.sent and not det._waiting and len(checks.waiting) == asked and state.last_look.lost is None
             if asked:
-                assert checks.waiting[0].sure_only and len(checks.waiting[0].before) == len(det.camera.snapshot_ring_buffer_before(at, 5.0))
+                assert checks.waiting[0].sure_only and len(checks.waiting[0].before) == len(det.camera.snapshot_ring_buffer_before(at, float(det.config.clip_pre_seconds)))
                 _wait(lambda: det._settle_idle() or not checks.waiting)
             assert [(t, a["level"]) for t, a in det.sent] == [("visual_hit", "alarm")] * told
             checks.close()
