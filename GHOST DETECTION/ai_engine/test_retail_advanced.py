@@ -751,6 +751,54 @@ def test_anatomical_face_contour_blur_and_landmark_tracking() -> None:
     assert len(boxes) == 3 and len(lm_lists) == 3
     assert all(len(b) == len(l) and len(b) >= 1 for b, l in zip(boxes, lm_lists))
 
+    # Close-up portrait + fast movement must NEVER blur the chest/torso or spawn ghost drift boxes!
+    from evidence_pipeline import estimate_head_box_pixels
+
+    fw_p, fh_p = 640, 480
+    portrait_bbox = (120, 20, 520, 470)  # wide close-up shopper right in front of camera
+    kps_p = np.zeros((17, 2), dtype=np.float32)
+    cf_p = np.zeros(17, dtype=np.float32)
+    kps_p[0] = [320, 105]  # nose
+    kps_p[1] = [302, 92]   # L eye
+    kps_p[2] = [338, 92]   # R eye
+    kps_p[3] = [282, 102]  # L ear
+    kps_p[4] = [358, 102]  # R ear
+    kps_p[5] = [235, 195]  # L shoulder
+    kps_p[6] = [405, 195]  # R shoulder
+    cf_p[:7] = 0.92
+    hb_p = estimate_head_box_pixels(portrait_bbox, (fh_p, fw_p), kps=kps_p, confs=cf_p)
+    assert hb_p is not None
+    # Head box MUST stay strictly above chest/torso (y2 <= shoulder line + small chin margin)
+    assert hb_p[3] <= 212, f"Portrait head box bled onto chest: {hb_p}"
+    assert (hb_p[2] - hb_p[0]) <= 200, f"Portrait head box too wide across shoulders: {hb_p}"
+
+    # Fast-moving person across 12 frames with person_paths + alert anchor -> strictly 1 head/frame, NEVER in lower body!
+    fast_frames = []
+    fast_ts = []
+    fast_path = []
+    for k in range(12):
+        t = 10.0 + k * 0.125
+        fast_ts.append(t)
+        px1 = 40 + k * 34
+        px2 = px1 + 140
+        py1, py2 = 40, 430
+        fast_path.append((t, (px1 / fw_p, py1 / fh_p, px2 / fw_p, py2 / fh_p)))
+        fr = np.full((fh_p, fw_p, 3), 75, dtype=np.uint8)
+        fr[py1:py2, px1:px2:4] = 210
+        fast_frames.append(fr)
+    # Seed a slightly offset anchor at frame 6 (simulating fast movement) — must NOT spawn ghost chest boxes!
+    tracked_fast = compute_dynamic_kvkk_head_boxes(
+        fast_frames,
+        timestamps=fast_ts,
+        head_norm=(230 / fw_p, 40 / fh_p, 310 / fw_p, 130 / fh_p),
+        alert_frame_idx=6,
+        person_paths=[fast_path],
+    )
+    for k, bs in enumerate(tracked_fast):
+        assert len(bs) == 1, f"Frame {k} spawned ghost blur boxes: {bs}"
+        bx1, by1, bx2, by2 = bs[0]
+        assert by2 <= 165, f"Frame {k} blur box dropped into chest/body: {bs[0]}"
+
 
 def run_all() -> None:
     tests = [
