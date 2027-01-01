@@ -163,17 +163,7 @@ async def lifespan(app: FastAPI):
         cfg.max_cameras = int(shard_max)
     graphics.allow(bool(saved.get("graphics_boost", True)))
     state.logger.info("Ghost Detection Pro v%s baslatiliyor (port=%d, profil=%s)", APP_VERSION, state.active_port, cfg.performance_profile)
-    def _on_alert_all(ev: dict) -> None:
-        state.broadcast_alert_sync(ev)
-        try:
-            from alert_channels import dispatch_extra_channels_async
-
-            cfg_now = state.config_store.load() if state.config_store else {}
-            dispatch_extra_channels_async(cfg_now, ev, logger=state.logger)
-        except Exception as exc:  # noqa: BLE001
-            state.logger.warning("Ek bildirim kanali hatasi: %s", exc)
-
-    state.detector = ShopliftingDetector(cfg, on_alert=_on_alert_all)
+    state.detector = ShopliftingDetector(cfg, on_alert=state.broadcast_alert_sync)
     state.detector.on_video_ready = state.broadcast_video_ready_sync
     state.detector.on_verdict = state.on_verdict
     state.detector.on_alerts_gone = state.on_alerts_gone
@@ -543,14 +533,6 @@ async def web_manifest():
     if p.is_file():
         return FileResponse(str(p), media_type="application/manifest+json")
     return JSONResponse({"name": "Ghost Detection Pro"}, status_code=200)
-
-
-@app.get("/sw.js")
-async def web_service_worker():
-    p = WEB_UI_DIR / "sw.js"
-    if p.is_file():
-        return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
-    return JSONResponse({"ok": False}, status_code=404)
 
 
 @app.get("/web_assets/{filename}")

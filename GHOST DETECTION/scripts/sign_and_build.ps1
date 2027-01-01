@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Ghost Detection Pro — Signed Windows Release Builder (Eliminates SmartScreen Warning).
 .DESCRIPTION

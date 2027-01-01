@@ -4,8 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ghost Detection Pro — Kasa Müdahale Ekranı</title>
-  <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#0c1220" />
   <link rel="icon" type="image/png" href="/web_assets/favicon.png" />
   <style>
     :root {
@@ -184,7 +182,6 @@
         <option value="code">🗣️ Kodlu Anons ("Reyon kontrol")</option>
         <option value="mute">🔇 Sessiz (Yalnızca Ekran)</option>
       </select>
-      <button id="btnPwaPush" type="button" title="Telegram olmadan tarayıcı/telefon bildirimlerini aç">🔔 Bildirim Aç</button>
       <button id="btnTestChime" type="button">🔊 Ses Testi</button>
       <button id="btnFullscreen" type="button">⛶ Tam Ekran</button>
       <a href="/" style="color:var(--cyan);font-size:13px;text-decoration:none;margin-left:4px">Ana Panel →</a>
@@ -351,40 +348,6 @@
     $("btnStaff").onclick = () => enrollStaffFromActive();
     $("btnDismiss").onclick = clearAlertView;
     $("btnTestChime").onclick = () => playDiscreetSound("Reyon 1");
-    let swReg = null;
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").then((r) => { swReg = r; }).catch(() => {});
-    }
-    function updatePushBtn() {
-      const btn = $("btnPwaPush");
-      if (!btn) return;
-      if (!("Notification" in window)) { btn.style.display = "none"; return; }
-      btn.textContent = Notification.permission === "granted" ? "🔔 Bildirimler Açık" : "🔔 Bildirim Aç";
-      btn.className = Notification.permission === "granted" ? "btn-green" : "";
-    }
-    function fireNativePush(ev) {
-      if (!("Notification" in window) || Notification.permission !== "granted") return;
-      const title = `🚨 ${ev.camera_name || "Kamera"} — Güvenlik Uyarısı`;
-      const body = ev.reason || "Şüpheli hareket tespit edildi. Kasa ekranını kontrol edin.";
-      try {
-        if (swReg && swReg.active) {
-          swReg.active.postMessage({ type: "SHOW_ALERT_NOTIFICATION", title, body, tag: `ghost-${ev.id || Date.now()}`, url: "/kasa" });
-        } else {
-          new Notification(title, { body, icon: "/web_assets/favicon.png", tag: `ghost-${ev.id || Date.now()}` });
-        }
-      } catch (_) {}
-    }
-    if ($("btnPwaPush")) {
-      $("btnPwaPush").onclick = async () => {
-        if (!("Notification" in window)) return;
-        const perm = await Notification.requestPermission();
-        updatePushBtn();
-        if (perm === "granted") {
-          fireNativePush({ id: "test", camera_name: "Kasa Ekranı", reason: "Tarayıcı & mobil bildirimler başarıyla aktif edildi!" });
-        }
-      };
-      updatePushBtn();
-    }
     $("btnFullscreen").onclick = () => {
       if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
       else document.exitFullscreen().catch(() => {});
@@ -444,7 +407,6 @@
                 renderHistory();
               }
               showAlert(ev, true);
-              fireNativePush(ev);
             } else if (msg.type === "video_ready" && activeAlert) {
               const vidId = msg.id || (ev && ev.id);
               if (vidId && String(vidId) === String(activeAlert.id)) {

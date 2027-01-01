@@ -1036,7 +1036,6 @@ class DetectorAlertDispatchMixin:
             "multi_cue_corroborated",
             "grab_and_run",
             "open_bag_drop",
-            "back_turn_conceal",
             "waistband_tuck",
         ):
             prio = 0
@@ -1133,7 +1132,7 @@ class DetectorAlertDispatchMixin:
                 hand_after = str(res.get("hand_after") or "").strip().lower()
                 cot_veto = (
                     hand_after == "put_back"
-                    or (item_seen == "no" and trigger_kind not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"))
+                    or (item_seen == "no" and trigger_kind not in ("grab_and_run", "bulge_conceal"))
                 )
                 # Tiered VLM acceptance (balanced recall + low false alarms):
                 # Priority-0 physical/corroborated cues >= 0.70, Priority-1 >= 0.74, weak single-cue >= 0.82.

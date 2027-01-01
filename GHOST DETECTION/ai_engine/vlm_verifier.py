@@ -628,7 +628,7 @@ def apply_vlm_verdict(
     if hand_after == "put_back":
         verdict = "placing_back"
         conf = max(conf, 0.78)
-    elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal", "back_turn_conceal"):
+    elif verdict == "theft" and item_seen == "no" and trigger not in ("grab_and_run", "bulge_conceal"):
         verdict = "uncertain"
 
     if is_own_item_verdict(vlm_result):

@@ -1,23 +1,9 @@
 {
-  "name": "Ghost Detection Pro — Kasa & Güvenlik",
-  "short_name": "Ghost Kasa",
-  "description": "Mağaza hırsızlık alarm ve anlık kasa müdahale ekranı",
-  "start_url": "/kasa",
-  "scope": "/",
+  "name": "Ghost Detection Pro — Personel",
+  "short_name": "Ghost Uyarı",
+  "start_url": "/mobile",
   "display": "standalone",
-  "background_color": "#070b12",
-  "theme_color": "#0c1220",
-  "lang": "tr",
-  "icons": [
-    {
-      "src": "/web_assets/favicon.png",
-      "sizes": "192x192",
-      "type": "image/png"
-    },
-    {
-      "src": "/web_assets/favicon.png",
-      "sizes": "512x512",
-      "type": "image/png"
-    }
-  ]
+  "background_color": "#070a12",
+  "theme_color": "#6366f1",
+  "lang": "tr"
 }

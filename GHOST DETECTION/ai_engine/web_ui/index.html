@@ -438,7 +438,6 @@
                 <a class="btn btn-sm" href="/api/reports/executive.pdf?days=7" target="_blank" style="text-decoration:none">📄 Haftalık PDF Rapor</a>
                 <button class="btn btn-sm" type="button" id="btnPilotPreflight" onclick="(async()=>{const el=document.getElementById('pilotPreflightOut');el.style.display='block';el.textContent='Pilot mağaza sağlık testi çalışıyor...';try{const r=await fetch('/api/pilot/preflight',{method:'POST'});const d=await r.json();const ico=s=>s==='ok'?'✅':(s==='warn'?'⚠️':'❌');el.innerHTML='<b>Hazırlık Skoru: '+d.score_100+'/100</b> ('+(d.ready?'PİLOTA HAZIR ✅':'EKSİK VAR ⚠️')+')<br>'+d.checks.map(c=>ico(c.status)+' <b>'+c.title+':</b> '+c.detail).join('<br>')+(d.recommendations&&d.recommendations.length?'<br><br><b>Öneriler:</b><br>• '+d.recommendations.join('<br>• '):'');}catch(e){el.textContent='Test hatası: '+e;}})()">🩺 Pilot Sağlık Testi</button>
                 <button class="btn btn-sm" type="button" id="btnPilotFinetune" onclick="(async()=>{const el=document.getElementById('pilotPreflightOut');el.style.display='block';el.textContent='Mağaza verileriyle ince ayar (Fine-Tune) hesaplanıyor...';try{const r=await fetch('/api/pilot/finetune',{method:'POST'});const d=await r.json();el.innerHTML='<b>🎯 Mağaza İnce Ayarı:</b> '+(d.message||JSON.stringify(d));}catch(e){el.textContent='Hata: '+e;}})()">🎯 Mağaza İnce Ayarı (Fine-Tune)</button>
-                <button class="btn btn-sm" type="button" id="btnPosTest" onclick="(async()=>{const el=document.getElementById('pilotPreflightOut');el.style.display='block';try{const r=await fetch('/api/pos/test',{method:'POST'});const d=await r.json();el.innerHTML='<b>🧾 Kasa POS Barkod Köprüsü:</b> '+(d.ok?'✅ Test fişi işlendi ('+d.transaction.receipt_id+', '+d.transaction.total_tl+' TL) — Ödeme yapan müşteride 18 sn çıkış alarmı bastırılır.':'Hata');}catch(e){el.textContent='Hata: '+e;}})()">🧾 POS Barkod Testi</button>
               </div>
               <div class="set-row" style="margin-top:10px">
                 <label for="cfgClusterTotal">Çoklu-PC Kamera Bölüştürme (50–100+ kamera için PC sayısı / bu PC sırası)</label>
@@ -446,14 +445,6 @@
                   <input class="input" id="cfgClusterTotal" type="number" min="1" max="16" data-cfg="cluster_node_total" title="Toplam PC sayısı" style="max-width:72px">
                   <input class="input" id="cfgClusterIdx" type="number" min="0" max="15" data-cfg="cluster_node_index" title="Bu PC sırası (0'dan başlar)" style="max-width:72px">
                 </span>
-              </div>
-              <div class="set-row">
-                <label for="cfgWebhookUrl">Kurumsal Webhook / Slack / NVR URL (opsiyonel)</label>
-                <input class="input" id="cfgWebhookUrl" data-cfg="webhook_url" placeholder="https://..." autocomplete="off">
-              </div>
-              <div class="set-row">
-                <label for="cfgWaRecipients">WhatsApp Business Numaraları (opsiyonel, virgülle: 90555...)</label>
-                <input class="input" id="cfgWaRecipients" data-cfg="whatsapp_recipients" placeholder="905551234567" autocomplete="off">
               </div>
               <div id="pilotPreflightOut" class="card-sub" style="display:none;margin-top:10px;padding:10px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;line-height:1.55"></div>
             </div>

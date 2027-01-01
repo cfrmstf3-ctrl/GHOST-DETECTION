@@ -984,7 +984,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 obj_tr = getattr(self, "object_tracker", None)
                 if obj_tr is not None:
                     obj_tr.reset_track(cam_ep_name, tid)
-                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator", "open_bag_drop", "package_tamper", "grab_and_run", "back_turn", "waist_crouch"):
+                for _rst_attr in ("garment_bulge", "head_scan", "risk_aggregator", "open_bag_drop", "package_tamper", "grab_and_run", "waist_crouch"):
                     _rst_obj = getattr(self, _rst_attr, None)
                     if _rst_obj is not None:
                         _rst_obj.reset_track(cam_ep_name, tid)
@@ -1409,11 +1409,9 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     bulge_baseline_frame = bulge_ev.baseline_frame
                     alert_feats["bulge_ratio"] = float(bulge_ev.ratio)
 
-            # --- Open-Carry Walk-Out Detector & Cashier / POS Barcode Payment Clearance ---
+            # --- Open-Carry Walk-Out Detector & Cashier Payment Clearance ---
             walkout_triggered = False
             checkout_cleared = False
-            pos_bridge = getattr(self, "pos_bridge", None)
-            pos_paid_now = bool(pos_bridge is not None and pos_bridge.was_recently_paid(cam_active_name, now=now))
             wo_mon = getattr(self, "walkout_monitor", None)
             if wo_mon is not None and not chest_only:
                 wo_ev, checkout_cleared = wo_mon.update(
@@ -1422,18 +1420,15 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     now,
                     bbox,
                     (fh, fw),
-                    in_cashier=bool(in_cashier_roi or pos_paid_now),
+                    in_cashier=bool(in_cashier_roi),
                     in_exit_zone=bool(in_exit_roi),
                     holding_item=obj_holding_now,
                     hold_sec=obj_hold_sec,
                     had_shelf_interaction=bool(getattr(state, "had_shelf_interaction", False)),
                 )
-                if pos_paid_now:
-                    checkout_cleared = True
-                    alert_feats["pos_paid_match"] = 1.0
                 if checkout_cleared and hasattr(self, "cross_camera"):
                     self.cross_camera.mark_cashier_visit(cam_active_name, tid)
-                if wo_ev is not None and not pos_paid_now and own_clear_all and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
+                if wo_ev is not None and own_clear_all and self.config.vlm_check_enabled and (obj_holding_now or bool(exit_polys)):
                     walkout_triggered = True
                     alert_feats["walkout_hold_sec"] = float(wo_ev.hold_sec)
 
@@ -1494,27 +1489,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     grab_and_run_triggered = True
                     alert_feats["sprint_bh_sec"] = float(gar_ev.speed_bh_per_sec)
                     alert_feats["sprint_accel"] = float(gar_ev.accel_ratio)
-
-            back_turn_triggered = False
-            back_turn_baseline_frame = None
-            bt_mon = getattr(self, "back_turn", None)
-            if bt_mon is not None and self.config.vlm_check_enabled and kps_f is not None and kcf_f is not None and not chest_only:
-                latest_vf_bt = state.vlm_tube[-1] if len(state.vlm_tube) > 0 else None
-                bt_ev = bt_mon.update(
-                    cam_active_name,
-                    tid,
-                    now,
-                    bbox,
-                    kps_f,
-                    kcf_f,
-                    had_shelf_or_item=had_shelf_or_item,
-                    latest_vlm_frame=latest_vf_bt,
-                    eligible=bool(not in_cashier_roi and not on_phone and own_clear_all and not checkout_cleared),
-                )
-                if bt_ev is not None:
-                    back_turn_triggered = True
-                    back_turn_baseline_frame = bt_ev.baseline_frame
-                    alert_feats["back_turn_sec"] = float(bt_ev.duration_sec)
 
             waist_or_crouch_kind = ""
             wc_mon = getattr(self, "waist_crouch", None)
@@ -1766,8 +1740,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     micro_cues.append("open_bag_drop")
                 if grab_and_run_triggered:
                     micro_cues.append("grab_and_run")
-                if back_turn_triggered:
-                    micro_cues.append("back_turn_conceal")
                 if waist_or_crouch_kind:
                     micro_cues.append(waist_or_crouch_kind)
                 if consume_or_tamper_kind == "package_tamper_detag":
@@ -1824,7 +1796,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     or object_conceal_triggered
                     or open_bag_drop_triggered
                     or grab_and_run_triggered
-                    or back_turn_triggered
                     or waist_or_crouch_kind == "waistband_tuck"
                     or multi_cue_ev is not None
                 )
@@ -1838,7 +1809,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                         if (
                             multi_cue_ev is not None
                             or open_bag_drop_triggered
-                            or back_turn_triggered
                             or bool(waist_or_crouch_kind)
                             or bool(consume_or_tamper_kind)
                             or object_conceal_triggered
@@ -1854,7 +1824,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 and (
                     grab_and_run_triggered
                     or open_bag_drop_triggered
-                    or back_turn_triggered
                     or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
                     or multi_cue_ev is not None
@@ -1880,7 +1849,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     for name, fired in (
                         ("grab_and_run", grab_and_run_triggered),
                         ("open_bag_drop", open_bag_drop_triggered),
-                        ("back_turn_conceal", back_turn_triggered),
                         (waist_or_crouch_kind, waist_or_crouch_kind),
                         ("package_tamper_detag", consume_or_tamper_kind == "package_tamper_detag"),
                         ("multi_cue_corroborated", multi_cue_ev is not None),
@@ -1900,7 +1868,6 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 high_prio = bool(
                     grab_and_run_triggered
                     or open_bag_drop_triggered
-                    or back_turn_triggered
                     or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
                     or multi_cue_ev is not None
@@ -1924,22 +1891,18 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                         "ACIK CANTAYA URUN BIRAKMA!"
                         if rescue_trig == "open_bag_drop"
                         else (
-                            "ARKA DONEREK GIZLEME SUPHESI!"
-                            if rescue_trig == "back_turn_conceal"
+                            "BEL / MONT ICINE GIZLEME SUPHESI!"
+                            if rescue_trig == "waistband_tuck"
                             else (
-                                "BEL / MONT ICINE GIZLEME SUPHESI!"
-                                if rescue_trig == "waistband_tuck"
+                                "ALT RAF COMELEREK GIZLEME SUPHESI!"
+                                if rescue_trig == "crouch_conceal"
                                 else (
-                                    "ALT RAF COMELEREK GIZLEME SUPHESI!"
-                                    if rescue_trig == "crouch_conceal"
+                                    "MAGAZA ICI TUKETIM SUPHESI!"
+                                    if rescue_trig == "in_store_consumption"
                                     else (
-                                        "MAGAZA ICI TUKETIM SUPHESI!"
-                                        if rescue_trig == "in_store_consumption"
-                                        else (
-                                            "PAKET ACMA / ALARM SOKME SUPHESI!"
-                                            if rescue_trig == "package_tamper_detag"
-                                            else ""
-                                        )
+                                        "PAKET ACMA / ALARM SOKME SUPHESI!"
+                                        if rescue_trig == "package_tamper_detag"
+                                        else ""
                                     )
                                 )
                             )
@@ -1956,13 +1919,12 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     or object_conceal_triggered
                     or open_bag_drop_triggered
                     or bool(waist_or_crouch_kind)
-                    or back_turn_triggered
                     or item_vanish_triggered
                     or bulge_triggered
                     or grab_and_run_triggered
                 ):
                     state.last_conceal_wall_ts = time.time()
-                extra_base = bulge_baseline_frame if bulge_baseline_frame is not None else back_turn_baseline_frame
+                extra_base = bulge_baseline_frame
                 self._maybe_cloud_vlm_rescue(
                     state=state,
                     now=now,
