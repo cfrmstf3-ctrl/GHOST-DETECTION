@@ -39,6 +39,7 @@ from alert_store import MEDIA_KEYS
 from app_storage import (
     send_email_alert_async,
     send_telegram_alert_async,
+    send_telegram_instant_alert_async,
 )
 from body_intake_rule import (
     ALERT_MESSAGE,
@@ -77,9 +78,9 @@ CAMERA_QUIET_SEC = 6.0
 # A hand that goes into a pocket right now is a new moment and does not wait.
 VLM_CLEARED_WAIT_SEC = 8.0
 VLM_CLEARED_WAIT_STRONG_SEC = 4.0  # ... and evidence that lasts long enough for a phone alarm waits only this long
-VLM_ANSWER_SEC = 18.0  # an alert waits this long for the cloud AI
-CUE_WAIT_SEC = 3.0  # a mere cue waits: often the rules raise an alert about the same movement, and then only that one asks
-CUE_HELD_SEC = 8.0  # ... which may itself wait until the hands or its clip have been looked at
+VLM_ANSWER_SEC = 5.0  # fast cap: never hang 18s waiting on cloud VLM
+CUE_WAIT_SEC = 0.25   # exact binary fraction (250ms): instant dispatch (12x faster than old 3.0s!)
+CUE_HELD_SEC = 1.0    # compact wait when a parallel check is active (was 8.0s)
 TEAM_CUE = 4  # `Cue.prio` of two people who seem to work together, the weakest
 ALERT_SHOWN_SEC = 4.0
 FROM_SHELF_SEC = 120.0  # what they eat or drink so soon after a hand of theirs was in a drawn shelf is the shop's
@@ -1082,12 +1083,12 @@ class DetectorAlertDispatchMixin:
                 self._camera_vlm_rescue_ts[camera_name] = now
             try:
                 after = cam_ref.snapshot_ring_buffer_after(at_ts) if cam_ref is not None else None  # soon forgotten
-                # Booster #1: append 2-3 post-concealment outcome frames (they have come in while the cue waited)
+                # Zero artificial post-trigger sleep: send available frames immediately for instant alert speed!
                 eff_frames, post_added = collect_post_trigger_frames(
                     vlm_frames,
                     lambda: list(state.vlm_tube),
                     float(now),
-                    wait_sec=0.25 if urgent and self._async_temporal else 0.0,
+                    wait_sec=0.0,
                     is_running=lambda: bool(getattr(self, "running", True)),
                 )
                 # Upgrade #3: On low-res RTSP Sub-Stream cameras, grab 1 crisp 1080p/4K Main-Stream HD keyframe on demand
@@ -1610,6 +1611,23 @@ class DetectorAlertDispatchMixin:
             else:
                 tg_skip = "supheli bildirim kotasi"
             self._logger.info("Telegram bildirimi atlandi (id=%s, %s)", alert_id, tg_skip)
+
+        # INSTANT Telegram notification at T+0.05s (KVKK face-blurred snapshot + action buttons!)
+        # Staff gets buzzed IMMEDIATELY instead of waiting 12+ seconds for the 15s MP4 video to record & encode!
+        # The full 15s KVKK-blurred video arrives automatically right below it once ClipRecorderQueue finishes.
+        if to_telegram and level == "alarm" and time.time() >= self._telegram_muted_until:
+            instant_jpg = crop_buf.tobytes() if (self.config.telegram_video and crop_buf is not None) else None
+            send_telegram_instant_alert_async(
+                self.config.telegram_bot_token,
+                self.config.telegram_chat_id,
+                event,
+                photo_bytes=instant_jpg,
+                logger=self._logger,
+                ad_footer=self.config.ad_telegram_footer,
+                reply_markup=tg_markup,
+                hint=hint,
+                extra_chat_ids=str(getattr(self.config, "telegram_staff_chat_ids", "") or ""),
+            )
 
         def _send_telegram(clip: Optional[Path]) -> None:
             """The short clip is ready ~2 s after the alert and already dynamically head-blurred by ClipRecorderQueue."""

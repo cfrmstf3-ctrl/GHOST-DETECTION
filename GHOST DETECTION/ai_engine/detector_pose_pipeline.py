@@ -138,11 +138,11 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
         focus_candidate: Optional[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[int, int, int, int]], str]] = None
         multi_focus_items: List[Tuple[int, Tuple[int, int, int, int], str]] = []
         frame_snapshots: List[FramePersonSnapshot] = []
-        outside_min_sec = 0.35
+        outside_min_sec = 0.20
         if self.config.sensitivity <= 0.55:
-            outside_min_sec = 0.50
+            outside_min_sec = 0.30
         elif self.config.sensitivity >= 0.75:
-            outside_min_sec = 0.28
+            outside_min_sec = 0.14
 
         # Prioritize active/high-risk/near-shelf shoppers so Full-Res Distant Pose Zoom budget always goes to them first
         def _person_priority(idx: int) -> float:
@@ -1139,7 +1139,12 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 held, alert_trigger, lasting = None, "", ""
             if state.last_look.open is not None:  # goes out when the item disappears, with the picture of that moment
                 state.last_look.open.alert.update(self._keep_picture(now_seen), before=None)
-            sure = alert_trigger == "exit_without_checkout" or sustained_evidence(t_mean, t_checks, dec_in.conf_t, dual)
+            # Direct physical concealment (pose/bag/insertion) fires IMMEDIATELY with zero LastLook hold delay!
+            sure = (
+                alert_trigger in ("exit_without_checkout", "pose_rule", "bag_rule", INSERT_TRIGGER)
+                or moment
+                or sustained_evidence(t_mean, t_checks, dec_in.conf_t, dual)
+            )
             if held is not None and self.hand_states.works and not sure:
                 state.persistent.last_fired = told_before
                 self._hold_alert(state, held)
@@ -1802,24 +1807,18 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 and not dec_in.skel_hard_neg
                 and not placing_block(dec_in)
                 and len(state.vlm_tube) >= (
-                    3
-                    if grab_and_run_triggered
-                    else (
-                        4
-                        if (
-                            multi_cue_ev is not None
-                            or open_bag_drop_triggered
-                            or bool(waist_or_crouch_kind)
-                            or bool(consume_or_tamper_kind)
-                            or object_conceal_triggered
-                            or bulge_triggered
-                            or walkout_triggered
-                            or overhead_triggered
-                            or shelf_delta_triggered
-                            or item_vanish_triggered
-                        )
-                        else (5 if shelf_reach_conceal else 6)
+                    2
+                    if (
+                        grab_and_run_triggered
+                        or open_bag_drop_triggered
+                        or bool(waist_or_crouch_kind)
+                        or object_conceal_triggered
+                        or multi_cue_ev is not None
+                        or inserted_now
+                        or dec_in.rule_alert
+                        or dec_in.bag_alert
                     )
+                    else 3
                 )
                 and (
                     grab_and_run_triggered
@@ -1839,9 +1838,9 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     or dec_in.rule_alert
                     or dec_in.bag_alert
                     or inserted_now
-                    or float(s_score) >= 0.52
-                    or float(t_shop) >= 0.48
-                    or (mm_p is not None and float(mm_p) >= 0.54)
+                    or float(s_score) >= 0.48
+                    or float(t_shop) >= 0.42
+                    or (mm_p is not None and float(mm_p) >= 0.50)
                 )
             ):
                 rescue_trig = next(

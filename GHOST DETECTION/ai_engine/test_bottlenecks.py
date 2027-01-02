@@ -79,10 +79,10 @@ def test_hub_db_persistent_wal_indexes_and_throughput() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="ghost_hub_perf_"))
     db = HubDatabase(tmp / "hub.db", Vault("22" * 32))
     try:
-        c1 = db._connect()
-        c2 = db._connect()
-        assert c1 is c2, "HubDatabase must reuse persistent SQLite connection"
-        idxs = {r[0] for r in c1.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        with db._connect() as c1:
+            idxs = {r[0] for r in c1.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        with db._connect() as c2:
+            assert c1 is c2, "HubDatabase must reuse persistent SQLite connection"
         for expected in (
             "idx_licenses_hwid",
             "idx_commands_store_status",

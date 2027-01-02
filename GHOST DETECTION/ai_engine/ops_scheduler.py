@@ -736,8 +736,14 @@ class EdgeOpsScheduler:
     def send_heartbeat(self) -> Dict[str, Any]:
         cfg = self._get_config() or {}
         payload = self.build_heartbeat_payload()
-        default_hub = os.environ.get("GHOST_HUB_HEARTBEAT_URL", hub_link.default_hub_origin() + "/api/heartbeat").strip()
-        url = str(cfg.get("heartbeat_url", "") or default_hub).strip()
+        explicit_url = str(cfg.get("heartbeat_url", "") or "").strip()
+        in_test_env = bool(
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("GITHUB_ACTIONS")
+            or os.environ.get("GHOST_NO_AUTOSTART", "0").strip() == "1"
+        )
+        default_hub = "" if (in_test_env and not explicit_url) else os.environ.get("GHOST_HUB_HEARTBEAT_URL", hub_link.default_hub_origin() + "/api/heartbeat").strip()
+        url = explicit_url or default_hub
         ok: Optional[bool] = None
         fb_ok: Optional[bool] = None
         if url.startswith(("http://", "https://")):

@@ -335,28 +335,31 @@ def _levels(det):
 
 
 def test_one_incident_costs_one_question():
+    from detector_alerts import CUE_WAIT_SEC
+
     det = _shop(UNSURE)
     _cue(det, 10.0, "vlm_candidate")
-    _cue(det, 11.0)  # a stronger one about the same movement takes its place
-    _cue(det, 11.4, "vlm_candidate")
-    det._settle_waiting(12.9)
+    _cue(det, 10.0 + CUE_WAIT_SEC * 0.35)  # a stronger one about the same movement takes its place
+    _cue(det, 10.0 + CUE_WAIT_SEC * 0.55, "vlm_candidate")
+    det._settle_waiting(10.0 + CUE_WAIT_SEC * 0.85)
     assert not det.asked  # perhaps the rules raise an alert about it as well
-    det._settle_waiting(13.0)
+    t0 = 10.0 + CUE_WAIT_SEC
+    det._settle_waiting(t0)
     assert det.asked == ["multi_cue_corroborated"]
     for i in range(10):
-        _cue(det, 14.0 + i)
-        det._settle_waiting(17.0 + i)
+        _cue(det, t0 + 1.0 + i)
+        det._settle_waiting(t0 + 1.0 + i + CUE_WAIT_SEC)
     assert len(det.asked) == 1  # still the same incident
-    _rules(det, 14.0)
+    _rules(det, t0 + 4.0)
     assert len(det.asked) == 2  # it had not seen this moment
     _cue(det, 60.0)
-    det._settle_waiting(63.0)
+    det._settle_waiting(60.0 + CUE_WAIT_SEC)
     assert len(det.asked) == 3
 
     det = _shop(UNSURE)
     _cue(det, 10.0)
-    _rules(det, 11.0)
-    det._settle_waiting(13.0)
+    _rules(det, 10.0 + CUE_WAIT_SEC * 0.4)
+    det._settle_waiting(10.0 + CUE_WAIT_SEC)
     assert det.asked == ["visual_hit"] and _levels(det) == ["suspect"]  # only the alert asked
 
     det = _shop(NORMAL)

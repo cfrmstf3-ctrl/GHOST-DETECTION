@@ -539,9 +539,9 @@ class BodyIntakeState:
                 wt.reset_to_bos(just_returned_own=False)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": True}
 
-            # 2) Hidden entry check (bag box OR secret body zone) -> 4 of last 6 frames
+            # 2) Instant hidden entry check (bag box OR secret body zone) -> 2 frames (~0.35s) instead of waiting 1+ second
             wt.inside_window.append(1 if in_hidden else 0)
-            if len(wt.inside_window) >= 4 and sum(wt.inside_window) >= 4:
+            if len(wt.inside_window) >= 2 and sum(wt.inside_window) >= 2:
                 cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
                 phone_ok = now >= self.phone_suppress_until
                 if cooldown_ok and phone_ok:

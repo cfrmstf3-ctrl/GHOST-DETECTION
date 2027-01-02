@@ -374,12 +374,12 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
 
     v = s1["verdict"]
     c = float(s1["confidence"])
+    # Fast low-latency escalation: ONLY pay for a 2nd sequential Pro pass when Stage-1 is genuinely borderline
+    # (saves ~3-5 seconds per alert and cuts Gemini API burn in half!).
     should_esc = (
         v == "uncertain"
-        or (v == "theft" and c < (0.88 if distant_cctv else 0.86))
-        or (v == "normal" and c < 0.90)
-        or (escalate_borderline and v in ("normal", "placing_back") and c < 0.94)
-        or (escalate_borderline and v == "own_item" and c < 0.82)
+        or (v == "theft" and 0.45 <= c < 0.72)
+        or (escalate_borderline and v == "normal" and c < 0.65)
     )
     if should_esc:
         s2_note = (

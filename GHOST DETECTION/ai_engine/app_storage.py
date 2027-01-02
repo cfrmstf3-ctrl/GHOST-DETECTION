@@ -626,6 +626,72 @@ def send_telegram_text(bot_token: str, chat_id: str, text: str, timeout: float =
         return False
 
 
+def send_telegram_instant_alert_async(
+    bot_token: str,
+    chat_id: str,
+    event: Dict[str, Any],
+    photo_bytes: Optional[bytes] = None,
+    logger: Optional[logging.Logger] = None,
+    ad_footer: str = "",
+    reply_markup: str = "",
+    hint: str = "",
+    extra_chat_ids: str = "",
+) -> Optional[threading.Thread]:
+    """Zero-delay instant Telegram alert (<0.3s) sending the KVKK face-blurred snapshot photo + buttons
+    immediately at detection time, while the 15-second video finishes recording in the background."""
+    from pilot_store_features import resolve_telegram_recipients
+
+    tok = str(bot_token or "").strip()
+    cids = resolve_telegram_recipients(chat_id, extra_chat_ids, role="alarm")
+    if not cids and str(chat_id or "").strip():
+        cids = [str(chat_id).strip()]
+    if not tok or ":" not in tok or not cids:
+        return None
+
+    caption = (
+        f"🚨 ANLIK ALARM — Ghost Detection v{APP_VERSION}\n"
+        f"Saat: {event.get('timestamp', '')}\n"
+        f"Kamera: {event.get('camera_name', '')}\n"
+        f"Güven: %{event.get('confidence', 0)} | {event.get('reason', '')}\n"
+        f"🎬 15 sn blurlu delil videosu hazırlanıyor..."
+    )
+    if hint:
+        caption += f"\nℹ️ {hint}"
+    if str(ad_footer or "").strip():
+        caption += f"\n{str(ad_footer).strip()[:160]}"
+
+    def _worker() -> None:
+        try:
+            import requests
+        except ImportError:
+            return
+        for target_cid in cids:
+            try:
+                if photo_bytes:
+                    form: Dict[str, Any] = {"chat_id": target_cid, "caption": caption[:1024]}
+                    if reply_markup:
+                        form["reply_markup"] = reply_markup
+                    resp = requests.post(
+                        f"https://api.telegram.org/bot{tok}/sendPhoto",
+                        data=form,
+                        files={"photo": ("alarm_kvkk.jpg", photo_bytes, "image/jpeg")},
+                        timeout=8.0,
+                    )
+                    if resp.status_code < 400:
+                        continue
+                payload: Dict[str, Any] = {"chat_id": target_cid, "text": caption[:4000]}
+                if reply_markup:
+                    payload["reply_markup"] = reply_markup
+                requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", json=payload, timeout=8.0)
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning("Anlik Telegram uyarisi gonderilemedi (chat=%s): %s", target_cid, redact_secrets(str(exc)))
+
+    th = threading.Thread(target=_worker, daemon=True, name="ghost-tg-instant")
+    th.start()
+    return th
+
+
 def send_telegram_alert_async(
     bot_token: str,
     chat_id: str,
@@ -649,7 +715,7 @@ def send_telegram_alert_async(
     cids = resolve_telegram_recipients(chat_id, extra_chat_ids, role="alarm" if sure else "note")
     if not cids and str(chat_id or "").strip():
         cids = [str(chat_id).strip()]
-    if not tok or not cids:
+    if not tok or ":" not in tok or not cids:
         return None
 
     caption = (

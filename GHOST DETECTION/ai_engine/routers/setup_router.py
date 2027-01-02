@@ -176,6 +176,8 @@ class PartialConfigPayload(BaseModel):
     daily_summary_enabled: Optional[bool] = None
     camera_offline_alert_minutes: Optional[int] = None
     extra_cameras: Optional[str] = None
+    cluster_node_index: Optional[int] = None
+    cluster_node_total: Optional[int] = None
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
     telegram_staff_chat_ids: Optional[str] = None
