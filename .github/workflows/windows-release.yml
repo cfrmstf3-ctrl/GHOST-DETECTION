@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         working-directory: GHOST DETECTION
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Inno Setup 6
         run: choco install innosetup --no-progress -y
