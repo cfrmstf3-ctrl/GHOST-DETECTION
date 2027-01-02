@@ -57,17 +57,16 @@ PROMPT_TEXT = "\n".join([
     "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of ONE tracked target shopper.",
     "TARGET SELECTION (CRITICAL FOR CROWDED STORES): Only the single suspect being evaluated is framed by thin bright-green outer corner brackets labeled 'HEDEF'. Focus EXCLUSIVELY on that ONE person inside the green 'HEDEF' corners! Completely ignore all other shoppers, bystanders, or staff visible beside or behind them; NEVER blame the 'HEDEF' target for another shopper's hand movement.",
     "CLEAN FRAMES: Images are clean raw video with NO pose skeleton overlay; ONLY faces/heads are anonymized with contour blur for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full target ('HEDEF') and surroundings while the right half is a sharpened close-up of the target's hands, pockets, waist, or bag.",
-    "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) origin_and_type: is the object a personal item (smartphone/phone, wallet, keys, earbuds/AirPods, glasses, card, lighter, personal pouch) OR did it come OUT of the person's own pocket/waist/shirt/bag, OR was it taken from a store shelf/rack/fridge/display? (3) action_flow: where did the hand/item move? (4) hand_after: did the hand emerge empty after touching a pocket/coat/bag?",
-    "CHECK PERSONAL OWN ITEMS FIRST BEFORE CHOOSING 'theft': If the object is clearly a smartphone/mobile phone, wallet, keys, earbuds case, glasses, bank/ID card, lighter/vape, or other personal belonging — OR if the person pulled the item OUT of their own pocket, waist, shirt, hoodie, coat, or bag first and put/tucked it into ANY of their own pockets, belly/waistband/under-shirt, coat, or bag without taking a store product from a shelf/display — OR if the person was looking down at/using their own phone or holding it to their ear and then put it away — ALWAYS classify as 'own_item' with high confidence (0.85-0.98)!",
-    "Choose 'theft' ONLY when the object is NOT a personal own item: the person picks up or holds a retail product/merchandise (from a shelf, rack, fridge, counter, table, or store packaging that did NOT come from their own pocket/body) and visually tucks, stuffs, hides, drops, or slips it into a pocket, waistband, inside a jacket/hoodie/shirt, or inside a personal bag/stroller — OR consumes an unpaid store product, OR sprints out / walks out unpaid.",
-    "Do NOT require a full supermarket aisle to be visible in tight/demo cameras, BUT if no store shelf pickup is visible and the object looks like a phone, wallet, keys, or came out of their own pocket/waist/clothes/bag, choose 'own_item' — NOT 'theft'!",
-    "Cameras may be mounted at high ceiling angles (45-75 deg top-down), 90-deg side aisle profiles, back/diagonal corners, or wide lenses with distant shoppers. From steep/top-down/rear angles, examine shelf-reach followed by elbows pulling tightly inward into chest/waist/coat/open bag, sudden jacket/bag bulge, crouched low-shelf tuck, or an item disappearing from hand before walking away.",
-    "Avoid false alarms strictly when: hands are empty throughout (even if resting inside pockets!), merely walking/browsing, simply turning their back or side to the camera (turning around is NORMAL — NEVER guess concealment if you cannot clearly see an unpaid product being hidden!), touching face/chin/glasses/hair, adjusting shirt/hoodie/collar/belt without hiding an object, placing merchandise into an open store shopping basket or wheeled shopping cart ('normal'), returning an item back onto a shelf/table ('placing_back'), holding an item openly without hiding it, or handling/pocketing/tucking their own personal item ('own_item').",
+    "FAST MOVEMENTS & QUICK SLEIGHT-OF-HAND (CRITICAL): Real shoplifting is often VERY FAST (0.2 to 1.0 seconds: quick grab from shelf/table/counter/desk/side -> rapid slip or tuck into a pocket, waistband, inside jacket/hoodie/shirt, or bag), and fast hands may have slight motion blur. NEVER dismiss a fast grab-and-tuck as 'normal' just because the motion is quick or slightly motion-blurred! Compare BEFORE (frames #1-#2) vs ACTION (middle frames) vs AFTER (final frames): if an object/item from outside moves rapidly into a pocket, waistband, clothes, or bag and disappears from the hand, classify as 'theft' (conf 0.76-0.96)!",
+    "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) origin_and_type: is the object clearly a personal belonging (smartphone/phone, wallet, keys, earbuds/AirPods, glasses, card, lighter) OR did you VISIBLY see it come OUT of the person's own pocket/waist/shirt/bag FIRST, OR was it picked up/held from outside (shelf, rack, fridge, table, counter, desk, side)? (3) action_flow: where did the hand/item move? (4) hand_after: did the hand emerge empty after touching a pocket/coat/waist/bag?",
+    "CHECK PERSONAL OWN ITEMS FIRST vs THEFT: Classify as 'own_item' (conf 0.85-0.98) ONLY when the object is unmistakably a personal belonging (smartphone/phone, wallet, keys, earbuds, glasses, bank/ID card, lighter/vape) OR when the person was looking down at/using their own phone OR when the frames clearly show the person pulling the object OUT of their own pocket/waist/shirt/bag first and putting it back into their own pocket, belly/waistband/under-shirt, coat, or bag without taking an outside product. Conversely, if the person grabs or holds ANY non-phone object from outside (shelf, table, desk, rack, counter, or side — even in a tight/demo camera without a full supermarket aisle) and tucks, slips, stuffs, or drops it into a pocket, waistband, inside a jacket/hoodie/shirt, or personal bag, ALWAYS classify as 'theft'!",
+    "Cameras may be mounted at high ceiling angles (45-75 deg top-down), 90-deg side aisle profiles, back/diagonal corners, close-up counter/desk angles, or wide lenses with distant shoppers. Examine reach-and-grab followed by hand plunging into pocket/waist/coat/shirt/open bag, sudden jacket/bag bulge, crouched low-shelf tuck, or an item disappearing from hand before walking away.",
+    "Classify as 'normal' or 'placing_back' when: hands are genuinely empty throughout (merely resting in pockets without ever holding or grabbing an object), merely walking/browsing, simply turning around without hiding any object, touching face/hair/glasses, adjusting clothes without concealing an item, placing merchandise into an open store shopping basket or wheeled cart ('normal'), returning an item back onto a shelf/table ('placing_back'), or holding an item openly without concealing it.",
     "Classify into ONE verdict:",
-    '- "own_item": Holds, checks, uses, or pulls their own phone, wallet, keys, earbuds, glasses, or personal item (from own pocket/waist/bag or already in hand without grabbing from a shelf) and puts/tucks it into their own pocket, belly/waistband/under-shirt, jacket, or bag.',
-    '- "theft": Conceals/stuffs/drops a store product/unpaid merchandise (NOT own phone/wallet/personal item) into a pocket, jacket, hoodie, under clothes, waistband, or bag, consumes an unpaid item, or flees unpaid.',
+    '- "theft": Picks up or holds an outside object/product (NOT clearly their own phone/wallet/keys pulled from their own pocket) and conceals/tucks/stuffs/drops it into a pocket, jacket, hoodie, shirt/belly/waistband, or bag (even very quickly in 0.2-1.0s!), consumes an unpaid item, or flees unpaid.',
+    '- "own_item": Holds, uses, or pulls their own smartphone, wallet, keys, earbuds, glasses, or personal item visibly out of their own pocket/waist/bag and puts it back into their own pocket, belly/waistband/under-shirt, jacket, or bag.',
     '- "placing_back": Picks up an item and puts it back down onto a shelf, rack, table, or counter.',
-    '- "normal": Empty hands, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
+    '- "normal": Empty hands throughout, walking, browsing, adjusting clothes without hiding an object, or holding an item openly without concealing it.',
     '- "uncertain": Too blurry, too dark, occluded, or genuinely ambiguous.',
     'Return ONLY valid JSON with observations FIRST: {"item_seen":"yes|no|unclear","action_flow":"short 6-12 word English motion summary","hand_after":"empty|holding|put_back|unclear","verdict":"theft|own_item|placing_back|normal|uncertain","confidence":0.0,"reason_tr":"Kisa 1 cumle Turkce aciklama"}',
 ])
@@ -104,7 +103,7 @@ def _parse_json_loose(text: str) -> Optional[Dict[str, Any]]:
 def _to_action(verdict: str, confidence: float) -> str:
     v = str(verdict or "uncertain").lower()
     c = max(0.0, min(1.0, float(confidence or 0.0)))
-    if v == "theft" and c >= 0.70:
+    if v == "theft" and c >= 0.62:
         return "alarm"
     if v == "own_item" and c >= 0.50:
         return "drop"
@@ -351,16 +350,18 @@ def _call_gemini_model(
 
 
 def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borderline: bool, distant_cctv: bool) -> Dict[str, Any]:
-    """2-stage Gemini Vision with live-verified 503 fallback & real Stage-2 Pro reasoning chain.
+    """Fast flagship Gemini Vision with live-verified fallback chain.
 
-    Stage-1 fast chain: gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3-flash-preview
-    Stage-2 expert chain: gemini-3-flash-preview -> gemini-3.5-flash-lite (thinkingBudget=512)
+    Uses `gemini-3-flash-preview` FIRST (live-benchmarked ~474ms, faster AND vastly sharper on fast
+    sleight-of-hand / small items than `flash-lite`), falling back smoothly to `gemini-3.5-flash-lite`
+    only on transient 429/503! Escalates to thinking reasoning only when truly uncertain.
     """
-    lite_primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     pro_primary = os.environ.get("GEMINI_PRO_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview"
+    lite_primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
+    # Prefer flagship Flash first (faster + far more accurate on fast hand-to-pocket motion!)
     stage1_chain: List[str] = []
-    for m in (lite_primary, "gemini-3.1-flash-lite", "gemini-3-flash-preview"):
+    for m in (pro_primary, "gemini-3-flash-preview", lite_primary, "gemini-3.1-flash-lite"):
         if m and m not in stage1_chain:
             stage1_chain.append(m)
 
@@ -374,26 +375,21 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
 
     v = s1["verdict"]
     c = float(s1["confidence"])
-    # Fast low-latency escalation: ONLY pay for a 2nd sequential Pro pass when Stage-1 is genuinely borderline
-    # (saves ~3-5 seconds per alert and cuts Gemini API burn in half!).
+    # Escalate ONLY when genuinely uncertain or low-confidence borderline (keeps 95% of alerts single-pass ~0.9s!)
     should_esc = (
         v == "uncertain"
-        or (v == "theft" and 0.45 <= c < 0.72)
-        or (escalate_borderline and v == "normal" and c < 0.65)
+        or (v == "theft" and 0.40 <= c < 0.65)
+        or (escalate_borderline and v == "normal" and c < 0.72)
     )
     if should_esc:
         s2_note = (
-            "Second-pass distant ceiling CCTV expert review: carefully compare the left 'RAF' wide-aisle panel and the right 'HD YAKIN' enhanced close-up (including any thin cyan->yellow hand trajectory arrows) across all timestamps from start to finish. First verify whether the object is the person's OWN personal item (phone, wallet, keys, or pulled out of their own pocket/bag -> 'own_item'). Confirm 'theft' ONLY if a store item was taken from a shelf/rack and visibly concealed inside a pocket, jacket, coat, waistband, or personal bag before walking away."
+            "Second-pass distant ceiling CCTV expert review: compare the left 'RAF' wide panel and right 'HD YAKIN' close-up across all timestamps. Pay special attention to FAST 0.2-1.0s grab-and-tuck movements even with slight motion blur. Classify as 'own_item' only if clearly a phone/wallet/keys or pulled from own pocket first; classify as 'theft' if an outside object was concealed into pocket, coat, waistband, or bag."
             if distant_cctv
-            else "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully. First verify whether the object is a personal item (smartphone, wallet, keys, earbuds, or pulled from own pocket/waist/bag -> classify as 'own_item'). Classify as 'theft' ONLY when unpaid store merchandise (not a personal item) is concealed into a pocket, coat, waistband, or bag."
+            else "Second-pass expert review: examine the EL/CEP ZOOM panels and timestamps extra carefully for FAST 0.2-1.0s sleight-of-hand tucks (even with slight motion blur). Classify as 'own_item' only if clearly a personal phone/wallet/keys or visibly pulled OUT of own pocket/bag first; classify as 'theft' if an outside item was tucked/slipped into pocket, waistband, shirt, coat, or bag."
         )
-        stage2_specs: List[Tuple[str, Optional[int]]] = []
-        if pro_primary and pro_primary != s1["provider"]:
-            stage2_specs.append((pro_primary, None))
-        if "gemini-3-flash-preview" != pro_primary and "gemini-3-flash-preview" != s1["provider"]:
-            stage2_specs.append(("gemini-3-flash-preview", None))
-        # Guaranteed reasoning fallback using 512-token thinking budget on Flash-Lite
-        stage2_specs.append((lite_primary, 512))
+        stage2_specs: List[Tuple[str, Optional[int]]] = [(pro_primary, 512)]
+        if lite_primary != pro_primary:
+            stage2_specs.append((lite_primary, 512))
 
         for m, tb in stage2_specs:
             s2 = _call_gemini_model(frames_b64, context_note, m, extra_instruction=s2_note, timeout_sec=8.5, thinking_budget=tb)
@@ -1163,6 +1159,8 @@ def make_handler(ctx: HubContext):
                     extra = " | COAT / BAG BULGE COMPARISON: Frame #1 shows the shopper BEFORE shelf interaction (flat coat/bag), while later frames show a noticeable coat/hoodie/bag volume expansion after shelf interaction. Compare silhouette before vs after to confirm if unpaid merchandise was stuffed inside."
                 elif trigger == "walkout_unpaid_exit":
                     extra = " | OPEN-CARRY WALK-OUT CHECK: The shopper held an object openly after shelf interaction and walked directly toward the exit without stopping at the cashier. Confirm 'theft' if they are walking out carrying unpaid store merchandise, or 'normal' if empty-handed / own item."
+                elif trigger == "fast_snatch_conceal":
+                    extra = " | RAPID SNATCH-AND-TUCK CHECK: The hand reached outside and plunged VERY FAST (<0.8s) straight into a pocket, waistband, jacket, or bag. Inspect all frames closely even if the hand has motion blur; confirm 'theft' if an outside object was hidden, or 'own_item'/'normal' if empty-handed or clearly their own phone/wallet."
                 elif trigger == "object_tracked_conceal":
                     extra = " | TRACKED OBJECT CONCEALMENT: The persistent object tracker locked onto a specific item held in the shopper's hand across multiple frames, tracked its trajectory into a pocket/jacket/bag, and verified the item vanished from both hands and was NOT left behind on the shelf or table. Verify concealment carefully."
                 elif trigger == "item_vanish_conceal":

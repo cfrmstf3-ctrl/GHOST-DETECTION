@@ -1064,7 +1064,15 @@ class ShopliftingDetector(
                 time.sleep(0.03)
                 continue
 
-            step = max(1, int(self.config.process_every_n), round(30.0 / self.looks_per_sec))
+            # On 1-4 cameras (non-eco), analyze at 8-10 FPS (100-125ms resolution) so ultra-fast 0.25s grabs/tucks
+            # span multiple crisp frames; 5-50 camera stores stay on `looks_per_sec` + priority scheduler.
+            n_slots = len(self.slots)
+            eff_looks = (
+                max(self.looks_per_sec, 10.0)
+                if (n_slots <= 2 and self._profile_key != "eco")
+                else (max(self.looks_per_sec, 8.0) if (n_slots <= 4 and self._profile_key != "eco") else self.looks_per_sec)
+            )
+            step = max(1, int(self.config.process_every_n), round(30.0 / eff_looks))
             now_loop = time.time()
 
             # Fair multi-camera scheduling: pick the connected camera waited on longest (equal rate across all cameras)

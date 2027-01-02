@@ -173,10 +173,13 @@ class _WristTrack:
     kendinden_shelf_start_ts: float = -1.0
     kendinden_shelf_item_checked: bool = False
 
-    # Slow outside grasp tracking (BOS -> DISARDAN)
+    # Slow/fast outside grasp tracking (BOS -> DISARDAN / fast snatch -> GIZLI)
     grasp_start_ts: float = -1.0
     grasp_dwell: float = 0.0
     last_outside_wrist: Optional[Tuple[int, int]] = None
+    last_outside_source_ts: float = -1e9
+    last_outside_source_xy: Optional[Tuple[float, float]] = None
+    cashier_clear_until: float = -1e9
 
     # DISARDAN -> GIZLI tracking
     inside_window: Deque[int] = field(default_factory=lambda: collections.deque(maxlen=6))
@@ -203,6 +206,8 @@ class _WristTrack:
         self.kendinden_shelf_item_checked = False
         self.grasp_start_ts = -1.0
         self.grasp_dwell = 0.0
+        self.last_outside_source_ts = -1e9
+        self.last_outside_source_xy = None
         self.inside_window.clear()
         self.bag_checked = False
         self.touched_cashier = False
@@ -343,7 +348,9 @@ class BodyIntakeState:
         wt.prev_ts = now
         torso_h = max(6.0, float(geom.torso_h))
         speed_th = speed_px_s / torso_h
-        is_slow = speed_th < 0.78
+        is_slow = speed_th < 1.15
+        # Brisk/fast retail grabs reach 1.5-2.5 torso_heights/s; allow up to 2.5 while hanging_idle still vetoes walking swings.
+        is_grasp_speed = speed_th < 2.50
 
         in_bag = (bag_r is not None) and _pt_in_rect(wx, wy, bag_r)
         in_secret_body = _is_secret_body_entry(wrist, elbow, shoulder, geom)
@@ -448,6 +455,39 @@ class BodyIntakeState:
                         wt.reset_to_bos(just_returned_own=False)
                         return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
+            # Fast-snatch detection: a hand that JUST reached out to a shelf or outside non-idle position
+            # within 1.5s and plunges straight into pocket/coat/bag MUST NOT be misclassified as `in_own` (own item)!
+            came_from_outside = (
+                not wt.in_own_ready
+                and not wt.just_returned_own
+                and now >= wt.cashier_clear_until
+                and (0.04 <= (now - wt.last_outside_source_ts) <= 1.55)
+                and wt.last_outside_source_xy is not None
+                and math.hypot(wx - wt.last_outside_source_xy[0], wy - wt.last_outside_source_xy[1]) >= 0.34 * geom.torso_w
+            )
+            if in_hidden and came_from_outside:
+                wt.state = "DISARDAN"
+                wt.disardan_start_ts = now
+                wt.inside_window.clear()
+                wt.inside_window.append(1)
+                wt.touched_cashier = False
+                wt.bag_checked = True
+                # Lightning-fast plunge (high velocity or direct bag entry) fires IMMEDIATELY on 1 frame!
+                if speed_th >= 0.85 or in_bag:
+                    cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
+                    phone_ok = now >= self.phone_suppress_until
+                    if cooldown_ok and phone_ok:
+                        self.last_alert_ts = now
+                        wt.reset_to_bos(just_returned_own=False)
+                        self.candidate_bag_box = None
+                        self.candidate_bag_hold_frames = 0
+                        self._bag_anchor_ref = None
+                        self.candidate_checked = False
+                        return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "fast_snatch": True, "cashier_reset": False}
+                    wt.reset_to_bos(just_returned_own=False)
+                    return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+                return {"state": "DISARDAN", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+
             needs_bag_probe = entered_body and not in_bag and not wt.in_own_ready and not wt.just_returned_own
             if in_own:
                 wt.grasp_start_ts = -1.0
@@ -498,14 +538,15 @@ class BodyIntakeState:
                 wt.grasp_dwell = 0.0
                 return {"state": "KENDINDEN", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
-            # Check slow outside grasp -> DISARDAN
-            # If shelf polygon is drawn, slow wrist inside shelf polygon is sufficient & strong source;
-            # otherwise any outside point >= 0.35 * torso_w away from body & own bag qualifies
-            # (excluding a straight relaxed arm hanging naturally beside the thigh).
+            # Check outside grasp -> DISARDAN (supports both steady shelf grasps AND fast external snatches!)
             hanging_idle = _is_hanging_idle_arm(wrist, elbow, shoulder, geom)
             near_head_ear = bool(head_pts) and min(norm_torso_dist(wrist, hp, torso_h) for hp in head_pts) <= 0.28
             source_ok = (in_shelf and not in_own and not in_bag) if has_shelf else (outside_far and not hanging_idle and not near_head_ear)
-            if source_ok and is_slow and not wt.in_own_ready:
+            if source_ok and not wt.in_own_ready and not wt.just_returned_own:
+                # Record external hand position regardless of speed so a sudden lightning-fast tuck into pocket is caught!
+                wt.last_outside_source_ts = now
+                wt.last_outside_source_xy = wrist
+            if source_ok and is_grasp_speed and not wt.in_own_ready:
                 if wt.grasp_start_ts < 0.0:
                     wt.grasp_start_ts = now
                     wt.grasp_dwell = 0.0
@@ -521,7 +562,6 @@ class BodyIntakeState:
                     wt.bag_checked = True
                     return {"state": "DISARDAN", "needs_bag_check": needs_bag, "alert": False, "cashier_reset": False}
             else:
-                # Fast walking swing or left source before 0.35s -> reset grasp timer!
                 wt.grasp_start_ts = -1.0
                 wt.grasp_dwell = 0.0
 
@@ -537,11 +577,13 @@ class BodyIntakeState:
 
             if wt.touched_cashier and outside_far and not in_hidden:
                 wt.reset_to_bos(just_returned_own=False)
+                wt.cashier_clear_until = now + 2.0
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": True}
 
-            # 2) Instant hidden entry check (bag box OR secret body zone) -> 2 frames (~0.35s) instead of waiting 1+ second
+            # 2) Instant hidden entry check: 2 frames OR 1-frame high-velocity plunge straight into pocket/coat/bag!
             wt.inside_window.append(1 if in_hidden else 0)
-            if len(wt.inside_window) >= 2 and sum(wt.inside_window) >= 2:
+            fast_plunge_in = bool(in_hidden and speed_th >= 0.90)
+            if fast_plunge_in or (len(wt.inside_window) >= 2 and sum(wt.inside_window) >= 2):
                 cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
                 phone_ok = now >= self.phone_suppress_until
                 if cooldown_ok and phone_ok:
@@ -552,7 +594,7 @@ class BodyIntakeState:
                     self.candidate_bag_hold_frames = 0
                     self._bag_anchor_ref = None
                     self.candidate_checked = False
-                    return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "cashier_reset": False}
+                    return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "fast_snatch": fast_plunge_in, "cashier_reset": False}
                 # Under 20s cooldown or phone suppression: silent reset to BOS
                 wt.reset_to_bos(just_returned_own=False)
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
@@ -611,7 +653,24 @@ class BodyIntakeState:
         for side, wt, wi, ei, si in wrist_specs:
             wpt = _kp_valid(kps, confs, wi, KP_MIN_CONF)
             if wpt is None:
-                # Confidence < 0.22: ignore this frame for this wrist, DO NOT reset episode!
+                # If a carrying hand (DISARDAN) was JUST inside pocket/coat/bag on the prior frame and now vanished
+                # (deeply occluded inside pocket/jacket), treat that occlusion as confirmed concealment!
+                if (
+                    wt.state == "DISARDAN"
+                    and len(wt.inside_window) >= 1
+                    and wt.inside_window[-1] == 1
+                    and wt.prev_ts > 0.0
+                    and 0.0 <= (now - wt.prev_ts) <= 0.45
+                ):
+                    wt.inside_window.append(1)
+                    if (now - self.last_alert_ts) >= cooldown_sec and now >= self.phone_suppress_until:
+                        self.last_alert_ts = now
+                        wt.reset_to_bos(just_returned_own=False)
+                        self.candidate_bag_box = None
+                        self.candidate_bag_hold_frames = 0
+                        self._bag_anchor_ref = None
+                        self.candidate_checked = False
+                        outputs.append((side, {"state": "GIZLI", "needs_bag_check": False, "alert": True, "fast_snatch": True, "cashier_reset": False}))
                 continue
             ept = _kp_valid(kps, confs, ei, KP_MIN_CONF)
             spt = _kp_valid(kps, confs, si, KP_MIN_CONF)
@@ -653,6 +712,7 @@ class BodyIntakeState:
             }
 
         any_alert = any(o["alert"] for _, o in outputs)
+        any_fast_snatch = any(o.get("fast_snatch", False) for _, o in outputs)
         any_cashier = any(o["cashier_reset"] for _, o in outputs)
         any_own_returned = any(o.get("own_returned", False) for _, o in outputs)
         bag_req = next(((s, o) for s, o in outputs if o["needs_bag_check"]), None)
@@ -747,6 +807,7 @@ class BodyIntakeState:
             "active_item_side": item_side,
             "item_crop_center": item_wrist.prev_xy if item_side and item_wrist.prev_xy else crop_center,
             "alert": any_alert,
+            "fast_snatch": any_fast_snatch,
             "cashier_reset": any_cashier,
             "own_returned": any_own_returned,
             "reason": ALERT_MESSAGE if any_alert else "",

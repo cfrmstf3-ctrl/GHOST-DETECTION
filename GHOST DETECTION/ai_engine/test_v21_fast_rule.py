@@ -346,7 +346,24 @@ def test_body_intake_semi_automatic_rules() -> None:
             alerts_low.append(res["reason"])
     assert len(alerts_low) == 1, "Low-confidence frames (<0.22) must NOT reset active DISARDAN episode!"
 
-    print("TEST_SEMI_AUTO_BODY_INTAKE_RULES_OK (all 10 scenarios + low-conf passed)")
+    # 11. Lightning-fast 0.1s snatch-and-pocket (fast external reach -> rapid plunge into pocket) -> MUST alert immediately!
+    st_fast = BodyIntakeState()
+    k_out, cf_out = _make_person_kps(idle_lw, (360.0, 185.0), l_elbow=idle_le, r_elbow=(310.0, 185.0))
+    res_f1 = st_fast.update(1200.0, k_out, cf_out, bbox)
+    assert not res_f1["alert"]
+    k_in, cf_in = _make_person_kps(idle_lw, (250.0, 255.0), l_elbow=idle_le, r_elbow=(288.0, 225.0))
+    res_f2 = st_fast.update(1200.10, k_in, cf_in, bbox)
+    assert res_f2["alert"] and res_f2.get("fast_snatch"), f"Test 11 (fast 0.1s snatch) must alert immediately! got {res_f2}"
+
+    # 12. VLM frame sampler must preserve final fast motion-blurred frames instead of deleting them!
+    from vlm_verifier import _sample_chronological
+    sharp_f = np.random.RandomState(11).randint(0, 255, (96, 96, 3), dtype=np.uint8)
+    blur_f = np.full((96, 96, 3), 128, dtype=np.uint8)
+    seq_fast = [(i * 0.1, sharp_f if i < 28 else blur_f) for i in range(30)]
+    picked_fast = _sample_chronological(seq_fast, max_frames=7, pick_sharpest=True, action_dense=True)
+    assert len(picked_fast) == 7 and abs(float(picked_fast[-1][0]) - 2.9) < 1e-6
+
+    print("TEST_SEMI_AUTO_BODY_INTAKE_RULES_OK (all 12 scenarios + fast-snatch + low-conf passed)")
 
 
 def test_30s_ring_buffer_clip_and_bounded_queue() -> None:

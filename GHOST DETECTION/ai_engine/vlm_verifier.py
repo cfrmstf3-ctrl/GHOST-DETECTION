@@ -274,15 +274,19 @@ def _draw_trajectory_overlay(
 
 def _sample_chronological(
     frames: Sequence[Any],
-    max_frames: int = 10,
+    max_frames: int = 7,
     pick_sharpest: bool = True,
     action_dense: bool = True,
 ) -> List[Any]:
-    """Action-weighted chronological sampling with sharpest-keyframe selection per bin.
+    """Action-weighted chronological sampling tuned for BOTH normal AND ultra-fast (<0.4s) thefts.
 
-    Allocates ~30% of frames to the BEFORE/shelf-grab span (first 45% of sequence) and
-    ~70% of frames at 2x density across the critical concealment & post-trigger outcome
-    window (last 55%), so sub-second pocket/waistband slips are captured cleanly.
+    Key design:
+      1) Focuses on the recent 4.8s action window (plus 1 pinned earliest shelf-grab frame if older)
+         so frames are NEVER diluted across 15 seconds of standing around.
+      2) Allocates ~30% of frames to BEFORE/grasp and ~70% densely across the final ~2.2 seconds.
+      3) NEVER uses Laplacian sharpness to discard frames in the late action bins — fast moving
+         hands naturally have slight motion blur, so picking purely by sharpness used to throw away
+         the exact concealment moment and send Gemini static still frames!
     """
     seq = []
     for f in frames:
@@ -291,6 +295,17 @@ def _sample_chronological(
             seq.append(f)
     if not seq:
         return []
+    # Trim stale idle prefix (>5.2s before latest frame) while preserving 1 earliest pinned shelf-grab anchor
+    ts_list = [_unpack_item(f)[0] for f in seq]
+    if ts_list and ts_list[-1] is not None:
+        t_end = float(ts_list[-1])
+        recent = [f for f, ts in zip(seq, ts_list) if ts is None or (t_end - float(ts)) <= 4.8]
+        if len(recent) >= max(4, min(max_frames, len(seq))):
+            t_first = ts_list[0]
+            if t_first is not None and (t_end - float(t_first)) > 4.8 and (t_end - float(t_first)) <= 14.0:
+                seq = [seq[0]] + recent
+            else:
+                seq = recent
     n = len(seq)
     if n <= max_frames:
         return seq
@@ -298,14 +313,15 @@ def _sample_chronological(
         idxs = np.linspace(0, n - 1, max_frames, dtype=int)
         return [seq[int(i)] for i in idxs]
 
-    if action_dense and max_frames >= 6 and n >= max_frames + 3:
-        n_early = max(2, int(round(max_frames * 0.30)))
+    if action_dense and max_frames >= 5 and n >= max_frames + 2:
+        n_early = max(2, int(round(max_frames * 0.28)))
         n_late = max_frames - n_early
-        split = max(n_early, min(n - n_late, int(round(n * 0.45))))
+        split = max(n_early, min(n - n_late, int(round(n * 0.42))))
         early_bins = list(np.array_split(np.arange(0, split), n_early))
         late_bins = list(np.array_split(np.arange(split, n), n_late))
         bins = early_bins + late_bins
     else:
+        n_early = 1
         bins = list(np.array_split(np.arange(n), max_frames))
 
     picked: List[Any] = []
@@ -316,13 +332,17 @@ def _sample_chronological(
         if len(cand_idxs) == 1:
             picked.append(seq[cand_idxs[0]])
             continue
-        # Anchor start/end bins slightly toward edges while still dodging blurred frames
-        if b_idx == 0 and len(cand_idxs) > 2:
-            cand_idxs = cand_idxs[: max(2, len(cand_idxs) // 2 + 1)]
-        elif b_idx == len(bins) - 1 and len(cand_idxs) > 2:
-            cand_idxs = cand_idxs[-(max(2, len(cand_idxs) // 2 + 1)) :]
-        best_i = max(cand_idxs, key=lambda idx: _sharpness_score(_unpack_item(seq[idx])[1]))
-        picked.append(seq[best_i])
+        if b_idx == 0:
+            # First baseline bin: pick sharp frame near the start so Gemini sees clean BEFORE state
+            head_cands = cand_idxs[: max(2, len(cand_idxs) // 2 + 1)]
+            best_i = max(head_cands, key=lambda idx: _sharpness_score(_unpack_item(seq[idx])[1]))
+            picked.append(seq[best_i])
+        elif b_idx == len(bins) - 1:
+            # Final bin: ALWAYS include the exact latest/concealment frame (never discard due to fast hand motion blur!)
+            picked.append(seq[cand_idxs[-1]])
+        else:
+            # Middle/late action bins: keep exact chronological mid-point so fast 0.25s hand movements are NEVER skipped!
+            picked.append(seq[cand_idxs[len(cand_idxs) // 2]])
     return picked
 
 
@@ -892,7 +912,7 @@ class CloudVLMVerifier:
         license_id: str = "",
         hwid: str = "",
         blur_faces: bool = True,
-        max_frames: int = 5,
+        max_frames: int = 7,
         hand_zoom: bool = True,
         escalate_borderline: bool = False,
         distant_cctv: bool = False,
@@ -936,9 +956,9 @@ class CloudVLMVerifier:
                 blur_faces=blur_faces,
                 heads=picks[idx][5] if isinstance(picks[idx], tuple) and len(picks[idx]) > 5 else None,
                 hand_zoom=hand_zoom,
-                max_side=420,
+                max_side=480,
             )
-            b64 = _encode_jpeg_b64(composed, max_side=540, quality=74)
+            b64 = _encode_jpeg_b64(composed, max_side=640, quality=80)
             if b64:
                 encoded.append(b64)
         if not encoded:

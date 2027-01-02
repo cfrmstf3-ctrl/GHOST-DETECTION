@@ -1412,7 +1412,7 @@ def test_every_picture_is_shown_and_the_cameras_own_stays_clean():
             time.sleep(1.5)
             taken, shown, rate = slot.frame_idx - taken, slot.drawn_seq - shown, len(looks) / (time.monotonic() - t0)
             assert abs(taken - shown) <= 2, (taken, shown)
-            assert 3.0 < rate <= 6.7, rate  # the camera gives 100 pictures a second, the rules are measured with five looks
+            assert 3.0 < rate <= 12.0, rate  # 100 fps camera is still paced cleanly (~10 looks/s on 1-2 cams for fast moves)
             assert all((raw == 90).all() and (work == 90).all() for raw, work in looks)
         finally:
             det.stop()

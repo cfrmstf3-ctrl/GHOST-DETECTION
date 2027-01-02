@@ -76,8 +76,8 @@ CAMERA_QUIET_SEC = 6.0
 # The cloud AI has just looked at this person and found nothing: the same cue does not ask again straight away. Without this
 # wait a lasting cue asked at every picture (91 questions in a 33 s recording), which used up a store's daily quota.
 # A hand that goes into a pocket right now is a new moment and does not wait.
-VLM_CLEARED_WAIT_SEC = 8.0
-VLM_CLEARED_WAIT_STRONG_SEC = 4.0  # ... and evidence that lasts long enough for a phone alarm waits only this long
+VLM_CLEARED_WAIT_SEC = 3.0
+VLM_CLEARED_WAIT_STRONG_SEC = 1.5  # ... and evidence that lasts long enough for a phone alarm waits only this long
 VLM_ANSWER_SEC = 5.0  # fast cap: never hang 18s waiting on cloud VLM
 CUE_WAIT_SEC = 0.25   # exact binary fraction (250ms): instant dispatch (12x faster than old 3.0s!)
 CUE_HELD_SEC = 1.0    # compact wait when a parallel check is active (was 8.0s)
@@ -859,12 +859,7 @@ class DetectorAlertDispatchMixin:
         def _ask() -> None:
             vec: Optional[np.ndarray] = None
             vlm_res: Optional[Dict[str, Any]] = None
-            if self._profile_key != "eco":
-                try:
-                    self._pace_video_models()
-                    vec = self._movement_trace(tube, spare)
-                except Exception as exc:
-                    self._logger.warning("Hareket izi alinamadi: %s", exc)
+            # Call Cloud VLM FIRST (zero CPU R(2+1)D stall before sending frames to Gemini!)
             if use_cloud_vlm:
                 question = asked[0]
                 if question is earlier:
@@ -879,7 +874,7 @@ class DetectorAlertDispatchMixin:
                             vlm_tube,
                             lambda: list(state.vlm_tube),
                             float(inp.now),
-                            wait_sec=POST_TRIGGER_WAIT_SEC if self._async_temporal else 0.0,
+                            wait_sec=0.0,
                             is_running=lambda: bool(getattr(self, "running", True)),
                         )
                         vlm_res = self.vlm_verifier.verify(
@@ -896,6 +891,12 @@ class DetectorAlertDispatchMixin:
                         self._logger.warning("Bulut VLM dogrulama hatasi: %s", exc)
                     self.questions.answered(question, vlm_res)
                     self._record_vlm_telemetry()
+            if self._profile_key != "eco" and (not use_cloud_vlm or memory.counts(cam)[0] > 0 or (vlm_res and vlm_res.get("verdict") == "theft")):
+                try:
+                    self._pace_video_models()
+                    vec = self._movement_trace(tube, spare)
+                except Exception as exc:
+                    self._logger.warning("Hareket izi alinamadi: %s", exc)
             _go_on(vec, True, vlm_res)
 
         if waits:
@@ -1033,6 +1034,11 @@ class DetectorAlertDispatchMixin:
         job_key = (str(camera_name), tid, next_ep_idx, round(float(now), 2))
         if trigger_kind in (
             "shelf_sweep",
+            "fast_snatch_conceal",
+            "pose_rule",
+            "bag_rule",
+            INSERT_TRIGGER,
+            "shelf_reach_conceal",
             "object_tracked_conceal",
             "multi_cue_corroborated",
             "grab_and_run",
@@ -1075,7 +1081,14 @@ class DetectorAlertDispatchMixin:
         before = cam_ref.snapshot_ring_buffer_before(at_ts, float(self.config.clip_pre_seconds)) if cam_ref is not None else None
         memory = self.calibrator.memory
         base_msg = f"{custom_prefix} {ALERT_MESSAGE}".strip() if custom_prefix else ALERT_MESSAGE
-        urgent = trigger_kind == "grab_and_run"
+        urgent = trigger_kind in (
+            "grab_and_run",
+            "fast_snatch_conceal",
+            "pose_rule",
+            "bag_rule",
+            INSERT_TRIGGER,
+            "object_tracked_conceal",
+        )
 
         def _worker(question: Question) -> None:
             with self._vlm_rescue_lock:
@@ -1133,14 +1146,16 @@ class DetectorAlertDispatchMixin:
                 hand_after = str(res.get("hand_after") or "").strip().lower()
                 cot_veto = (
                     hand_after == "put_back"
-                    or (item_seen == "no" and trigger_kind not in ("grab_and_run", "bulge_conceal"))
+                    or (
+                        item_seen == "no"
+                        and trigger_kind not in ("grab_and_run", "bulge_conceal", "fast_snatch_conceal")
+                    )
                 )
-                # Tiered VLM acceptance (balanced recall + low false alarms):
-                # Priority-0 physical/corroborated cues >= 0.70, Priority-1 >= 0.74, weak single-cue >= 0.82.
+                # Tiered VLM acceptance (fast high-recall on physical triggers + strict on weak single-cue):
                 min_vlm_conf = (
-                    0.70
+                    0.62
                     if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
-                    else (0.74 if prio == 1 else 0.82)
+                    else (0.68 if prio == 1 else 0.82)
                 )
                 self._record_vlm_telemetry()
                 self._logger.info(

@@ -138,11 +138,11 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
         focus_candidate: Optional[Tuple[int, Tuple[int, int, int, int], Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[int, int, int, int]], str]] = None
         multi_focus_items: List[Tuple[int, Tuple[int, int, int, int], str]] = []
         frame_snapshots: List[FramePersonSnapshot] = []
-        outside_min_sec = 0.20
+        outside_min_sec = 0.15
         if self.config.sensitivity <= 0.55:
-            outside_min_sec = 0.30
+            outside_min_sec = 0.24
         elif self.config.sensitivity >= 0.75:
-            outside_min_sec = 0.14
+            outside_min_sec = 0.10
 
         # Prioritize active/high-risk/near-shelf shoppers so Full-Res Distant Pose Zoom budget always goes to them first
         def _person_priority(idx: int) -> float:
@@ -400,15 +400,28 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                         if now < state.last_vlm_sample_ts:
                             state.last_vlm_sample_ts = -1e9
                             state.vlm_tube.clear()
+                        # Any fast wrist swing (even while torso stands still!) forces 10 FPS dense capture!
+                        wrist_moved_fast = False
+                        if kps_f is not None and kcf_f is not None and len(kcf_f) > KP_R_WRIST:
+                            move_thr = max(8.0, 0.045 * float(max(1, y2 - y1)))
+                            for wi_v, wt_v in ((KP_L_WRIST, state.intake.left), (KP_R_WRIST, state.intake.right)):
+                                if float(kcf_f[wi_v]) >= 0.22 and wt_v.prev_xy is not None:
+                                    dx_v = float(kps_f[wi_v][0]) - wt_v.prev_xy[0]
+                                    dy_v = float(kps_f[wi_v][1]) - wt_v.prev_xy[1]
+                                    if (dx_v * dx_v + dy_v * dy_v) >= (move_thr * move_thr):
+                                        wrist_moved_fast = True
+                                        break
                         calm_static = (
                             len(state.vlm_tube) >= 2
+                            and not wrist_moved_fast
                             and float(bf.get("body_speed", 0.0)) < 0.06
+                            and float(bf.get("hand_pocket_closeness", 0.0)) < 0.35
                             and state.signals.shop_ema < 0.14
                             and state.intake.source == ""
                             and state.intake.candidate_bag_box is None
                             and skel_prob < 0.35
                         )
-                        vlm_interval = 0.75 if calm_static else 0.24
+                        vlm_interval = 0.32 if calm_static else 0.08
                         if (now - state.last_vlm_sample_ts) >= vlm_interval or len(state.vlm_tube) == 0:
                             ph_v, pw_v = pcrop.shape[:2]
                             v_max_side = 384 if mem_tight else 512
@@ -536,6 +549,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
 
             # --- Phase 1: Pose intake rule (runs whenever crisp pose OR usable wrists) ---
             rule_alert = False
+            fast_snatch_alert = False
             bag_direct_alert = False
             yolo_item_box_work: Optional[Tuple[int, int, int, int]] = None
             yolo_item_side: str = "R"
@@ -655,6 +669,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                             state.intake.mark_direct_bag_probe(probe_side)
 
                 rule_alert = bool(out["alert"]) and cooldown_ok
+                fast_snatch_alert = bool(out.get("fast_snatch", False)) and cooldown_ok
                 disp_lbl = str(out.get("display_label") or "Normal")
                 pose_c = float(bf.get("hand_pocket_closeness", 0.0))
                 state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else pose_c * 0.6))
@@ -688,6 +703,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     state.own_return_suppress_until = max(state.own_return_suppress_until, float(shield["suppress_until"]))
                 state.own_shown_until = max(state.own_shown_until, now + (2.5 if shield["returned"] else 1.5))
                 rule_alert = False
+                fast_snatch_alert = False
                 bag_direct_alert = False
                 out["alert"] = False
                 disp_lbl = "Kendi esyasi"
@@ -1072,7 +1088,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 alert_trigger = lasting = DOUBT_TRIGGER
                 det_conf = max(0.60, min(0.75, self.calibrator.adjust_score(max(float(s_peak), float(mm_p or 0.0)), alert_feats)))
             # Guarantee the exact trigger/concealment moment frame is present in vlm_tube for Gemini
-            if (is_alert or doubt) and self.config.vlm_check_enabled and (now - state.last_vlm_sample_ts) >= 0.10:
+            if (is_alert or doubt or rule_alert or fast_snatch_alert or bag_direct_alert or inserted_now) and self.config.vlm_check_enabled and (now - state.last_vlm_sample_ts) >= 0.05:
                 try:
                     ex1_t, ey1_t, ex2_t, ey2_t = expand_box_2x(bbox, fw, fh)
                     hx1_t = max(0, min(rw - 1, int(ex1_t * sx_hi)))
@@ -1315,7 +1331,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 and (
                     out.get("state") == "DISARDAN"
                     or wrist_in_shelf
-                    or (near_shelf_roi and float(getattr(state.intake, "outside_duration", 0.0)) >= 0.30)
+                    or (near_shelf_roi and float(getattr(state.intake, "outside_duration", 0.0)) >= 0.12)
                 )
             ):
                 state.shelf_reach_ts = now
@@ -1327,7 +1343,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 or out.get("state") == "GIZLI"
             )
             shelf_reach_conceal = bool(
-                (0.20 <= (now - state.shelf_reach_ts) <= 5.0)
+                (0.05 <= (now - state.shelf_reach_ts) <= 5.0)
                 and hand_to_waist_or_bag
                 and not in_cashier_roi
                 and not on_phone
@@ -1822,6 +1838,7 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 )
                 and (
                     grab_and_run_triggered
+                    or fast_snatch_alert
                     or open_bag_drop_triggered
                     or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
@@ -1838,15 +1855,19 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     or dec_in.rule_alert
                     or dec_in.bag_alert
                     or inserted_now
-                    or float(s_score) >= 0.48
-                    or float(t_shop) >= 0.42
-                    or (mm_p is not None and float(mm_p) >= 0.50)
+                    or float(s_score) >= 0.56
+                    or float(t_shop) >= 0.50
+                    or (mm_p is not None and float(mm_p) >= 0.58)
                 )
             ):
                 rescue_trig = next(
                     name
                     for name, fired in (
                         ("grab_and_run", grab_and_run_triggered),
+                        ("fast_snatch_conceal", fast_snatch_alert),
+                        ("pose_rule", bool(dec_in.rule_alert)),
+                        ("bag_rule", bool(dec_in.bag_alert)),
+                        (INSERT_TRIGGER, bool(inserted_now)),
                         ("open_bag_drop", open_bag_drop_triggered),
                         (waist_or_crouch_kind, waist_or_crouch_kind),
                         ("package_tamper_detag", consume_or_tamper_kind == "package_tamper_detag"),
@@ -1866,6 +1887,10 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 )
                 high_prio = bool(
                     grab_and_run_triggered
+                    or fast_snatch_alert
+                    or bool(dec_in.rule_alert)
+                    or bool(dec_in.bag_alert)
+                    or inserted_now
                     or open_bag_drop_triggered
                     or bool(waist_or_crouch_kind)
                     or bool(consume_or_tamper_kind)
@@ -1878,30 +1903,32 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     or shelf_delta_triggered
                     or overhead_triggered
                     or shelf_reach_conceal
-                    or inserted_now
-                    or dec_in.bag_alert
-                    or float(s_score) >= 0.55
-                    or float(t_shop) >= 0.48
+                    or float(s_score) >= 0.56
+                    or float(t_shop) >= 0.50
                 )
                 adv_prefix = (
                     "ACIL: KAP-KAC / KOSARAK KACIS!"
                     if rescue_trig == "grab_and_run"
                     else (
-                        "ACIK CANTAYA URUN BIRAKMA!"
-                        if rescue_trig == "open_bag_drop"
+                        "HIZLI KAPMA / GIZLEME SUPHESI!"
+                        if rescue_trig == "fast_snatch_conceal"
                         else (
-                            "BEL / MONT ICINE GIZLEME SUPHESI!"
-                            if rescue_trig == "waistband_tuck"
+                            "ACIK CANTAYA URUN BIRAKMA!"
+                            if rescue_trig == "open_bag_drop"
                             else (
-                                "ALT RAF COMELEREK GIZLEME SUPHESI!"
-                                if rescue_trig == "crouch_conceal"
+                                "BEL / MONT ICINE GIZLEME SUPHESI!"
+                                if rescue_trig == "waistband_tuck"
                                 else (
-                                    "MAGAZA ICI TUKETIM SUPHESI!"
-                                    if rescue_trig == "in_store_consumption"
+                                    "ALT RAF COMELEREK GIZLEME SUPHESI!"
+                                    if rescue_trig == "crouch_conceal"
                                     else (
-                                        "PAKET ACMA / ALARM SOKME SUPHESI!"
-                                        if rescue_trig == "package_tamper_detag"
-                                        else ""
+                                        "MAGAZA ICI TUKETIM SUPHESI!"
+                                        if rescue_trig == "in_store_consumption"
+                                        else (
+                                            "PAKET ACMA / ALARM SOKME SUPHESI!"
+                                            if rescue_trig == "package_tamper_detag"
+                                            else ""
+                                        )
                                     )
                                 )
                             )
@@ -1946,7 +1973,19 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     escalate_borderline=high_prio,
                     custom_prefix=adv_prefix,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
-                    min_gap_sec=(3.0 if grab_and_run_triggered else (4.5 if departure_triggered else 8.0)),
+                    min_gap_sec=(
+                        2.0
+                        if (
+                            grab_and_run_triggered
+                            or fast_snatch_alert
+                            or bool(dec_in.rule_alert)
+                            or bool(dec_in.bag_alert)
+                            or inserted_now
+                            or object_conceal_triggered
+                            or shelf_reach_conceal
+                        )
+                        else (4.0 if departure_triggered else 6.0)
+                    ),
                     extra_baseline_frame=extra_base,
                     cue_summary=cue_note,
                     inp=dec_in,
