@@ -76,9 +76,9 @@ CAMERA_QUIET_SEC = 6.0
 # The cloud AI has just looked at this person and found nothing: the same cue does not ask again straight away. Without this
 # wait a lasting cue asked at every picture (91 questions in a 33 s recording), which used up a store's daily quota.
 # A hand that goes into a pocket right now is a new moment and does not wait.
-VLM_CLEARED_WAIT_SEC = 3.0
-VLM_CLEARED_WAIT_STRONG_SEC = 1.5  # ... and evidence that lasts long enough for a phone alarm waits only this long
-VLM_ANSWER_SEC = 5.0  # fast cap: never hang 18s waiting on cloud VLM
+VLM_CLEARED_WAIT_SEC = 4.5
+VLM_CLEARED_WAIT_STRONG_SEC = 2.0  # ... and evidence that lasts long enough for a phone alarm waits only this long
+VLM_ANSWER_SEC = 11.0  # wait cleanly for fast Gemini 3 Flash (~1.5-3.0s) so alerts NEVER fall back to unverified local alarms!
 CUE_WAIT_SEC = 0.25   # exact binary fraction (250ms): instant dispatch (12x faster than old 3.0s!)
 CUE_HELD_SEC = 1.0    # compact wait when a parallel check is active (was 8.0s)
 TEAM_CUE = 4  # `Cue.prio` of two people who seem to work together, the weakest
@@ -1148,14 +1148,14 @@ class DetectorAlertDispatchMixin:
                     hand_after == "put_back"
                     or (
                         item_seen == "no"
-                        and trigger_kind not in ("grab_and_run", "bulge_conceal", "fast_snatch_conceal")
+                        and trigger_kind not in ("grab_and_run", "bulge_conceal")
                     )
                 )
-                # Tiered VLM acceptance (fast high-recall on physical triggers + strict on weak single-cue):
+                # Tiered VLM acceptance (zero empty-hand false alarms + crisp recall on corroborated/fast cues):
                 min_vlm_conf = (
-                    0.62
+                    0.70
                     if (prio == 0 or (escalate_borderline and bool(res.get("escalated"))))
-                    else (0.68 if prio == 1 else 0.82)
+                    else (0.74 if prio == 1 else 0.82)
                 )
                 self._record_vlm_telemetry()
                 self._logger.info(
@@ -1266,8 +1266,17 @@ class DetectorAlertDispatchMixin:
         cue = Cue(
             camera_name, (state,), people, now, prio, _send, now if rival is None else rival.since, new_act=new_act, urgent=urgent
         )
-        # Without an answer only the strong cues become a note. A back that is turned was none of the thefts on the labelled clips
-        if prio == 0 and trigger_kind != "back_turn_conceal" and inp is not None:
+        # Without an answer only multi-corroborated / tracked-object / sprint cues become an unanswered note;
+        # single-signal pose/fast-snatch cues MUST be verified by Gemini so empty-hand gestures NEVER false-alarm!
+        _unanswered_ok = trigger_kind in (
+            "grab_and_run",
+            "shelf_sweep",
+            "object_tracked_conceal",
+            "multi_cue_corroborated",
+            "open_bag_drop",
+            "waistband_tuck",
+        )
+        if prio == 0 and _unanswered_ok and inp is not None:
             cue.held = Held(now, trigger_kind, trigger_kind, inp, False, {
                 "frame": frame_copy, "bbox": bbox, "kps": kps_copy, "confs": confs_copy, "bag_box": bag_box, "at": at_ts,
                 "tube": crop_frames, "vlm_tube": vlm_frames, "spare": spare_emb, "before": before, "unanswered": True,

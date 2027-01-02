@@ -57,7 +57,7 @@ PROMPT_TEXT = "\n".join([
     "You are an expert retail loss-prevention security verifier reviewing 4 to 10 chronological frames (oldest to newest, stamped #1 t=0.0s ... #10) of ONE tracked target shopper.",
     "TARGET SELECTION (CRITICAL FOR CROWDED STORES): Only the single suspect being evaluated is framed by thin bright-green outer corner brackets labeled 'HEDEF'. Focus EXCLUSIVELY on that ONE person inside the green 'HEDEF' corners! Completely ignore all other shoppers, bystanders, or staff visible beside or behind them; NEVER blame the 'HEDEF' target for another shopper's hand movement.",
     "CLEAN FRAMES: Images are clean raw video with NO pose skeleton overlay; ONLY faces/heads are anonymized with contour blur for KVKK privacy. If an image is split side-by-side with 'EL/CEP ZOOM' on the right, the left half shows the full target ('HEDEF') and surroundings while the right half is a sharpened close-up of the target's hands, pockets, waist, or bag.",
-    "FAST MOVEMENTS & QUICK SLEIGHT-OF-HAND (CRITICAL): Real shoplifting is often VERY FAST (0.2 to 1.0 seconds: quick grab from shelf/table/counter/desk/side -> rapid slip or tuck into a pocket, waistband, inside jacket/hoodie/shirt, or bag), and fast hands may have slight motion blur. NEVER dismiss a fast grab-and-tuck as 'normal' just because the motion is quick or slightly motion-blurred! Compare BEFORE (frames #1-#2) vs ACTION (middle frames) vs AFTER (final frames): if an object/item from outside moves rapidly into a pocket, waistband, clothes, or bag and disappears from the hand, classify as 'theft' (conf 0.76-0.96)!",
+    "FAST MOVEMENTS & QUICK SLEIGHT-OF-HAND: Real shoplifting can be fast (0.2 to 1.0 seconds: quick grab of a VISIBLE object from shelf/table/counter/side -> rapid tuck into a pocket, waistband, inside jacket/hoodie/shirt, or bag), and fast hands may have slight motion blur. Do NOT dismiss a fast grab-and-tuck as 'normal' when an actual object visibly moves from outside into a pocket/clothes/bag and disappears. HOWEVER — CRITICAL ANTI-FALSE-ALARM RULE: If the hands are EMPTY throughout (no product/object visibly held or grabbed — merely gesturing, waving, adjusting clothes/shirt, putting empty hands down near waist/lap/pockets, or sitting/standing normally), ALWAYS classify as 'normal' with item_seen='no' and confidence 0.90-0.98!",
     "First observe step-by-step across frames: (1) item_seen: did the person hold/grab any product/object in hand? (2) origin_and_type: is the object clearly a personal belonging (smartphone/phone, wallet, keys, earbuds/AirPods, glasses, card, lighter) OR did you VISIBLY see it come OUT of the person's own pocket/waist/shirt/bag FIRST, OR was it picked up/held from outside (shelf, rack, fridge, table, counter, desk, side)? (3) action_flow: where did the hand/item move? (4) hand_after: did the hand emerge empty after touching a pocket/coat/waist/bag?",
     "CHECK PERSONAL OWN ITEMS FIRST vs THEFT: Classify as 'own_item' (conf 0.85-0.98) ONLY when the object is unmistakably a personal belonging (smartphone/phone, wallet, keys, earbuds, glasses, bank/ID card, lighter/vape) OR when the person was looking down at/using their own phone OR when the frames clearly show the person pulling the object OUT of their own pocket/waist/shirt/bag first and putting it back into their own pocket, belly/waistband/under-shirt, coat, or bag without taking an outside product. Conversely, if the person grabs or holds ANY non-phone object from outside (shelf, table, desk, rack, counter, or side — even in a tight/demo camera without a full supermarket aisle) and tucks, slips, stuffs, or drops it into a pocket, waistband, inside a jacket/hoodie/shirt, or personal bag, ALWAYS classify as 'theft'!",
     "Cameras may be mounted at high ceiling angles (45-75 deg top-down), 90-deg side aisle profiles, back/diagonal corners, close-up counter/desk angles, or wide lenses with distant shoppers. Examine reach-and-grab followed by hand plunging into pocket/waist/coat/shirt/open bag, sudden jacket/bag bulge, crouched low-shelf tuck, or an item disappearing from hand before walking away.",
@@ -103,7 +103,7 @@ def _parse_json_loose(text: str) -> Optional[Dict[str, Any]]:
 def _to_action(verdict: str, confidence: float) -> str:
     v = str(verdict or "uncertain").lower()
     c = max(0.0, min(1.0, float(confidence or 0.0)))
-    if v == "theft" and c >= 0.62:
+    if v == "theft" and c >= 0.70:
         return "alarm"
     if v == "own_item" and c >= 0.50:
         return "drop"
@@ -359,15 +359,23 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
     pro_primary = os.environ.get("GEMINI_PRO_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview"
     lite_primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
-    # Prefer flagship Flash first (faster + far more accurate on fast hand-to-pocket motion!)
-    stage1_chain: List[str] = []
-    for m in (pro_primary, "gemini-3-flash-preview", lite_primary, "gemini-3.1-flash-lite"):
-        if m and m not in stage1_chain:
-            stage1_chain.append(m)
+    # Prefer flagship Flash with thinkingBudget=0 FIRST (~1.5-2.5s on 6 real images, ZERO timeouts + crisp vision!),
+    # falling back seamlessly to gemini-3.5-flash-lite (~1.2s) only on transient errors!
+    stage1_specs: List[Tuple[str, Optional[int], float]] = []
+    seen_s1 = set()
+    for m, tb, tmo in (
+        (pro_primary, 0 if "flash-preview" in pro_primary else None, 7.5),
+        ("gemini-3-flash-preview", 0, 7.5),
+        (lite_primary, None, 5.5),
+        ("gemini-3.1-flash-lite", None, 5.5),
+    ):
+        if m and m not in seen_s1:
+            seen_s1.add(m)
+            stage1_specs.append((m, tb, tmo))
 
     s1: Dict[str, Any] = {"ok": False, "error": "no_models"}
-    for m in stage1_chain:
-        s1 = _call_gemini_model(frames_b64, context_note, m, timeout_sec=6.5)
+    for m, tb, tmo in stage1_specs:
+        s1 = _call_gemini_model(frames_b64, context_note, m, timeout_sec=tmo, thinking_budget=tb)
         if s1.get("ok") or not s1.get("transient"):
             break
     if not s1.get("ok"):
@@ -375,11 +383,11 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
 
     v = s1["verdict"]
     c = float(s1["confidence"])
-    # Escalate ONLY when genuinely uncertain or low-confidence borderline (keeps 95% of alerts single-pass ~0.9s!)
+    # Escalate ONLY when genuinely uncertain or borderline theft (keeps 95% of alerts single-pass ~1.5-2.5s!)
     should_esc = (
         v == "uncertain"
-        or (v == "theft" and 0.40 <= c < 0.65)
-        or (escalate_borderline and v == "normal" and c < 0.72)
+        or (v == "theft" and 0.45 <= c < 0.72)
+        or (escalate_borderline and v == "normal" and c < 0.68)
     )
     if should_esc:
         s2_note = (

@@ -349,8 +349,8 @@ class BodyIntakeState:
         torso_h = max(6.0, float(geom.torso_h))
         speed_th = speed_px_s / torso_h
         is_slow = speed_th < 1.15
-        # Brisk/fast retail grabs reach 1.5-2.5 torso_heights/s; allow up to 2.5 while hanging_idle still vetoes walking swings.
-        is_grasp_speed = speed_th < 2.50
+        # Accept steady and brisk retail grabs (< 1.9 torso_h/s) while rejecting fast idle arm waves/swings.
+        is_grasp_speed = speed_th < 1.90
 
         in_bag = (bag_r is not None) and _pt_in_rect(wx, wy, bag_r)
         in_secret_body = _is_secret_body_entry(wrist, elbow, shoulder, geom)
@@ -455,38 +455,32 @@ class BodyIntakeState:
                         wt.reset_to_bos(just_returned_own=False)
                         return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
-            # Fast-snatch detection: a hand that JUST reached out to a shelf or outside non-idle position
-            # within 1.5s and plunges straight into pocket/coat/bag MUST NOT be misclassified as `in_own` (own item)!
-            came_from_outside = (
+            # Fast-snatch detection: ONLY when the hand genuinely reached FAR outside (shelf or >= 0.52 * torso_w)
+            # within 1.4s and plunged RAPIDLY (speed_th >= 1.25) straight into a pocket (bent elbow < 125 deg) or bag
+            # (never fires on casual chest/belly touch or empty arm resting beside the body!).
+            ang_now = elbow_angle_deg(shoulder, elbow, wrist)
+            in_pocket_strict = _pt_in_rect(wx, wy, geom.pocket_rect) and (ang_now is None or ang_now < 125.0)
+            came_from_far_outside = (
                 not wt.in_own_ready
                 and not wt.just_returned_own
                 and now >= wt.cashier_clear_until
-                and (0.04 <= (now - wt.last_outside_source_ts) <= 1.55)
+                and (0.04 <= (now - wt.last_outside_source_ts) <= 1.40)
                 and wt.last_outside_source_xy is not None
-                and math.hypot(wx - wt.last_outside_source_xy[0], wy - wt.last_outside_source_xy[1]) >= 0.34 * geom.torso_w
+                and math.hypot(wx - wt.last_outside_source_xy[0], wy - wt.last_outside_source_xy[1]) >= 0.52 * geom.torso_w
             )
-            if in_hidden and came_from_outside:
-                wt.state = "DISARDAN"
-                wt.disardan_start_ts = now
-                wt.inside_window.clear()
-                wt.inside_window.append(1)
-                wt.touched_cashier = False
-                wt.bag_checked = True
-                # Lightning-fast plunge (high velocity or direct bag entry) fires IMMEDIATELY on 1 frame!
-                if speed_th >= 0.85 or in_bag:
-                    cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
-                    phone_ok = now >= self.phone_suppress_until
-                    if cooldown_ok and phone_ok:
-                        self.last_alert_ts = now
-                        wt.reset_to_bos(just_returned_own=False)
-                        self.candidate_bag_box = None
-                        self.candidate_bag_hold_frames = 0
-                        self._bag_anchor_ref = None
-                        self.candidate_checked = False
-                        return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "fast_snatch": True, "cashier_reset": False}
+            if (in_bag or in_pocket_strict) and came_from_far_outside and (speed_th >= 1.25 or in_bag):
+                cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
+                phone_ok = now >= self.phone_suppress_until
+                if cooldown_ok and phone_ok:
+                    self.last_alert_ts = now
                     wt.reset_to_bos(just_returned_own=False)
-                    return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
-                return {"state": "DISARDAN", "needs_bag_check": False, "alert": False, "cashier_reset": False}
+                    self.candidate_bag_box = None
+                    self.candidate_bag_hold_frames = 0
+                    self._bag_anchor_ref = None
+                    self.candidate_checked = False
+                    return {"state": "GIZLI", "needs_bag_check": False, "alert": True, "fast_snatch": True, "cashier_reset": False}
+                wt.reset_to_bos(just_returned_own=False)
+                return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": False}
 
             needs_bag_probe = entered_body and not in_bag and not wt.in_own_ready and not wt.just_returned_own
             if in_own:
@@ -542,8 +536,9 @@ class BodyIntakeState:
             hanging_idle = _is_hanging_idle_arm(wrist, elbow, shoulder, geom)
             near_head_ear = bool(head_pts) and min(norm_torso_dist(wrist, hp, torso_h) for hp in head_pts) <= 0.28
             source_ok = (in_shelf and not in_own and not in_bag) if has_shelf else (outside_far and not hanging_idle and not near_head_ear)
-            if source_ok and not wt.in_own_ready and not wt.just_returned_own:
-                # Record external hand position regardless of speed so a sudden lightning-fast tuck into pocket is caught!
+            far_snatch_reach = (in_shelf and not in_own and not in_bag) if has_shelf else (outside_far and d_min >= 0.52 * geom.torso_w and not hanging_idle and not near_head_ear)
+            if far_snatch_reach and not wt.in_own_ready and not wt.just_returned_own:
+                # Record genuine far outward reach so a rapid plunge into pocket/bag is caught without empty-arm noise
                 wt.last_outside_source_ts = now
                 wt.last_outside_source_xy = wrist
             if source_ok and is_grasp_speed and not wt.in_own_ready:
@@ -580,9 +575,11 @@ class BodyIntakeState:
                 wt.cashier_clear_until = now + 2.0
                 return {"state": "BOS", "needs_bag_check": False, "alert": False, "cashier_reset": True}
 
-            # 2) Instant hidden entry check: 2 frames OR 1-frame high-velocity plunge straight into pocket/coat/bag!
+            # 2) Hidden entry check: 2 frames inside hidden zone, OR ultra-fast plunge (>= 1.45) directly into pocket/bag!
             wt.inside_window.append(1 if in_hidden else 0)
-            fast_plunge_in = bool(in_hidden and speed_th >= 0.90)
+            ang_d = elbow_angle_deg(shoulder, elbow, wrist)
+            in_pocket_d = _pt_in_rect(wx, wy, geom.pocket_rect) and (ang_d is None or ang_d < 125.0)
+            fast_plunge_in = bool((in_bag or in_pocket_d) and speed_th >= 1.45)
             if fast_plunge_in or (len(wt.inside_window) >= 2 and sum(wt.inside_window) >= 2):
                 cooldown_ok = (now - self.last_alert_ts) >= cooldown_sec
                 phone_ok = now >= self.phone_suppress_until

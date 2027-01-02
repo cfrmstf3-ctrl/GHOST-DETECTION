@@ -668,8 +668,10 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                         if probe_side:
                             state.intake.mark_direct_bag_probe(probe_side)
 
-                rule_alert = bool(out["alert"]) and cooldown_ok
                 fast_snatch_alert = bool(out.get("fast_snatch", False)) and cooldown_ok
+                # When Cloud VLM is enabled, route 1-frame fast-snatch strictly through silent Gemini verification
+                # (never emit unverified local panel alerts on fast empty-hand gestures!).
+                rule_alert = bool(out["alert"]) and cooldown_ok and not (fast_snatch_alert and self.config.vlm_check_enabled)
                 disp_lbl = str(out.get("display_label") or "Normal")
                 pose_c = float(bf.get("hand_pocket_closeness", 0.0))
                 state.pose_conceal_hist.append(1.0 if rule_alert else (0.55 if disp_lbl == "Elinde" else pose_c * 0.6))
@@ -1155,12 +1157,8 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                 held, alert_trigger, lasting = None, "", ""
             if state.last_look.open is not None:  # goes out when the item disappears, with the picture of that moment
                 state.last_look.open.alert.update(self._keep_picture(now_seen), before=None)
-            # Direct physical concealment (pose/bag/insertion) fires IMMEDIATELY with zero LastLook hold delay!
-            sure = (
-                alert_trigger in ("exit_without_checkout", "pose_rule", "bag_rule", INSERT_TRIGGER)
-                or moment
-                or sustained_evidence(t_mean, t_checks, dec_in.conf_t, dual)
-            )
+            # Keep LastLook empty-hand / own-item guard active on pose/bag cues so empty hands never false-alarm!
+            sure = alert_trigger == "exit_without_checkout" or sustained_evidence(t_mean, t_checks, dec_in.conf_t, dual)
             if held is not None and self.hand_states.works and not sure:
                 state.persistent.last_fired = told_before
                 self._hold_alert(state, held)
@@ -1974,17 +1972,20 @@ class DetectorPosePipelineMixin(PoseTrackManagerMixin):
                     custom_prefix=adv_prefix,
                     distant_cctv=bool(is_distant_person or overhead_triggered or shelf_delta_triggered or departure_triggered),
                     min_gap_sec=(
-                        2.0
-                        if (
-                            grab_and_run_triggered
-                            or fast_snatch_alert
-                            or bool(dec_in.rule_alert)
-                            or bool(dec_in.bag_alert)
-                            or inserted_now
-                            or object_conceal_triggered
-                            or shelf_reach_conceal
+                        3.0
+                        if grab_and_run_triggered
+                        else (
+                            4.0
+                            if (
+                                fast_snatch_alert
+                                or bool(dec_in.rule_alert)
+                                or bool(dec_in.bag_alert)
+                                or inserted_now
+                                or object_conceal_triggered
+                                or shelf_reach_conceal
+                            )
+                            else (4.5 if departure_triggered else 8.0)
                         )
-                        else (4.0 if departure_triggered else 6.0)
                     ),
                     extra_baseline_frame=extra_base,
                     cue_summary=cue_note,

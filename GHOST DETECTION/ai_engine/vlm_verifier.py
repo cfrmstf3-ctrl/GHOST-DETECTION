@@ -840,7 +840,7 @@ class CloudVLMVerifier:
     def __init__(
         self,
         url: str = "",
-        timeout_sec: float = 6.5,
+        timeout_sec: float = 11.0,
         license_key: str = "",
         license_id: str = "",
         hwid: str = "",
@@ -912,7 +912,7 @@ class CloudVLMVerifier:
         license_id: str = "",
         hwid: str = "",
         blur_faces: bool = True,
-        max_frames: int = 7,
+        max_frames: int = 6,
         hand_zoom: bool = True,
         escalate_borderline: bool = False,
         distant_cctv: bool = False,
@@ -956,9 +956,9 @@ class CloudVLMVerifier:
                 blur_faces=blur_faces,
                 heads=picks[idx][5] if isinstance(picks[idx], tuple) and len(picks[idx]) > 5 else None,
                 hand_zoom=hand_zoom,
-                max_side=480,
+                max_side=440,
             )
-            b64 = _encode_jpeg_b64(composed, max_side=640, quality=80)
+            b64 = _encode_jpeg_b64(composed, max_side=560, quality=76)
             if b64:
                 encoded.append(b64)
         if not encoded:
