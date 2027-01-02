@@ -48,7 +48,9 @@ jobs:
           ai_engine/server.py ai_engine/routers ai_engine/conftest.py
 
       - name: Golden CCTV Regresyon Kıyaslaması (Recall >= %95, Precision >= %95)
-        run: python scripts/golden_benchmark.py --min-recall 0.95 --min-precision 0.95 | tee /tmp/golden_bench.txt
+        run: |
+          python scripts/golden_benchmark.py --min-recall 0.95 --min-precision 0.95 | tee /tmp/golden_bench.txt
+          python scripts/video_regression_eval.py --builtin | tee /tmp/video_reg_bench.txt
 
       - name: Pytest (Kendi Eşyası, Gemini VLM, Anti-Bypass, KVKK, Çoklu Hırsız, Motor)
         env:

@@ -313,7 +313,8 @@ def _sample_chronological(
         idxs = np.linspace(0, n - 1, max_frames, dtype=int)
         return [seq[int(i)] for i in idxs]
 
-    if action_dense and max_frames >= 5 and n >= max_frames + 2:
+    preserve_fast_motion = bool(action_dense and max_frames >= 5)
+    if preserve_fast_motion and n >= max_frames + 2:
         n_early = max(2, int(round(max_frames * 0.28)))
         n_late = max_frames - n_early
         split = max(n_early, min(n - n_late, int(round(n * 0.42))))
@@ -321,7 +322,6 @@ def _sample_chronological(
         late_bins = list(np.array_split(np.arange(split, n), n_late))
         bins = early_bins + late_bins
     else:
-        n_early = 1
         bins = list(np.array_split(np.arange(n), max_frames))
 
     picked: List[Any] = []
@@ -332,7 +332,14 @@ def _sample_chronological(
         if len(cand_idxs) == 1:
             picked.append(seq[cand_idxs[0]])
             continue
-        if b_idx == 0:
+        if not preserve_fast_motion:
+            if b_idx == 0 and len(cand_idxs) > 2:
+                cand_idxs = cand_idxs[: max(2, len(cand_idxs) // 2 + 1)]
+            elif b_idx == len(bins) - 1 and len(cand_idxs) > 2:
+                cand_idxs = cand_idxs[-(max(2, len(cand_idxs) // 2 + 1)) :]
+            best_i = max(cand_idxs, key=lambda idx: _sharpness_score(_unpack_item(seq[idx])[1]))
+            picked.append(seq[best_i])
+        elif b_idx == 0:
             # First baseline bin: pick sharp frame near the start so Gemini sees clean BEFORE state
             head_cands = cand_idxs[: max(2, len(cand_idxs) // 2 + 1)]
             best_i = max(head_cands, key=lambda idx: _sharpness_score(_unpack_item(seq[idx])[1]))

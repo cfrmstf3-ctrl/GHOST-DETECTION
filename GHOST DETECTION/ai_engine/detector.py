@@ -79,6 +79,7 @@ from detector_models import (
     PersonTrackState,
     StoreScene,
 )
+from advanced_blindspots import GlassReflectionGuard, StrollerAndCartDropDetector
 from detector_pose_pipeline import DetectorPosePipelineMixin
 from evidence_pipeline import (
     cap_preview,
@@ -103,6 +104,7 @@ from ops_runtime import ClipRecorderQueue, EventBusPublisher, HardwareLoadBalanc
 from overlay_renderer import draw_crowd_person, draw_person_overlay, set_overlay_style
 from pipeline_utils import (
     LOOKS_PER_SEC,
+    AdaptiveMemoryGuard,
     AsyncTaskWorker,
     FramePreprocessor,
     LatestFrameQueue,
@@ -259,6 +261,9 @@ class ShopliftingDetector(
         self.repeat_clothing = RepeatIncidentClothingMemory()
         self.peak_hour_booster = PeakHourAutoBooster()
         self.open_bag_drop = OpenBagDropDetector()
+        self.stroller_drop = StrollerAndCartDropDetector()
+        self.reflection_guard = GlassReflectionGuard()
+        self.memory_guard = AdaptiveMemoryGuard()
         self.package_tamper = PackageTamperAndConsumptionDetector()
         self.grab_and_run = GrabAndRunDetector()
         self.waist_crouch = WaistbandAndCrouchDetector()

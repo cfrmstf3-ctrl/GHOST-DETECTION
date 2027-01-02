@@ -170,11 +170,16 @@ def compute_body_geometry(
 
     torso_rect = (cx_min, top_y, cx_max, bot_y + 0.15 * torso_h)
     coat_rect = (cx_min, top_y + 0.15 * torso_h, cx_max, bot_y + 0.10 * torso_h)
+    # Seated / wheelchair / child / crouched adaptation: keep pocket band anchored inside person bounds
+    # instead of hanging off the bottom edge into empty floor when aspect ratio is compact (`bh / bw < 1.38`).
+    seated_or_compact = (bh / max(1.0, bw)) < 1.38
+    pocket_bot_pad = 0.22 * torso_h if seated_or_compact else 0.35 * torso_h
+    pocket_bot = min(y2 + 0.04 * bh, bot_y + pocket_bot_pad) if seated_or_compact else (bot_y + pocket_bot_pad)
     pocket_rect = (
         cx_min - 0.25 * torso_w,
         bot_y - 0.35 * torso_h,
         cx_max + 0.25 * torso_w,
-        bot_y + 0.35 * torso_h,
+        pocket_bot,
     )
     center_xy = (0.5 * (cx_min + cx_max), 0.5 * (top_y + bot_y))
     return BodyGeometry(

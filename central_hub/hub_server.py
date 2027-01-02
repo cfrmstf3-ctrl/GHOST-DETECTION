@@ -292,6 +292,18 @@ class _GeminiHTTPSPool:
 
 
 _GEMINI_POOL = _GeminiHTTPSPool()
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
+
+
+def _is_model_cooling(model: str) -> bool:
+    with _MODEL_COOLDOWN_LOCK:
+        return time.monotonic() < _MODEL_COOLDOWN_UNTIL.get(model, 0.0)
+
+
+def _mark_model_rpm_cooldown(model: str, sec: float = 25.0) -> None:
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWN_UNTIL[model] = max(_MODEL_COOLDOWN_UNTIL.get(model, 0.0), time.monotonic() + float(sec))
 
 
 def _call_gemini_model(
@@ -374,9 +386,16 @@ def _call_gemini_2stage(frames_b64: List[str], context_note: str, escalate_borde
             stage1_specs.append((m, tb, tmo))
 
     s1: Dict[str, Any] = {"ok": False, "error": "no_models"}
-    for m, tb, tmo in stage1_specs:
+    # Skip models currently cooling down from an RPM 429 spike (unless every model is cooling)
+    active_specs = [sp for sp in stage1_specs if not _is_model_cooling(sp[0])] or stage1_specs
+    for m, tb, tmo in active_specs:
         s1 = _call_gemini_model(frames_b64, context_note, m, timeout_sec=tmo, thinking_budget=tb)
-        if s1.get("ok") or not s1.get("transient"):
+        if s1.get("ok"):
+            break
+        err_l = str(s1.get("error") or "").lower()
+        if "429" in err_l or "quota" in err_l or "resource_exhausted" in err_l or "rate" in err_l:
+            _mark_model_rpm_cooldown(m, sec=25.0)
+        if not s1.get("transient"):
             break
     if not s1.get("ok"):
         return s1
@@ -1167,6 +1186,8 @@ def make_handler(ctx: HubContext):
                     extra = " | COAT / BAG BULGE COMPARISON: Frame #1 shows the shopper BEFORE shelf interaction (flat coat/bag), while later frames show a noticeable coat/hoodie/bag volume expansion after shelf interaction. Compare silhouette before vs after to confirm if unpaid merchandise was stuffed inside."
                 elif trigger == "walkout_unpaid_exit":
                     extra = " | OPEN-CARRY WALK-OUT CHECK: The shopper held an object openly after shelf interaction and walked directly toward the exit without stopping at the cashier. Confirm 'theft' if they are walking out carrying unpaid store merchandise, or 'normal' if empty-handed / own item."
+                elif trigger == "stroller_cart_conceal":
+                    extra = " | STROLLER / PERSONAL TROLLEY DROP CHECK: After shelf/item interaction, the shopper reached sharply downward toward a baby stroller, personal shopping trolley, or low personal bag (NOT an open store basket). Confirm 'theft' if an unpaid store item was dropped/hidden inside, or 'normal' if empty-handed / tending to a child."
                 elif trigger == "fast_snatch_conceal":
                     extra = " | RAPID SNATCH-AND-TUCK CHECK: The hand reached outside and plunged VERY FAST (<0.8s) straight into a pocket, waistband, jacket, or bag. Inspect all frames closely even if the hand has motion blur; confirm 'theft' if an outside object was hidden, or 'own_item'/'normal' if empty-handed or clearly their own phone/wallet."
                 elif trigger == "object_tracked_conceal":

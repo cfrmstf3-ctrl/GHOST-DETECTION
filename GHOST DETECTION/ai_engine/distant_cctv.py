@@ -279,7 +279,7 @@ class OverheadBehaviorMonitor:
     NEVER fires a direct alarm — only nominates a silent Cloud VLM check (`overhead_conceal`).
     """
 
-    def __init__(self, cooldown_sec: float = 6.5, max_height_frac: float = 0.36) -> None:
+    def __init__(self, cooldown_sec: float = 18.0, max_height_frac: float = 0.34) -> None:
         self.cooldown_sec = float(cooldown_sec)
         self.max_height_frac = float(max_height_frac)
         self._states: Dict[Tuple[str, int], _OverheadState] = {}
@@ -395,7 +395,7 @@ class OverheadBehaviorMonitor:
                 # Only count torso-internal change when the person is NOT rapidly walking across the background
                 if speed <= 0.95:
                     torso_energy = float(np.mean(cv2.absdiff(tgray, st.prev_torso_gray)))
-                    if torso_energy >= 10.5:
+                    if torso_energy >= 14.5:
                         st.torso_burst_peaks.append((now, torso_energy))
             st.prev_torso_gray = tgray
             st.prev_torso_ts = now
@@ -439,19 +439,19 @@ class OverheadBehaviorMonitor:
         triggered = False
         reason = ""
         score = 0.0
-        if dwell_sec >= 1.8 and recent_bursts >= 2 and peak_burst >= 12.0:
+        if dwell_sec >= 2.2 and recent_bursts >= 2 and peak_burst >= 16.5:
             triggered = True
             reason = "overhead_dwell_torso_tuck"
             score = min(0.90, 0.55 + 0.015 * peak_burst + 0.06 * min(4, recent_bursts))
-        elif departing and recent_bursts >= 1 and peak_burst >= 11.5:
+        elif departing and recent_bursts >= 1 and peak_burst >= 16.0:
             triggered = True
             reason = "overhead_dwell_depart"
             score = min(0.88, 0.52 + 0.016 * peak_burst + 0.05 * min(3.0, dwell_sec))
-        elif looking_around and recent_bursts >= 1 and peak_burst >= 10.5 and dwell_sec >= 1.2:
+        elif looking_around and recent_bursts >= 1 and peak_burst >= 15.0 and dwell_sec >= 1.5:
             triggered = True
             reason = "overhead_lookaround_tuck"
             score = min(0.89, 0.56 + 0.015 * peak_burst + 0.05 * yaw_flips)
-        elif near_shelf and dwell_sec >= 2.2 and recent_bursts >= 1 and hunch_shift >= 0.14:
+        elif near_shelf and dwell_sec >= 2.5 and recent_bursts >= 1 and hunch_shift >= 0.16 and peak_burst >= 15.0:
             triggered = True
             reason = "overhead_shelf_hunch"
             score = min(0.86, 0.50 + 0.014 * peak_burst + 0.4 * hunch_shift)

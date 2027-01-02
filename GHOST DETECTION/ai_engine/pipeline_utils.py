@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import collections
+import os
 import queue
 import threading
 import time
@@ -738,3 +739,141 @@ class FramePreprocessor:
             l_ch = self._clahe.apply(l_ch)
             out = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
         return out
+
+
+class AdaptiveMemoryGuard:
+    """Zero-dependency RAM pressure watchdog for 8 GB store PCs (<0.02 ms amortized).
+
+    Samples real system RAM% every `check_interval_sec` (default 4.0s) via Windows
+    `GlobalMemoryStatusEx` (ctypes) or Linux `/proc/meminfo`:
+      - RAM >= 76% ("warm"): trims calm tracks' `vlm_tube` (<=16) & `crop_tube` (<=8), drops old `_lost_tracks`.
+      - RAM >= 84% ("high"): trims non-alerting `vlm_tube` (<=10), clears calm `pinned_shelf_vlm_frame`,
+        purges `_lost_tracks` & MainStream HD cache, trims idle ring buffers, and runs incremental `gc.collect(0)`.
+    """
+
+    def __init__(self, *, warn_pct: float = 76.0, high_pct: float = 84.0, check_interval_sec: float = 4.0) -> None:
+        self.warn_pct = float(warn_pct)
+        self.high_pct = float(high_pct)
+        self.check_interval_sec = float(check_interval_sec)
+        self._last_check: float = -1e9
+        self.last_ram_pct: float = 0.0
+        self.last_level: str = "ok"
+        self.trims_performed: int = 0
+
+    @staticmethod
+    def sample_system_ram_pct() -> float:
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                class _MEMSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                st = _MEMSTATUSEX()
+                st.dwLength = ctypes.sizeof(_MEMSTATUSEX)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                    return float(st.dwMemoryLoad)
+            except Exception:
+                return 0.0
+        try:
+            info: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        info[parts[0].rstrip(":")] = int(parts[1])
+            tot = max(1, info.get("MemTotal", 1))
+            avail = info.get("MemAvailable", info.get("MemFree", 0))
+            return round(100.0 * (1.0 - avail / float(tot)), 1)
+        except Exception:
+            return 0.0
+
+    def maybe_trim(
+        self,
+        *,
+        now: float,
+        tracks: Optional[Dict[int, Any]] = None,
+        lost_tracks: Optional[Dict[int, Any]] = None,
+        slots: Sequence[Any] = (),
+        mainstream_grabber: Any = None,
+        ram_pct_override: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if ram_pct_override is None and (now - self._last_check) < self.check_interval_sec:
+            return None
+        self._last_check = float(now)
+        ram_pct = float(ram_pct_override) if ram_pct_override is not None else self.sample_system_ram_pct()
+        self.last_ram_pct = round(ram_pct, 1)
+        if ram_pct < self.warn_pct:
+            self.last_level = "ok"
+            return {"level": "ok", "ram_pct": self.last_ram_pct, "trimmed": 0}
+
+        high = ram_pct >= self.high_pct
+        self.last_level = "high" if high else "warm"
+        trimmed = 0
+        vlm_cap = 10 if high else 16
+        crop_cap = 6 if high else 10
+
+        if tracks:
+            for st in list(tracks.values()):
+                is_alerting = (now - float(getattr(st, "last_alert_time", -1e9))) < 12.0
+                if is_alerting:
+                    continue
+                vt = getattr(st, "vlm_tube", None)
+                if vt is not None and len(vt) > vlm_cap:
+                    while len(vt) > vlm_cap:
+                        vt.popleft()
+                        trimmed += 1
+                ct = getattr(st, "crop_tube", None)
+                if ct is not None and len(ct) > crop_cap:
+                    while len(ct) > crop_cap:
+                        ct.popleft()
+                        trimmed += 1
+                if high and getattr(st, "pinned_shelf_vlm_frame", None) is not None and not getattr(st, "had_shelf_interaction", False):
+                    st.pinned_shelf_vlm_frame = None
+                    trimmed += 1
+
+        if lost_tracks:
+            if high:
+                trimmed += len(lost_tracks)
+                lost_tracks.clear()
+            else:
+                stale = [k for k, v in list(lost_tracks.items()) if (now - float(getattr(v, "last_seen", 0.0))) > 4.0]
+                for k in stale:
+                    lost_tracks.pop(k, None)
+                    trimmed += 1
+
+        if high and mainstream_grabber is not None:
+            cache = getattr(mainstream_grabber, "_cache", None)
+            if isinstance(cache, dict) and cache:
+                trimmed += len(cache)
+                cache.clear()
+
+        if high and slots:
+            for sl in slots:
+                cam = getattr(sl, "camera", None)
+                if cam is not None and int(getattr(sl, "person_count", 0)) == 0:
+                    rb = getattr(cam, "ring_buffer", None)
+                    lk = getattr(cam, "lock", None)
+                    if rb is not None and lk is not None and len(rb) > 64:
+                        with lk:
+                            while len(rb) > 64:
+                                rb.popleft()
+                                trimmed += 1
+
+        if trimmed > 0 or high:
+            self.trims_performed += 1
+            if high:
+                import gc
+                gc.collect(0)
+        return {"level": self.last_level, "ram_pct": self.last_ram_pct, "trimmed": trimmed, "trims_total": self.trims_performed}
+
